@@ -19,7 +19,7 @@ saving = abs(basic - unlimited)
 breakEven = included + max(unlimitedFee - basicFee, 0) / max(extraPrice, 0.01)
 ```
 
-I use :slider[Data per month in GB]{input=gb step=1} **:value[gb] GB** a month.
+I use :slider[Data per month in GB]{input=gb step=1 output=none} **:value[gb] GB** a month.
 
 | | Basic | Unlimited |
 |---|---|---|
@@ -46,9 +46,16 @@ Both plans cost \$:value[basic]{format=fixed:2} at this usage.
 ::::::
 
 :::::details[How the Basic bill is worked out]
+
 $$
-\text{Basic} = {{basicFee}} + \max({{gb}} - {{included}},\ 0) \cdot {{extraPrice}} = {{basic | fixed:2}}
+\begin{aligned}
+\text{Basic} &= \text{monthly-fee} + \max(\text{used-gb} - \text{data-included},\ 0) \cdot \text{rate-per-gb} \\
+&= \${{basicFee}} + \max({{gb}}\text{GB} - {{included}}\text{GB},\ 0\text{GB}) \cdot \${{extraPrice}}/\text{GB} \\
+&= \${{basicFee}} + {{max(gb - included, 0)}}\text{GB} \cdot \${{extraPrice}}/\text{GB} \\
+&= \${{basic | fixed:2}}
+\end{aligned}
 $$
+
 ::::when[unlimitedFee <= basicFee]
 Unlimited never costs more than Basic at these prices.
 ::::
