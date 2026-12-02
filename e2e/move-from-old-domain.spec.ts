@@ -352,6 +352,34 @@ for (const backup of ['emergency journal', 'reload backup'] as const) {
   });
 }
 
+test('when the old database cannot be opened, the page says so instead of forwarding', async ({ page, context }) => {
+  const routes = await routeOrigins(context);
+  await seedOldAddress(page);
+  await page.evaluate(() => localStorage.setItem('typebridge.recovery.v1.tab-z.other-doc', JSON.stringify({
+    token: 'tok-3', tab: 'tab-z', documentId: 'other-doc', revision: 0, timestamp: 1_700_000_000_000, title: 'Journal', text: 'Только в журнале', format: 'plain',
+  })));
+  // Another old editor tab blocks the database, so opening it fails on the redirect page.
+  await context.addInitScript(old => {
+    if (location.origin !== old) return;
+    IDBFactory.prototype.open = function () { throw new DOMException('blocked', 'InvalidStateError'); };
+  }, OLD);
+  routes.oldServesApp = false;
+
+  await page.goto(OLD + '/');
+  const area = page.locator('#typebridge-migration');
+  await expect(area).toContainText('could not be read just now');
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(page.url()).toBe(OLD + '/');
+  // What could be read (the journal) can still move, but the move is not marked done.
+  const popupPromise = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
+  const popup = await popupPromise;
+  await expect(popup.locator('#move-status')).toContainText('1 document added');
+  await expect(area.locator('[role="status"]')).toContainText('The rest could not be read here yet');
+  expect(await page.evaluate(() => localStorage.getItem('typebridge.movedTo.v1'))).toBeNull();
+});
+
 test('links forward at once, and an empty old address just forwards', async ({ page, context }) => {
   const routes = await routeOrigins(context);
   routes.oldServesApp = false;

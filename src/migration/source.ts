@@ -27,29 +27,43 @@ async function databaseExists(): Promise<boolean> {
   try { return (await indexedDB.databases()).some(db => db.name === 'typebridge'); } catch { return true; }
 }
 
-/** Everything this address holds that typebridge.net should get. */
-export async function collectMoveData(): Promise<MoveData> {
+/**
+ * Everything this address holds that typebridge.net should get. `unreadable` is set when the
+ * database could not be read (an old editor tab blocking it, say): browser backups are still
+ * collected, but the collection is not complete and the move must not be marked done.
+ */
+export async function collectMoveData(): Promise<{ data: MoveData; unreadable: boolean }> {
+  let unreadable = false;
   const documents: MovedDocument[] = [];
   const shared: MoveData['shared'] = [];
   // The latest text of each stored document, to tell which backups add something.
   const latestById = new Map<string, { title: string; text: string; format: string; private: boolean }>();
-  if (await databaseExists()) {
-    const db = await openDraftDatabase();
-    try {
-      const drafts = await listStoredDrafts(db);
-      for (const draft of drafts) {
-        // The newest text: the stored row plus any change-log tail a closed window did not save.
-        const latest = replayDocument(draft.id, draft, draft.upTo ?? 0, await listChanges(db, draft.id));
-        latestById.set(draft.id, { title: latest.title, text: latest.text, format: latest.format, private: draft.private === true });
-        if (!latest.text && (!latest.title || latest.title === UNTITLED_TITLE)) continue;
-        const inputs = draft.private ? undefined : await readSavedInputs(db, 'editable:' + draft.id);
-        documents.push({ title: latest.title || UNTITLED_TITLE, text: latest.text, format: latest.format, private: draft.private === true, updatedAt: draft.updatedAt, ...(inputs ? { inputs } : {}) });
-      }
-      for (const item of await listSharedItems(db)) {
-        const inputs = await readSavedInputs(db, 'shared:' + item.id);
-        shared.push({ payload: item.payload, ...(inputs ? { inputs } : {}) });
-      }
-    } finally { db.close(); }
+  try {
+    if (await databaseExists()) {
+      const db = await openDraftDatabase();
+      try {
+        const drafts = await listStoredDrafts(db);
+        for (const draft of drafts) {
+          // The newest text: the stored row plus any change-log tail a closed window did not save.
+          const latest = replayDocument(draft.id, draft, draft.upTo ?? 0, await listChanges(db, draft.id));
+          latestById.set(draft.id, { title: latest.title, text: latest.text, format: latest.format, private: draft.private === true });
+          if (!latest.text && (!latest.title || latest.title === UNTITLED_TITLE)) continue;
+          const inputs = draft.private ? undefined : await readSavedInputs(db, 'editable:' + draft.id);
+          documents.push({ title: latest.title || UNTITLED_TITLE, text: latest.text, format: latest.format, private: draft.private === true, updatedAt: draft.updatedAt, ...(inputs ? { inputs } : {}) });
+        }
+        for (const item of await listSharedItems(db)) {
+          const inputs = await readSavedInputs(db, 'shared:' + item.id);
+          shared.push({ payload: item.payload, ...(inputs ? { inputs } : {}) });
+        }
+      } finally { db.close(); }
+    }
+  } catch {
+    // Count nothing from the database as read; the browser backups below are still collected,
+    // and the page explains instead of forwarding (#427 review).
+    unreadable = true;
+    documents.length = 0;
+    shared.length = 0;
+    latestById.clear();
   }
   // Read even when there is no database: a first save that failed leaves only these (#427 review).
   // Unsaved edits that reached only browser backups: emergency journals in localStorage
@@ -88,7 +102,7 @@ export async function collectMoveData(): Promise<MoveData> {
       if (value !== null) settings[key] = value;
     } catch { /* storage blocked */ }
   }
-  return { format: MOVE_FORMAT, version: MOVE_VERSION, documents, shared, settings };
+  return { data: { format: MOVE_FORMAT, version: MOVE_VERSION, documents, shared, settings }, unreadable };
 }
 
 function plural(n: number, one: string, many: string): string { return `${n} ${n === 1 ? one : many}`; }
@@ -139,9 +153,10 @@ function button(label: string, primary = false): HTMLButtonElement {
 }
 
 async function start(): Promise<void> {
-  let data: MoveData;
-  try { data = await collectMoveData(); } catch { forward(); return; }
-  if (!data.documents.length && !data.shared.length) {
+  let collected: Awaited<ReturnType<typeof collectMoveData>>;
+  try { collected = await collectMoveData(); } catch { collected = { data: { format: MOVE_FORMAT, version: MOVE_VERSION, documents: [], shared: [], settings: {} }, unreadable: true }; }
+  const { data, unreadable } = collected;
+  if (!unreadable && !data.documents.length && !data.shared.length) {
     // Nothing worth a question; settings alone are not, and the new site has its own defaults.
     forward();
     return;
@@ -153,12 +168,19 @@ async function start(): Promise<void> {
   heading.textContent = 'TypeBridge has moved to typebridge.net';
   const what = [data.documents.length ? plural(data.documents.length, 'document', 'documents') : '', data.shared.length ? plural(data.shared.length, 'received link', 'received links') : ''].filter(Boolean).join(' and ');
   const intro = document.createElement('p');
-  intro.textContent = `This browser has ${what} saved on the old address. Browsers keep them separately for each address, so typebridge.net cannot see them until you move them. They go straight from this browser to the new site: nothing is uploaded, and nothing is removed here.`;
+  const unreadNote = document.createElement('p');
+  if (unreadable) {
+    // Never forward past data that may still be here: explain, and let the person retry.
+    unreadNote.textContent = 'Some of what this browser saved on the old address could not be read just now. Close any other TypeBridge tabs on the old address, then try again.' + (what ? ` Meanwhile you can move or back up what could be read (${what}).` : '');
+  }
+  intro.textContent = !what ? '' : `This browser has ${what} saved on the old address. Browsers keep them separately for each address, so typebridge.net cannot see them until you move them. They go straight from this browser to the new site: nothing is uploaded, and nothing is removed here.`;
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   const moveButton = button('Move to typebridge.net', true);
   const backupButton = button('Download a backup');
   const skipButton = button('Continue without moving');
+  const retryButton = button('Try again', !what);
+  retryButton.addEventListener('click', () => location.reload());
   moveButton.addEventListener('click', () => move(data, status, summary => {
     const parts = [plural(summary.documents, 'document', 'documents') + ' moved'];
     if (summary.skippedDocuments) parts.push(plural(summary.skippedDocuments, 'document was', 'documents were') + ' already there');
@@ -167,6 +189,10 @@ async function start(): Promise<void> {
     if (summary.failed) {
       // Incomplete: keep offering the move here, so nothing is left behind silently.
       status.textContent = `${parts.join(', ')}. ${plural(summary.failed, 'item', 'items')} could not be saved on typebridge.net and ${summary.failed === 1 ? 'stays' : 'stay'} here. Free some space there and move again, or download a backup.`;
+      return;
+    }
+    if (unreadable) {
+      status.textContent = parts.join(', ') + '. The rest could not be read here yet: close other TypeBridge tabs on the old address and try again.';
       return;
     }
     markMoved();
@@ -183,8 +209,9 @@ async function start(): Promise<void> {
   }));
   backupButton.addEventListener('click', () => { downloadBackup(data); status.textContent = 'Backup downloaded. Open it on typebridge.net/migrate.html to restore it.'; });
   skipButton.addEventListener('click', forward);
-  main.append(heading, intro, moveButton, backupButton, skipButton, status);
-  moveButton.focus();
+  if (unreadable && !what) main.append(heading, unreadNote, retryButton, skipButton, status);
+  else main.append(heading, ...(unreadable ? [unreadNote] : []), intro, moveButton, backupButton, ...(unreadable ? [retryButton] : []), skipButton, status);
+  (unreadable && !what ? retryButton : moveButton).focus();
 }
 
 void start();
