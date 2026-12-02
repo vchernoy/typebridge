@@ -63,7 +63,11 @@ function offlineServiceWorker(): Plugin {
         if (chunk.type !== 'chunk') continue;
         if (chunk.isEntry) visit(chunk.fileName, shell, false);
         if (chunk.facadeModuleId?.endsWith('/src/view/active-renderer.ts')) visit(chunk.fileName, renderer, true);
+        // The brotli encoder for compact share links (#421) is about 1 MB of WebAssembly: cache
+        // it when someone first creates a link, not at install. The decoder stays precached.
+        if (chunk.facadeModuleId?.endsWith('/src/editor/share-brotli-encode.ts')) visit(chunk.fileName, renderer, true);
       }
+      for (const file of Object.keys(bundle)) if (file.endsWith('.wasm')) renderer.add(file);
       // Shared shell dependencies stay eager; renderer-only modules and CSS load on demand.
       lazyAssets = new Set([...renderer].filter(file => !shell.has(file)));
       // The export template is large and needed only when exporting: cache it on first use.

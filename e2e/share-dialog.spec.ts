@@ -149,6 +149,9 @@ test('the sender can turn off Edit a copy for readers', async ({ page }) => {
 });
 
 test('a too-large regeneration cannot copy the previous link and a later toggle recovers (#242)', async ({ page }) => {
+  // Use the deflate path, whose CompressionStream this test controls: without WebAssembly the compact brotli
+  // encoder (#421) cannot load and Share falls back. (page.route would miss requests the service worker answers.)
+  await page.addInitScript(withoutWebAssembly);
   // Exercise the encoded-size failure without relying on browser-specific compression ratios.
   await page.addInitScript(maxChars => {
     const Native = CompressionStream;
@@ -228,6 +231,9 @@ test('a long link is flagged and a too-large document is refused', async ({ page
 });
 
 test('a slow regenerate never leaves a link that disagrees with the checkbox (#247 review)', async ({ page }) => {
+  // Use the deflate path, whose CompressionStream this test controls: without WebAssembly the compact brotli
+  // encoder (#421) cannot load and Share falls back. (page.route would miss requests the service worker answers.)
+  await page.addInitScript(withoutWebAssembly);
   // Hold the next compression (the first regenerate) so a later toggle finishes first.
   await page.addInitScript(() => {
     const Native = CompressionStream;
@@ -451,4 +457,10 @@ for (const format of ['plain', 'markdown'] as const) {
     expect(copy?.format ?? 'plain').toBe(format);
     expect(copy).toBeDefined();
   });
+}
+
+/** Make WebAssembly unavailable, as when a browser blocks it: compact links fall back to deflate (#421). */
+function withoutWebAssembly(): void {
+  const refuse = () => Promise.reject(new Error('WebAssembly blocked'));
+  Object.assign(WebAssembly, { instantiate: refuse, instantiateStreaming: refuse, compile: refuse, compileStreaming: refuse });
 }

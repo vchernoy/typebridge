@@ -46,7 +46,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   inputSummary.textContent = snapshot ? `${snapshot.values.length} accepted parameters available. Unchecked uses authored defaults.` : '';
   const initialEdit = surface.edit !== false;
   const make = async (edit: boolean): Promise<string | undefined> => {
-    const encoded = await encodeSharePayload({ title, text, format, view, edit: deps.editLocked ? initialEdit : edit, ...(showHeading ? {} : { heading: false } as const), ...(include.checked && snapshot ? { inputs: snapshot } : {}) }, { inputSnapshots: true });
+    const encoded = await encodeSharePayload({ title, text, format, view, edit: deps.editLocked ? initialEdit : edit, ...(showHeading ? {} : { heading: false } as const), ...(include.checked && snapshot ? { inputs: snapshot } : {}) }, { inputSnapshots: true, compact: true });
     return encoded.ok ? shareUrl(deps.base(), encoded.payload) : undefined;
   };
   const first = await make(initialEdit);
