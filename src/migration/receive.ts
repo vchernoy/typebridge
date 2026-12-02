@@ -6,27 +6,13 @@
  */
 import { importRules, RULES_KEY } from '../core/custom-rules';
 import { commitDraft, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
-import { inputRecord, type InputRecord } from '../editor/numeric-inputs';
 import { listSharedItems, rememberShared } from '../editor/shared-library';
+import { addSavedInputs, readSavedInputs } from './saved-inputs';
 import { MOVE_DATA, MOVE_DONE, MOVE_READY, OLD_ORIGIN, MAX_BACKUP_BYTES, parseMoveData, type MoveData, type MoveSummary, type MovedInputs } from './move-format';
 
-const sameDocument = (doc: { title: string; text: string; format?: string }) => `${doc.format ?? 'plain'}\u0000${doc.title}\u0000${doc.text}`;
-
-/** Write a reader-state sidecar unless one is already there; false when it could not be saved. */
-async function addInputs(db: IDBDatabase, id: string, inputs: MovedInputs): Promise<boolean> {
-  const row: InputRecord = { id, version: 1, revision: 1, inputs };
-  if (!inputRecord(row, id)) return false;
-  return new Promise<boolean>(resolve => {
-    try {
-      const tx = db.transaction('readerStates', 'readwrite');
-      const store = tx.objectStore('readerStates');
-      const existing = store.getKey(id);
-      existing.onsuccess = () => { if (existing.result === undefined) store.add(row); };
-      tx.oncomplete = () => resolve(true);
-      tx.onabort = tx.onerror = () => resolve(false);
-    } catch { resolve(false); }
-  });
-}
+/** Identity for "already here": the source and its saved input values (#427 review). */
+const sameDocument = (doc: { title: string; text: string; format?: string }, inputs: MovedInputs | undefined) =>
+  JSON.stringify([doc.format ?? 'plain', doc.title, doc.text, inputs ?? []]);
 
 /** Add moved data to this address. Settings first, so privacy choices apply to what follows. */
 export async function importMoveData(data: MoveData): Promise<MoveSummary> {
@@ -41,15 +27,11 @@ export async function importMoveData(data: MoveData): Promise<MoveSummary> {
   }
   const db = await openDraftDatabase();
   try {
-    const present = new Map((await listStoredDrafts(db)).map(draft => [sameDocument(draft), draft]));
+    const present = new Set<string>();
+    for (const draft of await listStoredDrafts(db)) present.add(sameDocument(draft, draft.private ? undefined : await readSavedInputs(db, 'editable:' + draft.id)));
     for (const doc of data.documents) {
-      const here = present.get(sameDocument(doc));
-      if (here) {
-        // Already here (an earlier move): still bring saved input values it lacks.
-        if (doc.inputs && !here.private && !await addInputs(db, 'editable:' + here.id, doc.inputs)) summary.failed++;
-        else summary.skippedDocuments++;
-        continue;
-      }
+      const key = sameDocument(doc, doc.inputs);
+      if (present.has(key)) { summary.skippedDocuments++; continue; }
       let saved = false;
       try {
         const result = await commitDraft(db, {
@@ -57,8 +39,8 @@ export async function importMoveData(data: MoveData): Promise<MoveSummary> {
           ...(doc.private ? { private: true } : {}),
         }, 0);
         // A document whose saved input values are lost is not moved yet.
-        saved = result.ok && (!doc.inputs || await addInputs(db, 'editable:' + result.draft.id, doc.inputs));
-        if (result.ok) present.set(sameDocument(doc), result.draft);
+        saved = result.ok && (!doc.inputs || await addSavedInputs(db, 'editable:' + result.draft.id, doc.inputs));
+        if (result.ok) present.add(key);
       } catch { /* counted below */ }
       if (saved) summary.documents++; else summary.failed++;
     }
@@ -69,7 +51,7 @@ export async function importMoveData(data: MoveData): Promise<MoveSummary> {
       if (outcome === 'disabled') { summary.notRemembered++; continue; }
       if (outcome !== 'remembered') { summary.failed++; continue; }
       const stored = item.inputs ? (await listSharedItems(db)).find(row => row.payload === item.payload) : undefined;
-      if (item.inputs && !(stored && await addInputs(db, 'shared:' + stored.id, item.inputs))) { summary.failed++; continue; }
+      if (item.inputs && !(stored && await addSavedInputs(db, 'shared:' + stored.id, item.inputs))) { summary.failed++; continue; }
       summary.shared++;
     }
   } finally { db.close(); }

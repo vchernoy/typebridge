@@ -145,6 +145,40 @@ test('moves documents, received links and settings to typebridge.net once, then 
   expect(await sharedCount(again)).toBe(1);
 });
 
+test('moves emergency backups and keeps copies that differ only in saved input values', async ({ page, context }) => {
+  const routes = await routeOrigins(context);
+  await seedOldAddress(page);
+  await page.goto(OLD + '/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  // A second calculator with the same source but other saved values.
+  const [original] = await rows(page, 'documents');
+  await put(page, 'documents', [{ ...original, id: 'clone-1' }]);
+  await put(page, 'readerStates', [
+    { id: 'editable:' + String(original.id), version: 1, revision: 1, inputs: [['price', 42]] },
+    { id: 'editable:clone-1', version: 1, revision: 1, inputs: [['price', 43]] },
+  ]);
+  // Edits that reached only the emergency backup, for a document never saved to IndexedDB.
+  await page.evaluate(() => localStorage.setItem('typebridge.recovery.v1.tab-x.lost-doc', JSON.stringify({
+    token: 'tok-1', tab: 'tab-x', documentId: 'lost-doc', revision: 0, timestamp: 1_700_000_000_000, title: 'Lost', text: 'Только в резервной копии', format: 'plain',
+  })));
+  routes.oldServesApp = false;
+
+  await page.goto(OLD + '/');
+  await expect(page.locator('#typebridge-migration')).toContainText('3 documents');
+  const popupPromise = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
+  const popup = await popupPromise;
+  await expect(popup.locator('#move-status')).toContainText('3 documents added');
+  await popup.goto(NEW + '/editor.html');
+  await expect(popup.locator('#editor')).toBeEnabled();
+  const docs = await readStoredDocs(popup);
+  expect(docs.find(doc => doc.title === 'Lost (recovered)')?.text).toBe('Только в резервной копии');
+  const copies = docs.filter(doc => doc.text === 'Первый документ со старого адреса').map(doc => 'editable:' + doc.id);
+  expect(copies).toHaveLength(2);
+  const values = (await rows(popup, 'readerStates')).filter(row => copies.includes(String(row.id))).map(row => row.inputs);
+  expect(values).toEqual(expect.arrayContaining([[['price', 42]], [['price', 43]]]));
+});
+
 test('a move that cannot save everything says so and keeps offering the move', async ({ page, context }) => {
   const routes = await routeOrigins(context);
   await seedOldAddress(page);

@@ -66,7 +66,9 @@ TypeBridge moved from `typebridge.vchernoy.xyz` to `typebridge.net`. Browsers ke
   (`parseMoveData`), documents are added as new documents (identical ones are skipped), settings
   only fill keys not set here, and received links go through the usual remember path, so
   "don't remember" applies. Saved numeric input values (the `editable:`/`shared:` reader-state
-  sidecars) move with their document or link, except for private documents. Nothing is uploaded
+  sidecars) move with their document or link, except for private documents; two copies that
+  differ only in those values stay two documents. Emergency backups (recovery journals) that
+  no stored document already matches move as "(recovered)" copies. Nothing is uploaded
   and nothing is removed on the old address.
 - Anything that could not be saved on typebridge.net (a full received-link library, failing
   storage) is reported, and the old address keeps offering the move instead of marking it done.

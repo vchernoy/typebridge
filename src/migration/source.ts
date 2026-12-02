@@ -6,10 +6,11 @@
  */
 import { replayDocument } from '../editor/change-log';
 import { listChanges, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
-import { inputRecord } from '../editor/numeric-inputs';
+import { listRecovery } from '../editor/recovery';
+import { readSavedInputs } from './saved-inputs';
 import { listSharedItems } from '../editor/shared-library';
 import { UNTITLED_TITLE } from '../editor/drafts';
-import { MOVE_DATA, MOVE_DONE, MOVE_FORMAT, MOVE_READY, MOVE_VERSION, MOVED_KEY, MOVED_SETTINGS, NEW_SITE, type MoveData, type MoveSummary, type MovedDocument, type MovedInputs } from './move-format';
+import { MOVE_DATA, MOVE_DONE, MOVE_FORMAT, MOVE_READY, MOVE_VERSION, MOVED_KEY, MOVED_SETTINGS, NEW_SITE, type MoveData, type MoveSummary, type MovedDocument } from './move-format';
 
 type PageConfig = { site?: string; target?: string; go?: () => void; started?: boolean };
 const config: PageConfig = (window as unknown as { TYPEBRIDGE_MIGRATION?: PageConfig }).TYPEBRIDGE_MIGRATION ?? {};
@@ -23,17 +24,6 @@ async function databaseExists(): Promise<boolean> {
   try { return (await indexedDB.databases()).some(db => db.name === 'typebridge'); } catch { return true; }
 }
 
-/** Saved numeric input values (reader-state sidecar `editable:<id>` or `shared:<id>`), if any. */
-async function savedInputs(db: IDBDatabase, id: string): Promise<MovedInputs | undefined> {
-  const raw = await new Promise<unknown>((resolve, reject) => {
-    const request = db.transaction('readerStates').objectStore('readerStates').get(id);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  const record = inputRecord(raw, id);
-  return record?.inputs.length ? record.inputs : undefined;
-}
-
 /** Everything this address holds that typebridge.net should get. */
 export async function collectMoveData(): Promise<MoveData> {
   const documents: MovedDocument[] = [];
@@ -41,15 +31,31 @@ export async function collectMoveData(): Promise<MoveData> {
   if (await databaseExists()) {
     const db = await openDraftDatabase();
     try {
-      for (const draft of await listStoredDrafts(db)) {
+      const drafts = await listStoredDrafts(db);
+      const latestById = new Map<string, { title: string; text: string; format: string; private: boolean }>();
+      for (const draft of drafts) {
         // The newest text: the stored row plus any change-log tail a closed window did not save.
         const latest = replayDocument(draft.id, draft, draft.upTo ?? 0, await listChanges(db, draft.id));
+        latestById.set(draft.id, { title: latest.title, text: latest.text, format: latest.format, private: draft.private === true });
         if (!latest.text && (!latest.title || latest.title === UNTITLED_TITLE)) continue;
-        const inputs = draft.private ? undefined : await savedInputs(db, 'editable:' + draft.id);
+        const inputs = draft.private ? undefined : await readSavedInputs(db, 'editable:' + draft.id);
         documents.push({ title: latest.title || UNTITLED_TITLE, text: latest.text, format: latest.format, private: draft.private === true, updatedAt: draft.updatedAt, ...(inputs ? { inputs } : {}) });
       }
+      // Emergency backups (#254): edits that reached only localStorage. The old address now serves
+      // only the redirect page, so no editor tab can still own them. A backup the stored document
+      // (or its recovered copy) already matches adds nothing; any other moves as a recovered copy.
+      let snapshots: ReturnType<typeof listRecovery> = [];
+      try { snapshots = listRecovery(localStorage); } catch { /* storage blocked */ }
+      for (const item of snapshots) {
+        const format = item.format ?? 'plain';
+        const same = (doc: { title: string; text: string; format: string } | undefined, title: string) => !!doc && doc.title === title && doc.text === item.text && doc.format === format;
+        const original = latestById.get(item.documentId);
+        if (same(original, item.title) || same(latestById.get('recovery-' + item.token), item.title + ' (recovered)')) continue;
+        if (!item.text && (!item.title || item.title === UNTITLED_TITLE)) continue;
+        documents.push({ title: (item.title || UNTITLED_TITLE) + ' (recovered)', text: item.text, format, private: original?.private === true, updatedAt: item.timestamp > 0 ? item.timestamp : Date.now() });
+      }
       for (const item of await listSharedItems(db)) {
-        const inputs = await savedInputs(db, 'shared:' + item.id);
+        const inputs = await readSavedInputs(db, 'shared:' + item.id);
         shared.push({ payload: item.payload, ...(inputs ? { inputs } : {}) });
       }
     } finally { db.close(); }
