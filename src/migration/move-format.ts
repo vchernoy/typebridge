@@ -61,8 +61,10 @@ export type MoveData = {
  * `failed` counts what could not be saved here (storage full or failing, a link no longer valid);
  * the old address keeps offering the move while it is not zero. `notRemembered` counts received
  * links left out on purpose because this address does not remember received links.
+ * `inputConflicts` counts received links already here with other saved input values; the values
+ * here are kept and the page says so.
  */
-export type MoveSummary = { documents: number; skippedDocuments: number; shared: number; notRemembered: number; settings: number; failed: number };
+export type MoveSummary = { documents: number; skippedDocuments: number; shared: number; notRemembered: number; settings: number; failed: number; inputConflicts: number };
 
 function inputsOf(value: unknown): MovedInputs | undefined {
   const inputs = value === undefined ? undefined : numericInputs(value);

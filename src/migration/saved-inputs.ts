@@ -12,18 +12,29 @@ export async function readSavedInputs(db: IDBDatabase, id: string): Promise<Move
   return record?.inputs.length ? record.inputs : undefined;
 }
 
-/** Write a sidecar unless one is already there; false when it could not be saved. */
-export async function addSavedInputs(db: IDBDatabase, id: string, inputs: MovedInputs): Promise<boolean> {
+export type AddInputs = 'added' | 'same' | 'conflict' | 'failed';
+
+/**
+ * Write a sidecar where none exists. An existing one is never overwritten: 'same' when it holds
+ * these values, 'conflict' when it holds others; 'failed' when nothing could be saved.
+ */
+export async function addSavedInputs(db: IDBDatabase, id: string, inputs: MovedInputs): Promise<AddInputs> {
   const row: InputRecord = { id, version: 1, revision: 1, inputs };
-  if (!inputRecord(row, id)) return false;
-  return new Promise<boolean>(resolve => {
+  if (!inputRecord(row, id)) return 'failed';
+  const values = (list: [string, number][]) => JSON.stringify([...list].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  return new Promise<AddInputs>(resolve => {
+    let outcome: AddInputs = 'added';
     try {
       const tx = db.transaction('readerStates', 'readwrite');
       const store = tx.objectStore('readerStates');
-      const existing = store.getKey(id);
-      existing.onsuccess = () => { if (existing.result === undefined) store.add(row); };
-      tx.oncomplete = () => resolve(true);
-      tx.onabort = tx.onerror = () => resolve(false);
-    } catch { resolve(false); }
+      const existing = store.get(id);
+      existing.onsuccess = () => {
+        if (existing.result === undefined) { store.add(row); return; }
+        const current = inputRecord(existing.result, id);
+        outcome = current && values(current.inputs) === values(inputs) ? 'same' : 'conflict';
+      };
+      tx.oncomplete = () => resolve(outcome);
+      tx.onabort = tx.onerror = () => resolve('failed');
+    } catch { resolve('failed'); }
   });
 }

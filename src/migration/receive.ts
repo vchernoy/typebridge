@@ -10,13 +10,13 @@ import { listSharedItems, rememberShared } from '../editor/shared-library';
 import { addSavedInputs, readSavedInputs } from './saved-inputs';
 import { MOVE_DATA, MOVE_DONE, MOVE_READY, OLD_ORIGIN, MAX_BACKUP_BYTES, parseMoveData, type MoveData, type MoveSummary, type MovedInputs } from './move-format';
 
-/** Identity for "already here": the source and its saved input values (#427 review). */
-const sameDocument = (doc: { title: string; text: string; format?: string }, inputs: MovedInputs | undefined) =>
-  JSON.stringify([doc.format ?? 'plain', doc.title, doc.text, inputs ?? []]);
+/** Identity for "already here": the source, its privacy and its saved input values (#427 review). */
+const sameDocument = (doc: { title: string; text: string; format?: string; private?: boolean }, inputs: MovedInputs | undefined) =>
+  JSON.stringify([doc.format ?? 'plain', doc.title, doc.text, doc.private === true, inputs ?? []]);
 
 /** Add moved data to this address. Settings first, so privacy choices apply to what follows. */
 export async function importMoveData(data: MoveData): Promise<MoveSummary> {
-  const summary: MoveSummary = { documents: 0, skippedDocuments: 0, shared: 0, notRemembered: 0, settings: 0, failed: 0 };
+  const summary: MoveSummary = { documents: 0, skippedDocuments: 0, shared: 0, notRemembered: 0, settings: 0, failed: 0, inputConflicts: 0 };
   for (const [key, value] of Object.entries(data.settings)) {
     try {
       if (value === undefined || localStorage.getItem(key) !== null) continue; // Never override a choice made here.
@@ -39,7 +39,7 @@ export async function importMoveData(data: MoveData): Promise<MoveSummary> {
           ...(doc.private ? { private: true } : {}),
         }, 0);
         // A document whose saved input values are lost is not moved yet.
-        saved = result.ok && (!doc.inputs || await addSavedInputs(db, 'editable:' + result.draft.id, doc.inputs));
+        saved = result.ok && (!doc.inputs || await addSavedInputs(db, 'editable:' + result.draft.id, doc.inputs) === 'added');
         if (result.ok) present.add(key);
       } catch { /* counted below */ }
       if (saved) summary.documents++; else summary.failed++;
@@ -50,8 +50,13 @@ export async function importMoveData(data: MoveData): Promise<MoveSummary> {
       try { outcome = await rememberShared(item.payload, () => true, () => undefined); } catch { outcome = 'error'; }
       if (outcome === 'disabled') { summary.notRemembered++; continue; }
       if (outcome !== 'remembered') { summary.failed++; continue; }
-      const stored = item.inputs ? (await listSharedItems(db)).find(row => row.payload === item.payload) : undefined;
-      if (item.inputs && !(stored && await addSavedInputs(db, 'shared:' + stored.id, item.inputs))) { summary.failed++; continue; }
+      if (item.inputs) {
+        const stored = (await listSharedItems(db)).find(row => row.payload === item.payload);
+        const added = stored ? await addSavedInputs(db, 'shared:' + stored.id, item.inputs) : 'failed';
+        if (added === 'failed') { summary.failed++; continue; }
+        // The link was already here with its own saved values: keep those, and say so.
+        if (added === 'conflict') summary.inputConflicts++;
+      }
       summary.shared++;
     }
   } finally { db.close(); }
@@ -64,6 +69,7 @@ function describe(summary: MoveSummary): string {
   if (summary.shared) parts.push(`${summary.shared} received ${summary.shared === 1 ? 'link' : 'links'}`);
   if (summary.settings) parts.push(`${summary.settings} ${summary.settings === 1 ? 'setting' : 'settings'}`);
   if (summary.notRemembered) parts.push(`${summary.notRemembered} received ${summary.notRemembered === 1 ? 'link' : 'links'} not kept (this browser is set not to remember received links)`);
+  if (summary.inputConflicts) parts.push(`${summary.inputConflicts} received ${summary.inputConflicts === 1 ? 'link keeps' : 'links keep'} the input values already saved here`);
   const text = parts.join(', ') + '.';
   return summary.failed ? `${text} ${summary.failed} could not be saved here; they stay on the old address.` : text;
 }

@@ -149,6 +149,14 @@ async function start(): Promise<void> {
       return;
     }
     markMoved();
+    if (summary.inputConflicts) {
+      // Not silent: the values on the old address were not applied there. Let the person read it.
+      status.textContent = `${parts.join(', ')}. ${plural(summary.inputConflicts, 'received link', 'received links')} already had other saved input values on typebridge.net; those were kept. Download a backup first if you need the values from here.`;
+      const go = button('Open typebridge.net', true);
+      go.addEventListener('click', forward);
+      status.after(go);
+      return;
+    }
     status.textContent = parts.join(', ') + '. Opening typebridge.net…';
     setTimeout(forward, 1500);
   }));

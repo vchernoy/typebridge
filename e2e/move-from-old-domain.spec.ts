@@ -34,7 +34,7 @@ async function routeOrigins(context: BrowserContext): Promise<Routes> {
 }
 
 /** Documents, a received link and a setting on the old address, written by the real app. */
-async function seedOldAddress(page: Page): Promise<void> {
+async function seedOldAddress(page: Page): Promise<string> {
   await page.goto(OLD + '/editor.html');
   await page.locator('#editor').fill('Первый документ со старого адреса');
   await expect(page.locator('#status')).toContainText('Saved locally');
@@ -43,6 +43,7 @@ async function seedOldAddress(page: Page): Promise<void> {
   if (!encoded.ok) throw new Error('Fixture refused');
   await page.goto(OLD + '/read.html#doc=' + encoded.payload);
   await expect(page.locator('#shared-memory-status')).toContainText('Remembered');
+  return encoded.payload;
 }
 
 /** Rows of one IndexedDB store on the page's address. */
@@ -177,6 +178,38 @@ test('moves emergency backups and keeps copies that differ only in saved input v
   expect(copies).toHaveLength(2);
   const values = (await rows(popup, 'readerStates')).filter(row => copies.includes(String(row.id))).map(row => row.inputs);
   expect(values).toEqual(expect.arrayContaining([[['price', 42]], [['price', 43]]]));
+});
+
+test('a private copy stays separate, and a received link with other values here is reported', async ({ page, context }) => {
+  const routes = await routeOrigins(context);
+  const payload = await seedOldAddress(page);
+  await seedSavedInputs(page); // The received link has rate = 7.5 here.
+  await page.goto(OLD + '/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  const [original] = await rows(page, 'documents');
+  await put(page, 'documents', [{ ...original, id: 'private-1', private: true }]);
+  // typebridge.net already has the same received link with rate = 1.
+  await page.goto(NEW + '/read.html#doc=' + payload);
+  await expect(page.locator('#shared-memory-status')).toContainText('Remembered');
+  const [here] = await rows(page, 'sharedItems');
+  await put(page, 'readerStates', [{ id: 'shared:' + String(here.id), version: 1, revision: 4, inputs: [['rate', 1]] }]);
+  routes.oldServesApp = false;
+
+  await page.goto(OLD + '/');
+  const popupPromise = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
+  const popup = await popupPromise;
+  await expect(popup.locator('#move-status')).toContainText('2 documents added');
+  await expect(popup.locator('#move-status')).toContainText('1 received link keeps the input values already saved here');
+  await expect(page.locator('#typebridge-migration [role="status"]')).toContainText('already had other saved input values on typebridge.net; those were kept');
+  await expect(page.getByRole('button', { name: 'Open typebridge.net' })).toBeVisible();
+  expect(page.url()).toBe(OLD + '/');
+
+  await popup.goto(NEW + '/editor.html');
+  await expect(popup.locator('#editor')).toBeEnabled();
+  const moved = (await rows(popup, 'documents')).filter(doc => doc.text === 'Первый документ со старого адреса');
+  expect(moved.map(doc => doc.private === true).sort()).toEqual([false, true]);
+  expect(await rows(popup, 'readerStates')).toContainEqual({ id: 'shared:' + String(here.id), version: 1, revision: 4, inputs: [['rate', 1]] });
 });
 
 test('a move that cannot save everything says so and keeps offering the move', async ({ page, context }) => {
