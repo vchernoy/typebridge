@@ -323,6 +323,35 @@ test('a document whose saved values cannot be written is not left behind half-mo
   expect(await page.evaluate(() => localStorage.getItem('typebridge.movedTo.v1'))).toBeNull();
 });
 
+for (const backup of ['emergency journal', 'reload backup'] as const) {
+  test(`with no database on the old address, a lone ${backup} still moves`, async ({ page, context }) => {
+    const routes = await routeOrigins(context);
+    routes.oldServesApp = false;
+    // A first save that failed: no IndexedDB database at all, only the browser backup.
+    await context.addInitScript(({ old, backup }) => {
+      if (location.origin !== old) return;
+      if (backup === 'emergency journal') {
+        localStorage.setItem('typebridge.recovery.v1.tab-y.first-doc', JSON.stringify({
+          token: 'tok-2', tab: 'tab-y', documentId: 'first-doc', revision: 0, timestamp: 1_700_000_000_000, title: 'First', text: 'Первое сохранение не удалось', format: 'plain',
+        }));
+      } else {
+        sessionStorage.setItem('typebridge.pendingDraft.v1', JSON.stringify({ id: 'first-doc', revision: 0, updatedAt: 1_700_000_000_000, title: 'First', text: 'Первое сохранение не удалось', format: 'plain' }));
+      }
+    }, { old: OLD, backup });
+
+    await page.goto(OLD + '/');
+    expect(await page.evaluate(async () => (await indexedDB.databases()).some(db => db.name === 'typebridge'))).toBe(false);
+    await expect(page.locator('#typebridge-migration')).toContainText('1 document');
+    const popupPromise = page.waitForEvent('popup');
+    await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
+    const popup = await popupPromise;
+    await expect(popup.locator('#move-status')).toContainText('1 document added');
+    await popup.goto(NEW + '/editor.html');
+    await expect(popup.locator('#editor')).toBeEnabled();
+    expect((await readStoredDocs(popup)).find(doc => doc.title === 'First (recovered)')?.text).toBe('Первое сохранение не удалось');
+  });
+}
+
 test('links forward at once, and an empty old address just forwards', async ({ page, context }) => {
   const routes = await routeOrigins(context);
   routes.oldServesApp = false;
