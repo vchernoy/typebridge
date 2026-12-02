@@ -47,3 +47,23 @@ fresh token); validation/open/hash delays cannot adopt a later removal as their 
 The transactional epoch still orders removals against final writes. An unreadable token
 denies remembering; an unwritable token refuses removal/erasure with an error. The marker contains
 no document identity or content and may survive content erasure.
+
+## Moving from the old address (#426)
+
+TypeBridge moved from `typebridge.vchernoy.xyz` to `typebridge.net`. Browsers keep IndexedDB and
+`localStorage` per address, so documents saved on the old address are invisible to the new one.
+
+- The old address is served by `vchernoy/typebridge-redirect`. Share links (`#doc=…`) and
+  `read`/`embed` pages forward at once with the same path, query and fragment; so does any visit
+  after a move (`typebridge.movedTo.v1` on the old address).
+- Other visits load `https://typebridge.net/migration/source.js` (built by
+  `scripts/build-migration-source.mjs` from `src/migration/source.ts`, one classic script, not
+  precached). It reads the old address's documents (with their change-log tail), received links
+  and the settings listed in `MOVED_SETTINGS`, and offers to move them, download a backup, or
+  continue. With nothing saved it just forwards.
+- Moving opens `typebridge.net/migrate.html`, which accepts the data only by `postMessage` from
+  the window that opened it and only from the old origin. Data is validated again
+  (`parseMoveData`), documents are added as new documents (identical ones are skipped), settings
+  only fill keys not set here, and received links go through the usual remember path, so
+  "don't remember" applies. Nothing is uploaded and nothing is removed on the old address.
+- A backup file (`typebridge-backup-YYYY-MM-DD.json`) restores on `migrate.html` the same way.

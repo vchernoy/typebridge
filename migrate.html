@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>Move documents · TypeBridge</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <style>
+      :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+      main { max-width: 36rem; padding: 24px; line-height: 1.5; }
+      label { display: block; margin-top: 16px; font-weight: 600; }
+      input { margin-top: 8px; font: inherit; }
+      a { color: LinkText; }
+    </style>
+    <script type="module" src="/src/migration/receive.ts"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Move documents to typebridge.net</h1>
+      <p>
+        TypeBridge moved here from typebridge.vchernoy.xyz. Documents saved there stay in your browser for that address
+        until you move them. Open the old address to move them, or restore a backup downloaded there.
+      </p>
+      <p id="move-status" role="status" aria-live="polite"></p>
+      <p><a id="move-open" href="/" hidden>Open TypeBridge</a></p>
+      <label for="move-file">Restore a backup file</label>
+      <input id="move-file" type="file" accept=".json,application/json" />
+    </main>
+  </body>
+</html>

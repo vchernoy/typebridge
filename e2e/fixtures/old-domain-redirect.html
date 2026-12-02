@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>TypeBridge has moved to typebridge.net</title>
+    <link rel="canonical" href="https://typebridge.net/" />
+    <script>
+      // TypeBridge moved from typebridge.vchernoy.xyz to typebridge.net. Every address forwards
+      // there with the same path, query and #fragment, so share links (#doc=…), reading pages and
+      // embeds keep working. A visit that is not a link first loads typebridge.net's migration
+      // script, which offers to move this browser's documents and settings (they are stored per
+      // address, so the new site cannot see them otherwise). Nothing is uploaded anywhere.
+      (() => {
+        const NEW_SITE = 'https://typebridge.net';
+        const target = NEW_SITE + location.pathname + location.search + location.hash;
+        const go = () => location.replace(target);
+        const isLink = /(^#|[#&])doc=/.test(location.hash) || /\/(read|embed)(\.html)?$/.test(location.pathname);
+        let moved = false;
+        try { moved = localStorage.getItem('typebridge.movedTo.v1') !== null; } catch { /* storage blocked: offer again */ }
+        if (isLink || moved) { go(); return; }
+        const migration = { site: NEW_SITE, target, go, started: false };
+        window.TYPEBRIDGE_MIGRATION = migration;
+        const script = document.createElement('script');
+        script.src = NEW_SITE + '/migration/source.js';
+        script.onerror = go; // Not available (yet): just forward.
+        document.head.append(script);
+        // The script sets `started` once it is showing something; never leave a visitor stuck.
+        setTimeout(() => { if (!migration.started) go(); }, 8000);
+      })();
+    </script>
+    <noscript><meta http-equiv="refresh" content="0; url=https://typebridge.net/" /></noscript>
+    <style>
+      :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+      main { max-width: 34rem; padding: 24px; line-height: 1.5; }
+      a { color: LinkText; }
+    </style>
+  </head>
+  <body>
+    <main id="typebridge-migration">
+      <h1>TypeBridge has moved to typebridge.net</h1>
+      <p><a href="https://typebridge.net/">Continue to typebridge.net</a></p>
+    </main>
+  </body>
+</html>

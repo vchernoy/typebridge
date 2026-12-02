@@ -162,6 +162,8 @@ export default defineConfig({
         // Share links (#39): `/#doc=…` forwards here.
         read: 'read.html',
         embed: 'embed.html',
+        // Moving documents from the old address (#426).
+        migrate: 'migrate.html',
       },
     },
   },
