@@ -1,8 +1,11 @@
 import { inspectInputSnapshot, type InputSnapshot, type SnapshotFailure } from './input-snapshot';
+import { packText, unpackText } from './share-text-bytes';
 /**
  * Portable share links (#39): a document travels inside the link's `#doc=` fragment, so
  * nothing is uploaded and the fragment never reaches a server. The payload is versioned
  * (`1.` by default; reserved opt-in `2.` snapshot codec), JSON, UTF-8, deflate and base64url.
+ * The opt-in compact `3.` codec (#421) packs the JSON with one byte per Cyrillic letter and
+ * compresses it with brotli: about a quarter shorter. Its encoder and decoder load on demand.
  *
  * Default calls carry title, text, format and presentation hints. Explicit numeric
  * capability is used by routes with supported snapshot initialization. Undo
@@ -15,8 +18,13 @@ import { inspectInputSnapshot, type InputSnapshot, type SnapshotFailure } from '
 export const SHARE_LINK_VERSION = 1;
 /** Numeric-snapshot wire version; routes must explicitly support initialization. */
 export const SNAPSHOT_SHARE_LINK_VERSION = 2;
-/** Explicit integration capability for routes supporting snapshot initialization. */
-export type ShareCodecOptions = { inputSnapshots?: boolean };
+/** Compact wire version (#421): packed text bytes, brotli, base64url; inputs optional. */
+export const COMPACT_SHARE_LINK_VERSION = 3;
+/**
+ * `inputSnapshots`: explicit integration capability for routes supporting snapshot initialization.
+ * `compact`: create a `3.` link when the brotli encoder loads, else fall back to `1.`/`2.`.
+ */
+export type ShareCodecOptions = { inputSnapshots?: boolean; compact?: boolean };
 /** Fragment parameter name: `#doc=1.…`. */
 export const SHARE_FRAGMENT_KEY = 'doc';
 /** Formats this build can render. Others are shown as raw text. */
@@ -131,6 +139,20 @@ export async function encodeSharePayload(document: SharedDocument, options: Shar
   });
   const bytes = new TextEncoder().encode(json);
   if (bytes.byteLength > SHARE_DECOMPRESSED_MAX_BYTES) return { ok: false, reason: 'too-large' };
+  if (options.compact) {
+    try {
+      const { brotliCompress } = await import('./share-brotli-encode');
+      // Characters outside the one-byte alphabet cost an escape byte, so packed text can exceed
+      // what decoding accepts even when its UTF-8 does not (#422 review): then use deflate.
+      const packed = packText(json);
+      if (packed.byteLength <= SHARE_DECOMPRESSED_MAX_BYTES) {
+        const compact = bytesToBase64Url(await brotliCompress(packed));
+        if (compact.length <= SHARE_PAYLOAD_MAX_CHARS) return { ok: true, payload: `${COMPACT_SHARE_LINK_VERSION}.${compact}` };
+      }
+    } catch {
+      // The encoder could not load (offline before first use, blocked WebAssembly): use deflate.
+    }
+  }
   const encoded = bytesToBase64Url(await compress(bytes));
   if (encoded.length > SHARE_PAYLOAD_MAX_CHARS) return { ok: false, reason: 'too-large' };
   return { ok: true, payload: `${inputs ? SNAPSHOT_SHARE_LINK_VERSION : SHARE_LINK_VERSION}.${encoded}` };
@@ -179,20 +201,35 @@ export async function decodeSharePayload(payload: string | undefined, options: S
   const dot = payload.indexOf('.');
   if (dot <= 0) return { ok: false, reason: 'malformed' };
   const version = payload.slice(0, dot);
-  if (version !== String(SHARE_LINK_VERSION) && !(version === String(SNAPSHOT_SHARE_LINK_VERSION) && options.inputSnapshots)) return { ok: false, reason: 'version' };
+  const compact = version === String(COMPACT_SHARE_LINK_VERSION);
+  if (version !== String(SHARE_LINK_VERSION) && !compact && !(version === String(SNAPSHOT_SHARE_LINK_VERSION) && options.inputSnapshots)) return { ok: false, reason: 'version' };
   const encoded = payload.slice(dot + 1);
   if (encoded.length > SHARE_PAYLOAD_MAX_CHARS) return { ok: false, reason: 'too-large' };
   const bytes = base64UrlToBytes(encoded);
   if (!bytes || bytes.length === 0) return { ok: false, reason: 'malformed' };
-  const inflated = await decompress(bytes, SHARE_DECOMPRESSED_MAX_BYTES);
-  if (inflated === 'too-large') return { ok: false, reason: 'too-large' };
-  if (!inflated) return { ok: false, reason: 'malformed' };
   let json: unknown;
-  try { json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(inflated)); }
-  catch { return { ok: false, reason: 'malformed' }; }
+  if (compact) {
+    let brotliDecompress: typeof import('./share-brotli-decode').brotliDecompress;
+    try { ({ brotliDecompress } = await import('./share-brotli-decode')); }
+    catch { return { ok: false, reason: 'malformed' }; }
+    const unpacked = brotliDecompress(bytes, SHARE_DECOMPRESSED_MAX_BYTES);
+    if (unpacked === 'too-large') return { ok: false, reason: 'too-large' };
+    const text = unpacked ? unpackText(unpacked) : undefined;
+    if (text === undefined) return { ok: false, reason: 'malformed' };
+    try { json = JSON.parse(text); } catch { return { ok: false, reason: 'malformed' }; }
+  } else {
+    const inflated = await decompress(bytes, SHARE_DECOMPRESSED_MAX_BYTES);
+    if (inflated === 'too-large') return { ok: false, reason: 'too-large' };
+    if (!inflated) return { ok: false, reason: 'malformed' };
+    try { json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(inflated)); }
+    catch { return { ok: false, reason: 'malformed' }; }
+  }
   const document = parseSharedDocument(json);
   if (!document) return { ok: false, reason: 'malformed' };
-  if (version === String(SNAPSHOT_SHARE_LINK_VERSION)) {
+  // A compact link carries inputs only when present; like `2.`, they need the capability.
+  const carriesInputs = version === String(SNAPSHOT_SHARE_LINK_VERSION) || (compact && (json as Record<string, unknown>).inputs !== undefined);
+  if (carriesInputs && !options.inputSnapshots) return { ok: false, reason: 'version' };
+  if (carriesInputs) {
     const checked = inspectInputSnapshot((json as Record<string, unknown>).inputs);
     if (!checked.ok) return checked;
     document.inputs = checked.snapshot;

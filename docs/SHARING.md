@@ -23,11 +23,22 @@ Undo history and settings (theme, transliteration rules, Find options) are alway
 
 `1.` + base64url (no padding) of the deflate-raw-compressed UTF-8 JSON of the fields above. The leading version lets later builds change the encoding while still reading old links.
 
+## Compact encoding (version 3)
+
+Share link… creates `3.` links (#421): `3.` + base64url (no padding) of the brotli-compressed (quality 11) JSON, packed first so that Russian letters take one byte instead of UTF-8's two. The packing keeps ASCII as it is, gives А–я, Ё, ё, —, –, «, » and № one-byte codes (0x80–0xC6), and writes every other character as 0xFF followed by its UTF-8 bytes. Inputs are optional in `3.`; like `2.`, a link that carries them opens only where snapshot initialization is supported.
+
+A bilingual 6,185-character article (Russian and English) gives a 3,541-character `3.` link instead of a 4,866-character `1.` link (−27%); text that is mostly Russian gains a little more. Links are still uncompressed text plus base64, so they grow with the document; much shorter links need stored documents with short ids, which TypeBridge does not have.
+
+- The decoder (pure JavaScript, about 60 KB gzipped with brotli's built-in dictionary) loads only when a `3.` link is opened and is cached for offline use with the app.
+- The encoder (WebAssembly, about 575 KB gzipped) loads only when a link is created; the service worker caches it on that first use, not at install. If it cannot load (offline before first use, WebAssembly blocked), or the packed text would exceed the 2,000,000-byte decoding limit (each character outside the one-byte alphabet costs an escape byte), Share link falls back to a `1.`/`2.` link.
+- Welcome example links and links made by older builds stay `1.`/`2.`; every build that knows `3.` still opens them.
+
 ## Limits and untrusted input
 
 Every link is untrusted input. Decoding never throws; it returns a reason (`missing`, `version`, `too-large`, `malformed`).
 
 - Payloads over 48,000 characters are refused before decompression.
+- Decompression stops at 2,000,000 bytes for every version; for `3.` the brotli decoder's buffer growth, which block headers in the link control, is capped as well.
 - Decompression stops at 2 MB of output, so a small link cannot expand into a huge document.
 - JSON must have a string `title` and `text` and a format matching `[a-z0-9][a-z0-9+.-]{0,31}`. Unknown `view` falls back to `source`; a missing `edit` means allowed.
 - A format this build does not know (e.g. `future-markdown`) is still decoded, so the reading page can show its raw text with a notice instead of failing.

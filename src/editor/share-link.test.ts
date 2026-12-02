@@ -156,3 +156,54 @@ describe('optional shared-page heading (#312)', () => {
     }
   });
 });
+
+describe('compact 3. links (#421)', () => {
+  const russian = { title: 'Баффет', text: 'Ушла целая эпоха. Уоррен Баффет — один из величайших инвесторов в истории. '.repeat(3) + 'And an English part: Berkshire Hathaway, S&P 500, 19.9%.', format: 'markdown', view: 'rendered' as const, edit: false };
+
+  it('creates a shorter 3. link that decodes to the same document', async () => {
+    const compact = await encodeSharePayload(russian, { compact: true });
+    const classic = await encodeSharePayload(russian);
+    if (!compact.ok || !classic.ok) throw new Error('encode failed');
+    expect(compact.payload.startsWith('3.')).toBe(true);
+    expect(classic.payload.startsWith('1.')).toBe(true);
+    expect(compact.payload.length).toBeLessThan(classic.payload.length);
+    expect(await decodeSharePayload(compact.payload)).toEqual({ ok: true, document: russian, knownFormat: true });
+  });
+
+  it('carries inputs only for routes with the snapshot capability, like 2. links', async () => {
+    const inputs = { version: 1 as const, values: [['x', 3]] as [string, number][] };
+    const encoded = await encodeSharePayload({ ...russian, inputs }, { compact: true, inputSnapshots: true });
+    if (!encoded.ok) throw new Error('encode failed');
+    expect(encoded.payload.startsWith('3.')).toBe(true);
+    expect(await decodeSharePayload(encoded.payload)).toEqual({ ok: false, reason: 'version' });
+    const decoded = await decodeSharePayload(encoded.payload, { inputSnapshots: true });
+    expect(decoded.ok && decoded.document.inputs).toEqual(inputs);
+  });
+
+  it('refuses compression bombs and malformed compact payloads', async () => {
+    const { brotliCompress } = await import('./share-brotli-encode');
+    const toUrl = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+    // 3 MB of spaces packs into a few bytes but exceeds the decompressed limit.
+    const bomb = await brotliCompress(new Uint8Array(3_000_000).fill(0x20));
+    expect(toUrl(bomb).length).toBeLessThan(100);
+    expect(await decodeSharePayload(`3.${toUrl(bomb)}`)).toEqual({ ok: false, reason: 'too-large' });
+    expect(await decodeSharePayload('3.AAAA')).toEqual({ ok: false, reason: 'malformed' });
+    const notJson = await brotliCompress(new TextEncoder().encode('not json'));
+    expect(await decodeSharePayload(`3.${toUrl(notJson)}`)).toEqual({ ok: false, reason: 'malformed' });
+  });
+
+  it('falls back to a 1. link when packing would exceed what the decoder accepts (#422 review)', async () => {
+    // About 1.8 MB of UTF-8 JSON, within the limit, but each CJK letter costs one more byte packed.
+    const large = { ...russian, text: '漢'.repeat(600_000) };
+    const encoded = await encodeSharePayload(large, { compact: true });
+    if (!encoded.ok) throw new Error('encode failed');
+    expect(encoded.payload.startsWith('1.')).toBe(true);
+    expect(await decodeSharePayload(encoded.payload)).toMatchObject({ ok: true, document: { text: large.text } });
+  });
+
+  it('still opens 1. links', async () => {
+    const classic = await encodeSharePayload(russian);
+    if (!classic.ok) throw new Error('encode failed');
+    expect(await decodeSharePayload(classic.payload)).toMatchObject({ ok: true });
+  });
+});

@@ -58,7 +58,11 @@ test('invalid control text is excluded and unchecked sharing retains legacy auth
   expect(captured).toMatchObject({ ok: true, document: { inputs: { values: [['x', 7], ['seed', 3]] } } });
   await dialog.getByLabel('Include current parameters').uncheck();
   await expect(dialog.locator('#share-copy')).toBeEnabled();
-  const url = await dialog.locator('#share-url').inputValue(); expect(new URL(url).hash).toMatch(/^#doc=1\./);
+  const url = await dialog.locator('#share-url').inputValue();
+  // An unchecked link carries no snapshot: a compact 3. link (#421) without inputs, never a 2. link.
+  expect(new URL(url).hash).toMatch(/^#doc=3\./);
+  const unchecked = await decodeSharePayload(sharePayloadFromHash(new URL(url).hash), { inputSnapshots: true });
+  expect(unchecked.ok && 'inputs' in unchecked.document).toBe(false);
   const context = await browser.newContext(); try {
     const recipient = await context.newPage(); await recipient.goto(url);
     await expect(recipient.locator('#read-text input')).toHaveValue('2');
@@ -124,6 +128,9 @@ test('received Edit permission can be retained or narrowed, never enabled from a
 });
 
 test('navigation during asynchronous Share opening cannot install an old document dialog', async ({ page }) => {
+  // Use the deflate path, whose CompressionStream this test controls: without WebAssembly the compact brotli
+  // encoder (#421) cannot load and Share falls back. (page.route would miss requests the service worker answers.)
+  await page.addInitScript(withoutWebAssembly);
   await page.addInitScript(() => {
     const Native = CompressionStream;
     const w = window as unknown as { holdShare?: boolean; releaseShare?: () => void; shareFinished?: boolean };
@@ -149,3 +156,9 @@ test('navigation during asynchronous Share opening cannot install an old documen
   await expect(page.getByRole('dialog', { name: 'Share link', exact: true })).toHaveCount(0);
   await expect(page.locator('#read-share')).toBeHidden();
 });
+
+/** Make WebAssembly unavailable, as when a browser blocks it: compact links fall back to deflate (#421). */
+function withoutWebAssembly(): void {
+  const refuse = () => Promise.reject(new Error('WebAssembly blocked'));
+  Object.assign(WebAssembly, { instantiate: refuse, instantiateStreaming: refuse, compile: refuse, compileStreaming: refuse });
+}
