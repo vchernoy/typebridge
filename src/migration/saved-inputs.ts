@@ -8,8 +8,8 @@ export async function readSavedInputs(db: IDBDatabase, id: string): Promise<Move
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
-  const record = inputRecord(raw, id);
-  return record?.inputs.length ? record.inputs : undefined;
+  // An empty snapshot is real state: the reader's "reset to the link's values" (#427 review).
+  return inputRecord(raw, id)?.inputs;
 }
 
 export type AddInputs = 'added' | 'same' | 'conflict' | 'failed';

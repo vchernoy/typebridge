@@ -26,7 +26,7 @@ describe('parseMoveData (#426)', () => {
         { title: 'M', text: '# M', format: 'markdown', private: true, updatedAt: 42, inputs: [['a', 1]] },
         { title: 'I', text: 'x', inputs: [['a', 1]] },
       ],
-      shared: [{ payload: '3.abc', inputs: [['r', 2]] }, { payload: '2.def', inputs: 'no' }, '3.bare', { payload: 7 }, { payload: 'x'.repeat(60_000) }],
+      shared: [{ payload: '3.abc', inputs: [['r', 2]] }, { payload: '2.def', inputs: 'no' }, { payload: '3.reset', inputs: [] }, '3.bare', { payload: 7 }, { payload: 'x'.repeat(60_000) }],
       settings: { 'typebridge.appearance.v1': 'dark', 'typebridge.autosave.v1': 1, 'evil.key': 'x' },
     }));
     if (!parsed.ok) throw new Error(parsed.reason);
@@ -37,7 +37,7 @@ describe('parseMoveData (#426)', () => {
     expect(first.inputs).toBeUndefined(); // Malformed input values are dropped, not the document.
     expect(second).toEqual({ title: 'M', text: '# M', format: 'markdown', private: true, updatedAt: 42 }); // Private: never.
     expect(third.inputs).toEqual([['a', 1]]);
-    expect(parsed.data.shared).toEqual([{ payload: '3.abc', inputs: [['r', 2]] }, { payload: '2.def' }]);
+    expect(parsed.data.shared).toEqual([{ payload: '3.abc', inputs: [['r', 2]] }, { payload: '2.def' }, { payload: '3.reset', inputs: [] }]);
     expect(parsed.data.settings).toEqual({ 'typebridge.appearance.v1': 'dark' });
   });
 });

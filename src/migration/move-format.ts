@@ -67,8 +67,9 @@ export type MoveData = {
 export type MoveSummary = { documents: number; skippedDocuments: number; shared: number; notRemembered: number; settings: number; failed: number; inputConflicts: number };
 
 function inputsOf(value: unknown): MovedInputs | undefined {
+  // Empty is kept: a saved "reset" differs from no saved values.
   const inputs = value === undefined ? undefined : numericInputs(value);
-  return inputs?.size ? [...inputs] : undefined;
+  return inputs ? [...inputs] : undefined;
 }
 
 /** Validated move data, or a reason the page can show. Never throws. */

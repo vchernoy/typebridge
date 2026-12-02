@@ -212,6 +212,33 @@ test('a private copy stays separate, and a received link with other values here 
   expect(await rows(popup, 'readerStates')).toContainEqual({ id: 'shared:' + String(here.id), version: 1, revision: 4, inputs: [['rate', 1]] });
 });
 
+test('a document here is compared by its latest edits, and a saved reset moves', async ({ page, context }) => {
+  const routes = await routeOrigins(context);
+  await seedOldAddress(page);
+  await page.goto(OLD + '/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  const [original] = await rows(page, 'documents');
+  const [item] = await rows(page, 'sharedItems');
+  // The reader's "reset to the link's values": an empty saved snapshot.
+  await put(page, 'readerStates', [{ id: 'shared:' + String(item.id), version: 1, revision: 2, inputs: [] }]);
+  // typebridge.net has the same stored row, but a change-log tail has edited it since.
+  await page.goto(NEW + '/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await put(page, 'documents', [{ ...original, id: 'here-1', upTo: 0 }]);
+  await put(page, 'changes', [{ documentId: 'here-1', seq: 1, run: 'run-1', field: 'text', value: 'Изменено здесь', previous: original.text }]);
+  routes.oldServesApp = false;
+
+  await page.goto(OLD + '/');
+  const popupPromise = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
+  const popup = await popupPromise;
+  await expect(popup.locator('#move-status')).toContainText('1 document added');
+  await popup.goto(NEW + '/editor.html');
+  await expect(popup.locator('#editor')).toBeEnabled();
+  const [movedItem] = await rows(popup, 'sharedItems');
+  expect(await rows(popup, 'readerStates')).toContainEqual({ id: 'shared:' + String(movedItem.id), version: 1, revision: 1, inputs: [] });
+});
+
 test('a move that cannot save everything says so and keeps offering the move', async ({ page, context }) => {
   const routes = await routeOrigins(context);
   await seedOldAddress(page);

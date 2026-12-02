@@ -5,14 +5,15 @@
  * added; nothing that is already here is overwritten.
  */
 import { importRules, RULES_KEY } from '../core/custom-rules';
-import { commitDraft, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
+import { replayDocument } from '../editor/change-log';
+import { commitDraft, listChanges, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
 import { listSharedItems, rememberShared } from '../editor/shared-library';
 import { addSavedInputs, readSavedInputs } from './saved-inputs';
 import { MOVE_DATA, MOVE_DONE, MOVE_READY, OLD_ORIGIN, MAX_BACKUP_BYTES, parseMoveData, type MoveData, type MoveSummary, type MovedInputs } from './move-format';
 
 /** Identity for "already here": the source, its privacy and its saved input values (#427 review). */
 const sameDocument = (doc: { title: string; text: string; format?: string; private?: boolean }, inputs: MovedInputs | undefined) =>
-  JSON.stringify([doc.format ?? 'plain', doc.title, doc.text, doc.private === true, inputs ?? []]);
+  JSON.stringify([doc.format ?? 'plain', doc.title, doc.text, doc.private === true, inputs ?? null]);
 
 /** Add moved data to this address. Settings first, so privacy choices apply to what follows. */
 export async function importMoveData(data: MoveData): Promise<MoveSummary> {
@@ -28,7 +29,11 @@ export async function importMoveData(data: MoveData): Promise<MoveSummary> {
   const db = await openDraftDatabase();
   try {
     const present = new Set<string>();
-    for (const draft of await listStoredDrafts(db)) present.add(sameDocument(draft, draft.private ? undefined : await readSavedInputs(db, 'editable:' + draft.id)));
+    for (const draft of await listStoredDrafts(db)) {
+      // Compare with what the document is now: the stored row plus its change-log tail.
+      const latest = replayDocument(draft.id, draft, draft.upTo ?? 0, await listChanges(db, draft.id));
+      present.add(sameDocument({ ...latest, private: draft.private }, draft.private ? undefined : await readSavedInputs(db, 'editable:' + draft.id)));
+    }
     for (const doc of data.documents) {
       const key = sameDocument(doc, doc.inputs);
       if (present.has(key)) { summary.skippedDocuments++; continue; }
