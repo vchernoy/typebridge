@@ -6,7 +6,7 @@
  */
 import { importRules, RULES_KEY } from '../core/custom-rules';
 import { replayDocument } from '../editor/change-log';
-import { commitDraft, listChanges, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
+import { commitDraft, deleteStoredDraft, listChanges, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
 import { AUTOSAVE_PREF_KEY } from '../editor/drafts';
 import { listSharedItems, rememberShared, REMEMBER_SHARED_KEY } from '../editor/shared-library';
 import { addSavedInputs, readSavedInputs } from './saved-inputs';
@@ -55,9 +55,12 @@ export async function importMoveData(data: MoveData): Promise<MoveSummary> {
           id: crypto.randomUUID(), title: doc.title, text: doc.text, format: doc.format, updatedAt: doc.updatedAt,
           ...(doc.private ? { private: true } : {}),
         }, 0);
-        // A document whose saved input values are lost is not moved yet.
         saved = result.ok && (!doc.inputs || await addSavedInputs(db, 'editable:' + result.draft.id, doc.inputs) === 'added');
-        if (result.ok) present.add(key);
+        if (result.ok && !saved) {
+          // Its saved input values could not be written: take the new copy back out, so a retry
+          // adds one complete document instead of leaving a calculator with defaults behind.
+          await deleteStoredDraft(db, result.draft.id, result.draft.revision).catch(() => false);
+        } else if (saved) present.add(key);
       } catch { /* counted below */ }
       if (saved) summary.documents++; else summary.failed++;
     }

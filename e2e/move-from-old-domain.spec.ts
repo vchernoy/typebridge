@@ -294,6 +294,33 @@ test('a privacy choice that cannot be saved here keeps received links out and th
   expect(await sharedCount(popup)).toBe(0);
 });
 
+test('a document whose saved values cannot be written is not left behind half-moved', async ({ page, context }) => {
+  const routes = await routeOrigins(context);
+  await seedOldAddress(page);
+  await seedSavedInputs(page);
+  // typebridge.net cannot write reader-state rows (as when storage is full).
+  await context.addInitScript(site => {
+    if (location.origin !== site) return;
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function (...args: Parameters<IDBObjectStore['add']>) {
+      if (this.name === 'readerStates') throw new DOMException('full', 'QuotaExceededError');
+      return add.apply(this, args);
+    };
+  }, NEW);
+  routes.oldServesApp = false;
+
+  await page.goto(OLD + '/');
+  const popupPromise = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
+  const popup = await popupPromise;
+  await expect(popup.locator('#move-status')).toContainText('0 documents added');
+  await expect(popup.locator('#move-status')).toContainText('could not be saved here');
+  await popup.goto(NEW + '/editor.html');
+  await expect(popup.locator('#editor')).toBeEnabled();
+  expect((await readStoredDocs(popup)).map(doc => doc.text)).not.toContain('Первый документ со старого адреса');
+  expect(await page.evaluate(() => localStorage.getItem('typebridge.movedTo.v1'))).toBeNull();
+});
+
 test('links forward at once, and an empty old address just forwards', async ({ page, context }) => {
   const routes = await routeOrigins(context);
   routes.oldServesApp = false;
