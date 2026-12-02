@@ -23,7 +23,9 @@ async function routeOrigins(context: BrowserContext): Promise<Routes> {
       await route.fulfill({ contentType: 'text/html', body: redirectPage });
       return;
     }
-    const response = await route.fetch({ url: PREVIEW + url.pathname + url.search });
+    // Firefox and WebKit pass the original Host header along; Vite preview refuses unknown hosts.
+    const headers = { ...route.request().headers(), host: new URL(PREVIEW).host };
+    const response = await route.fetch({ url: PREVIEW + url.pathname + url.search, headers });
     await route.fulfill({ response });
   };
   await context.route(`${OLD}/**`, toPreview(OLD));
