@@ -137,6 +137,8 @@ test('moves documents, received links and settings to typebridge.net once, then 
   await page.goto(OLD + '/editor.html');
   await page.evaluate(() => localStorage.removeItem('typebridge.movedTo.v1'));
   routes.oldServesApp = false;
+  // The move reuses its named tab where one is open (Firefox then fires no new popup event).
+  await popup.close();
   await page.goto(OLD + '/');
   const againPromise = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
