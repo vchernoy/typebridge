@@ -4,6 +4,7 @@
  * `migration/source.js` to read them and hands them to `migrate.html` here, browser to browser.
  * This module is the shared format and its validation; nothing in it touches storage.
  */
+import { numericInputs } from '../editor/numeric-inputs';
 import { SHARE_PAYLOAD_MAX_CHARS } from '../editor/share-link';
 
 /** The only address a move is accepted from. */
@@ -34,22 +35,39 @@ export const MOVED_SETTINGS = [
 ] as const;
 
 const MAX_DOCUMENTS = 10_000;
-const MAX_TEXT_CHARS = 2_000_000;
-const MAX_TOTAL_CHARS = 50_000_000;
+// The editor itself caps neither a document nor the library, so these only stop absurd input
+// (#427 review): one document of 20 million characters, 200 million in all.
+const MAX_TEXT_CHARS = 20_000_000;
+const MAX_TOTAL_CHARS = 200_000_000;
+/** A backup file holding MAX_TOTAL_CHARS of non-ASCII text, with room for JSON. */
+export const MAX_BACKUP_BYTES = 1024 * 1024 * 1024;
 const MAX_SETTING_CHARS = 100_000;
 const TITLE_MAX = 150;
 
-export type MovedDocument = { title: string; text: string; format: 'plain' | 'markdown'; private: boolean; updatedAt: number };
+/** Saved values of a document's or received link's numeric inputs (the reader-state sidecar). */
+export type MovedInputs = [string, number][];
+export type MovedDocument = { title: string; text: string; format: 'plain' | 'markdown'; private: boolean; updatedAt: number; inputs?: MovedInputs };
+export type MovedShared = { payload: string; inputs?: MovedInputs };
 export type MoveData = {
   format: typeof MOVE_FORMAT;
   version: typeof MOVE_VERSION;
   documents: MovedDocument[];
   /** Received share-link payloads (`1.…`, `2.…`, `3.…`), validated again when remembered. */
-  shared: string[];
+  shared: MovedShared[];
   settings: Partial<Record<(typeof MOVED_SETTINGS)[number], string>>;
 };
 
-export type MoveSummary = { documents: number; skippedDocuments: number; shared: number; settings: number };
+/**
+ * `failed` counts what could not be saved here (storage full or failing, a link no longer valid);
+ * the old address keeps offering the move while it is not zero. `notRemembered` counts received
+ * links left out on purpose because this address does not remember received links.
+ */
+export type MoveSummary = { documents: number; skippedDocuments: number; shared: number; notRemembered: number; settings: number; failed: number };
+
+function inputsOf(value: unknown): MovedInputs | undefined {
+  const inputs = value === undefined ? undefined : numericInputs(value);
+  return inputs?.size ? [...inputs] : undefined;
+}
 
 /** Validated move data, or a reason the page can show. Never throws. */
 export function parseMoveData(value: unknown): { ok: true; data: MoveData } | { ok: false; reason: string } {
@@ -71,15 +89,23 @@ export function parseMoveData(value: unknown): { ok: true; data: MoveData } | { 
     }
     total += doc.text.length + doc.title.length;
     if (total > MAX_TOTAL_CHARS) return { ok: false, reason: 'The move data is too large.' };
+    const inputs = doc.private === true ? undefined : inputsOf(doc.inputs);
     documents.push({
       title: doc.title.slice(0, TITLE_MAX),
       text: doc.text,
       format: doc.format === 'markdown' ? 'markdown' : 'plain',
       private: doc.private === true,
       updatedAt: typeof doc.updatedAt === 'number' && Number.isFinite(doc.updatedAt) && doc.updatedAt > 0 ? doc.updatedAt : Date.now(),
+      ...(inputs ? { inputs } : {}),
     });
   }
-  const shared = raw.shared.filter((payload): payload is string => typeof payload === 'string' && payload.length <= SHARE_PAYLOAD_MAX_CHARS + 2);
+  const shared: MovedShared[] = [];
+  for (const item of raw.shared) {
+    const entry = item && typeof item === 'object' ? item as Record<string, unknown> : {};
+    if (typeof entry.payload !== 'string' || entry.payload.length > SHARE_PAYLOAD_MAX_CHARS + 2) continue;
+    const inputs = inputsOf(entry.inputs);
+    shared.push({ payload: entry.payload, ...(inputs ? { inputs } : {}) });
+  }
   const settings: MoveData['settings'] = {};
   const given = raw.settings as Record<string, unknown>;
   for (const key of MOVED_SETTINGS) {

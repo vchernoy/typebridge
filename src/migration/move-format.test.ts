@@ -14,22 +14,30 @@ describe('parseMoveData (#426)', () => {
   it('rejects damaged or oversized documents', () => {
     expect(parseMoveData(valid({ documents: [null] })).ok).toBe(false);
     expect(parseMoveData(valid({ documents: [{ title: 1, text: '' }] })).ok).toBe(false);
-    expect(parseMoveData(valid({ documents: [{ title: '', text: 'x'.repeat(2_000_001) }] })).ok).toBe(false);
+    expect(parseMoveData(valid({ documents: [{ title: '', text: 'x'.repeat(20_000_001) }] })).ok).toBe(false);
+    // Documents the editor accepts (an imported 5 MiB file) move.
+    expect(parseMoveData(valid({ documents: [{ title: '', text: 'x'.repeat(5_000_000) }] })).ok).toBe(true);
   });
 
   it('normalizes documents and keeps only allow-listed string settings', () => {
     const parsed = parseMoveData(valid({
-      documents: [{ title: 'т'.repeat(200), text: 'Текст', format: 'weird', private: 'yes', updatedAt: -5 }, { title: 'M', text: '# M', format: 'markdown', private: true, updatedAt: 42 }],
-      shared: ['3.abc', 7, 'x'.repeat(60_000)],
+      documents: [
+        { title: 'т'.repeat(200), text: 'Текст', format: 'weird', private: 'yes', updatedAt: -5, inputs: [['a', 1], ['b', 'bad']] },
+        { title: 'M', text: '# M', format: 'markdown', private: true, updatedAt: 42, inputs: [['a', 1]] },
+        { title: 'I', text: 'x', inputs: [['a', 1]] },
+      ],
+      shared: [{ payload: '3.abc', inputs: [['r', 2]] }, { payload: '2.def', inputs: 'no' }, '3.bare', { payload: 7 }, { payload: 'x'.repeat(60_000) }],
       settings: { 'typebridge.appearance.v1': 'dark', 'typebridge.autosave.v1': 1, 'evil.key': 'x' },
     }));
     if (!parsed.ok) throw new Error(parsed.reason);
-    const [first, second] = parsed.data.documents;
+    const [first, second, third] = parsed.data.documents;
     expect(first.title).toHaveLength(150);
     expect(first).toMatchObject({ text: 'Текст', format: 'plain', private: false });
     expect(first.updatedAt).toBeGreaterThan(0);
-    expect(second).toEqual({ title: 'M', text: '# M', format: 'markdown', private: true, updatedAt: 42 });
-    expect(parsed.data.shared).toEqual(['3.abc']);
+    expect(first.inputs).toBeUndefined(); // Malformed input values are dropped, not the document.
+    expect(second).toEqual({ title: 'M', text: '# M', format: 'markdown', private: true, updatedAt: 42 }); // Private: never.
+    expect(third.inputs).toEqual([['a', 1]]);
+    expect(parsed.data.shared).toEqual([{ payload: '3.abc', inputs: [['r', 2]] }, { payload: '2.def' }]);
     expect(parsed.data.settings).toEqual({ 'typebridge.appearance.v1': 'dark' });
   });
 });

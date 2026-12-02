@@ -6,42 +6,74 @@
  */
 import { importRules, RULES_KEY } from '../core/custom-rules';
 import { commitDraft, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
-import { rememberShared } from '../editor/shared-library';
-import { MOVE_DATA, MOVE_DONE, MOVE_READY, OLD_ORIGIN, parseMoveData, type MoveData, type MoveSummary } from './move-format';
+import { inputRecord, type InputRecord } from '../editor/numeric-inputs';
+import { listSharedItems, rememberShared } from '../editor/shared-library';
+import { MOVE_DATA, MOVE_DONE, MOVE_READY, OLD_ORIGIN, MAX_BACKUP_BYTES, parseMoveData, type MoveData, type MoveSummary, type MovedInputs } from './move-format';
 
 const sameDocument = (doc: { title: string; text: string; format?: string }) => `${doc.format ?? 'plain'}\u0000${doc.title}\u0000${doc.text}`;
 
+/** Write a reader-state sidecar unless one is already there; false when it could not be saved. */
+async function addInputs(db: IDBDatabase, id: string, inputs: MovedInputs): Promise<boolean> {
+  const row: InputRecord = { id, version: 1, revision: 1, inputs };
+  if (!inputRecord(row, id)) return false;
+  return new Promise<boolean>(resolve => {
+    try {
+      const tx = db.transaction('readerStates', 'readwrite');
+      const store = tx.objectStore('readerStates');
+      const existing = store.getKey(id);
+      existing.onsuccess = () => { if (existing.result === undefined) store.add(row); };
+      tx.oncomplete = () => resolve(true);
+      tx.onabort = tx.onerror = () => resolve(false);
+    } catch { resolve(false); }
+  });
+}
+
 /** Add moved data to this address. Settings first, so privacy choices apply to what follows. */
 export async function importMoveData(data: MoveData): Promise<MoveSummary> {
-  let settings = 0;
+  const summary: MoveSummary = { documents: 0, skippedDocuments: 0, shared: 0, notRemembered: 0, settings: 0, failed: 0 };
   for (const [key, value] of Object.entries(data.settings)) {
     try {
       if (value === undefined || localStorage.getItem(key) !== null) continue; // Never override a choice made here.
       if (key === RULES_KEY) importRules(value); // Throws for rules this build would not load.
       localStorage.setItem(key, value);
-      settings++;
+      summary.settings++;
     } catch { /* invalid or storage blocked: keep this address's default */ }
   }
-  let documents = 0;
-  let skippedDocuments = 0;
   const db = await openDraftDatabase();
   try {
-    const present = new Set((await listStoredDrafts(db)).map(sameDocument));
+    const present = new Map((await listStoredDrafts(db)).map(draft => [sameDocument(draft), draft]));
     for (const doc of data.documents) {
-      if (present.has(sameDocument(doc))) { skippedDocuments++; continue; }
-      const result = await commitDraft(db, {
-        id: crypto.randomUUID(), title: doc.title, text: doc.text, format: doc.format, updatedAt: doc.updatedAt,
-        ...(doc.private ? { private: true } : {}),
-      }, 0);
-      if (result.ok) { documents++; present.add(sameDocument(doc)); }
+      const here = present.get(sameDocument(doc));
+      if (here) {
+        // Already here (an earlier move): still bring saved input values it lacks.
+        if (doc.inputs && !here.private && !await addInputs(db, 'editable:' + here.id, doc.inputs)) summary.failed++;
+        else summary.skippedDocuments++;
+        continue;
+      }
+      let saved = false;
+      try {
+        const result = await commitDraft(db, {
+          id: crypto.randomUUID(), title: doc.title, text: doc.text, format: doc.format, updatedAt: doc.updatedAt,
+          ...(doc.private ? { private: true } : {}),
+        }, 0);
+        // A document whose saved input values are lost is not moved yet.
+        saved = result.ok && (!doc.inputs || await addInputs(db, 'editable:' + result.draft.id, doc.inputs));
+        if (result.ok) present.set(sameDocument(doc), result.draft);
+      } catch { /* counted below */ }
+      if (saved) summary.documents++; else summary.failed++;
+    }
+    for (const item of data.shared) {
+      // The usual path: the payload is decoded again, limits apply, and "don't remember" is respected.
+      let outcome: Awaited<ReturnType<typeof rememberShared>> | 'error';
+      try { outcome = await rememberShared(item.payload, () => true, () => undefined); } catch { outcome = 'error'; }
+      if (outcome === 'disabled') { summary.notRemembered++; continue; }
+      if (outcome !== 'remembered') { summary.failed++; continue; }
+      const stored = item.inputs ? (await listSharedItems(db)).find(row => row.payload === item.payload) : undefined;
+      if (item.inputs && !(stored && await addInputs(db, 'shared:' + stored.id, item.inputs))) { summary.failed++; continue; }
+      summary.shared++;
     }
   } finally { db.close(); }
-  let shared = 0;
-  for (const payload of data.shared) {
-    // The usual path: the payload is decoded again, limits apply, and "don't remember" is respected.
-    try { if (await rememberShared(payload, () => true, () => undefined) === 'remembered') shared++; } catch { /* skip */ }
-  }
-  return { documents, skippedDocuments, shared, settings };
+  return summary;
 }
 
 function describe(summary: MoveSummary): string {
@@ -49,7 +81,9 @@ function describe(summary: MoveSummary): string {
   if (summary.skippedDocuments) parts.push(`${summary.skippedDocuments} already here`);
   if (summary.shared) parts.push(`${summary.shared} received ${summary.shared === 1 ? 'link' : 'links'}`);
   if (summary.settings) parts.push(`${summary.settings} ${summary.settings === 1 ? 'setting' : 'settings'}`);
-  return parts.join(', ') + '.';
+  if (summary.notRemembered) parts.push(`${summary.notRemembered} received ${summary.notRemembered === 1 ? 'link' : 'links'} not kept (this browser is set not to remember received links)`);
+  const text = parts.join(', ') + '.';
+  return summary.failed ? `${text} ${summary.failed} could not be saved here; they stay on the old address.` : text;
 }
 
 function setup(): void {
@@ -94,7 +128,7 @@ function setup(): void {
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
     if (!file) return;
-    if (file.size > 60 * 1024 * 1024) { status.textContent = 'This file is too large to be a TypeBridge backup.'; return; }
+    if (file.size > MAX_BACKUP_BYTES) { status.textContent = 'This file is too large to be a TypeBridge backup.'; return; }
     let value: unknown;
     try { value = JSON.parse(await file.text()); } catch { status.textContent = 'This file is not a TypeBridge backup.'; return; }
     await run(value);

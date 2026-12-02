@@ -45,6 +45,44 @@ async function seedOldAddress(page: Page): Promise<void> {
   await expect(page.locator('#shared-memory-status')).toContainText('Remembered');
 }
 
+/** Rows of one IndexedDB store on the page's address. */
+async function rows(page: Page, store: string): Promise<Record<string, unknown>[]> {
+  return page.evaluate(store => new Promise<Record<string, unknown>[]>((resolve, reject) => {
+    const open = indexedDB.open('typebridge');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const request = db.transaction(store).objectStore(store).getAll();
+      request.onsuccess = () => { db.close(); resolve(request.result as Record<string, unknown>[]); };
+      request.onerror = () => reject(request.error);
+    };
+  }), store);
+}
+
+async function put(page: Page, store: string, values: Record<string, unknown>[]): Promise<void> {
+  await page.evaluate(({ store, values }) => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('typebridge');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction(store, 'readwrite');
+      for (const value of values) tx.objectStore(store).put(value);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+  }), { store, values });
+}
+
+/** Saved numeric input values (what the reader writes) for the seeded document and received link. */
+async function seedSavedInputs(page: Page): Promise<void> {
+  const [doc] = await readStoredDocs(page);
+  const [item] = await rows(page, 'sharedItems');
+  await put(page, 'readerStates', [
+    { id: 'editable:' + doc.id, version: 1, revision: 3, inputs: [['price', 42]] },
+    { id: 'shared:' + String(item.id), version: 1, revision: 2, inputs: [['rate', 7.5]] },
+  ]);
+}
+
 async function sharedCount(page: Page): Promise<number> {
   return page.evaluate(() => new Promise<number>((resolve, reject) => {
     const open = indexedDB.open('typebridge');
@@ -61,6 +99,7 @@ async function sharedCount(page: Page): Promise<number> {
 test('moves documents, received links and settings to typebridge.net once, then forwards', async ({ page, context }) => {
   const routes = await routeOrigins(context);
   await seedOldAddress(page);
+  await seedSavedInputs(page);
   routes.oldServesApp = false;
 
   await page.goto(OLD + '/');
@@ -78,6 +117,12 @@ test('moves documents, received links and settings to typebridge.net once, then 
   const docs = await readStoredDocs(popup);
   expect(docs.map(doc => doc.text)).toContain('Первый документ со старого адреса');
   expect(await sharedCount(popup)).toBe(1);
+  // Saved input values follow their document and received link to the new ids.
+  const movedDoc = docs.find(doc => doc.text === 'Первый документ со старого адреса')!;
+  const [movedItem] = await rows(popup, 'sharedItems');
+  const states = await rows(popup, 'readerStates');
+  expect(states).toContainEqual({ id: 'editable:' + movedDoc.id, version: 1, revision: 1, inputs: [['price', 42]] });
+  expect(states).toContainEqual({ id: 'shared:' + String(movedItem.id), version: 1, revision: 1, inputs: [['rate', 7.5]] });
   expect(await popup.evaluate(() => [localStorage.getItem('typebridge.transliteration.enabled.v1'), localStorage.getItem('typebridge.welcomeSeen.v1')])).toEqual(['false', '1']);
 
   // The old address remembers the move and forwards straight away from now on.
@@ -98,6 +143,27 @@ test('moves documents, received links and settings to typebridge.net once, then 
   await expect(again.locator('#editor')).toBeEnabled();
   expect((await readStoredDocs(again)).filter(doc => doc.text === 'Первый документ со старого адреса')).toHaveLength(1);
   expect(await sharedCount(again)).toBe(1);
+});
+
+test('a move that cannot save everything says so and keeps offering the move', async ({ page, context }) => {
+  const routes = await routeOrigins(context);
+  await seedOldAddress(page);
+  // typebridge.net's received-link library is already full.
+  await page.goto(NEW + '/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await put(page, 'sharedItems', Array.from({ length: 100 }, (_, i) => ({ id: 'filler-' + i, payload: 'x' })));
+  routes.oldServesApp = false;
+
+  await page.goto(OLD + '/');
+  const popupPromise = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
+  const popup = await popupPromise;
+  await expect(popup.locator('#move-status')).toContainText('1 could not be saved here');
+  const status = page.locator('#typebridge-migration [role="status"]');
+  await expect(status).toContainText('1 document moved');
+  await expect(status).toContainText('1 item could not be saved on typebridge.net and stays here');
+  expect(page.url()).toBe(OLD + '/');
+  expect(await page.evaluate(() => localStorage.getItem('typebridge.movedTo.v1'))).toBeNull();
 });
 
 test('links forward at once, and an empty old address just forwards', async ({ page, context }) => {

@@ -65,5 +65,9 @@ TypeBridge moved from `typebridge.vchernoy.xyz` to `typebridge.net`. Browsers ke
   the window that opened it and only from the old origin. Data is validated again
   (`parseMoveData`), documents are added as new documents (identical ones are skipped), settings
   only fill keys not set here, and received links go through the usual remember path, so
-  "don't remember" applies. Nothing is uploaded and nothing is removed on the old address.
+  "don't remember" applies. Saved numeric input values (the `editable:`/`shared:` reader-state
+  sidecars) move with their document or link, except for private documents. Nothing is uploaded
+  and nothing is removed on the old address.
+- Anything that could not be saved on typebridge.net (a full received-link library, failing
+  storage) is reported, and the old address keeps offering the move instead of marking it done.
 - A backup file (`typebridge-backup-YYYY-MM-DD.json`) restores on `migrate.html` the same way.

@@ -6,9 +6,10 @@
  */
 import { replayDocument } from '../editor/change-log';
 import { listChanges, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
+import { inputRecord } from '../editor/numeric-inputs';
 import { listSharedItems } from '../editor/shared-library';
 import { UNTITLED_TITLE } from '../editor/drafts';
-import { MOVE_DATA, MOVE_DONE, MOVE_FORMAT, MOVE_READY, MOVE_VERSION, MOVED_KEY, MOVED_SETTINGS, NEW_SITE, type MoveData, type MoveSummary, type MovedDocument } from './move-format';
+import { MOVE_DATA, MOVE_DONE, MOVE_FORMAT, MOVE_READY, MOVE_VERSION, MOVED_KEY, MOVED_SETTINGS, NEW_SITE, type MoveData, type MoveSummary, type MovedDocument, type MovedInputs } from './move-format';
 
 type PageConfig = { site?: string; target?: string; go?: () => void; started?: boolean };
 const config: PageConfig = (window as unknown as { TYPEBRIDGE_MIGRATION?: PageConfig }).TYPEBRIDGE_MIGRATION ?? {};
@@ -22,10 +23,21 @@ async function databaseExists(): Promise<boolean> {
   try { return (await indexedDB.databases()).some(db => db.name === 'typebridge'); } catch { return true; }
 }
 
+/** Saved numeric input values (reader-state sidecar `editable:<id>` or `shared:<id>`), if any. */
+async function savedInputs(db: IDBDatabase, id: string): Promise<MovedInputs | undefined> {
+  const raw = await new Promise<unknown>((resolve, reject) => {
+    const request = db.transaction('readerStates').objectStore('readerStates').get(id);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const record = inputRecord(raw, id);
+  return record?.inputs.length ? record.inputs : undefined;
+}
+
 /** Everything this address holds that typebridge.net should get. */
 export async function collectMoveData(): Promise<MoveData> {
   const documents: MovedDocument[] = [];
-  const shared: string[] = [];
+  const shared: MoveData['shared'] = [];
   if (await databaseExists()) {
     const db = await openDraftDatabase();
     try {
@@ -33,9 +45,13 @@ export async function collectMoveData(): Promise<MoveData> {
         // The newest text: the stored row plus any change-log tail a closed window did not save.
         const latest = replayDocument(draft.id, draft, draft.upTo ?? 0, await listChanges(db, draft.id));
         if (!latest.text && (!latest.title || latest.title === UNTITLED_TITLE)) continue;
-        documents.push({ title: latest.title || UNTITLED_TITLE, text: latest.text, format: latest.format, private: draft.private === true, updatedAt: draft.updatedAt });
+        const inputs = draft.private ? undefined : await savedInputs(db, 'editable:' + draft.id);
+        documents.push({ title: latest.title || UNTITLED_TITLE, text: latest.text, format: latest.format, private: draft.private === true, updatedAt: draft.updatedAt, ...(inputs ? { inputs } : {}) });
       }
-      for (const item of await listSharedItems(db)) shared.push(item.payload);
+      for (const item of await listSharedItems(db)) {
+        const inputs = await savedInputs(db, 'shared:' + item.id);
+        shared.push({ payload: item.payload, ...(inputs ? { inputs } : {}) });
+      }
     } finally { db.close(); }
   }
   const settings: MoveData['settings'] = {};
@@ -117,10 +133,16 @@ async function start(): Promise<void> {
   const backupButton = button('Download a backup');
   const skipButton = button('Continue without moving');
   moveButton.addEventListener('click', () => move(data, status, summary => {
-    markMoved();
     const parts = [plural(summary.documents, 'document', 'documents') + ' moved'];
     if (summary.skippedDocuments) parts.push(plural(summary.skippedDocuments, 'document was', 'documents were') + ' already there');
     if (summary.shared) parts.push(plural(summary.shared, 'received link', 'received links'));
+    if (summary.notRemembered) parts.push(plural(summary.notRemembered, 'received link was', 'received links were') + ' not kept because typebridge.net is set not to remember received links');
+    if (summary.failed) {
+      // Incomplete: keep offering the move here, so nothing is left behind silently.
+      status.textContent = `${parts.join(', ')}. ${plural(summary.failed, 'item', 'items')} could not be saved on typebridge.net and ${summary.failed === 1 ? 'stays' : 'stay'} here. Free some space there and move again, or download a backup.`;
+      return;
+    }
+    markMoved();
     status.textContent = parts.join(', ') + '. Opening typebridge.net…';
     setTimeout(forward, 1500);
   }));
