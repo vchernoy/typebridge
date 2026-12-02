@@ -7,7 +7,8 @@
 import { importRules, RULES_KEY } from '../core/custom-rules';
 import { replayDocument } from '../editor/change-log';
 import { commitDraft, listChanges, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
-import { listSharedItems, rememberShared } from '../editor/shared-library';
+import { AUTOSAVE_PREF_KEY } from '../editor/drafts';
+import { listSharedItems, rememberShared, REMEMBER_SHARED_KEY } from '../editor/shared-library';
 import { addSavedInputs, readSavedInputs } from './saved-inputs';
 import { MOVE_DATA, MOVE_DONE, MOVE_READY, OLD_ORIGIN, MAX_BACKUP_BYTES, parseMoveData, type MoveData, type MoveSummary, type MovedInputs } from './move-format';
 
@@ -18,13 +19,24 @@ const sameDocument = (doc: { title: string; text: string; format?: string; priva
 /** Add moved data to this address. Settings first, so privacy choices apply to what follows. */
 export async function importMoveData(data: MoveData): Promise<MoveSummary> {
   const summary: MoveSummary = { documents: 0, skippedDocuments: 0, shared: 0, notRemembered: 0, settings: 0, failed: 0, inputConflicts: 0 };
+  // An incoming "don't keep received links" choice that cannot be written here must not be
+  // bypassed by remembering links anyway (#427 review).
+  let linksBlocked = false;
   for (const [key, value] of Object.entries(data.settings)) {
+    if (value === undefined) continue;
+    let current: string | null = null;
+    try { current = localStorage.getItem(key); } catch { /* unreadable: the write below decides */ }
+    if (current !== null) continue; // Never override a choice made here.
+    if (key === RULES_KEY) {
+      try { importRules(value); } catch { continue; } // Rules this build would not load: keep the default.
+    }
     try {
-      if (value === undefined || localStorage.getItem(key) !== null) continue; // Never override a choice made here.
-      if (key === RULES_KEY) importRules(value); // Throws for rules this build would not load.
       localStorage.setItem(key, value);
       summary.settings++;
-    } catch { /* invalid or storage blocked: keep this address's default */ }
+    } catch {
+      summary.failed++; // Storage full or blocked: the move is not complete.
+      if (value === 'off' && (key === AUTOSAVE_PREF_KEY || key === REMEMBER_SHARED_KEY)) linksBlocked = true;
+    }
   }
   const db = await openDraftDatabase();
   try {
@@ -50,6 +62,7 @@ export async function importMoveData(data: MoveData): Promise<MoveSummary> {
       if (saved) summary.documents++; else summary.failed++;
     }
     for (const item of data.shared) {
+      if (linksBlocked) { summary.failed++; continue; }
       // The usual path: the payload is decoded again, limits apply, and "don't remember" is respected.
       let outcome: Awaited<ReturnType<typeof rememberShared>> | 'error';
       try { outcome = await rememberShared(item.payload, () => true, () => undefined); } catch { outcome = 'error'; }

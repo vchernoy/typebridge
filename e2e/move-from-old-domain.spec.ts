@@ -267,6 +267,33 @@ test('a move that cannot save everything says so and keeps offering the move', a
   expect(await page.evaluate(() => localStorage.getItem('typebridge.movedTo.v1'))).toBeNull();
 });
 
+test('a privacy choice that cannot be saved here keeps received links out and the move open', async ({ page, context }) => {
+  const routes = await routeOrigins(context);
+  await seedOldAddress(page);
+  await page.evaluate(() => localStorage.setItem('typebridge.rememberShared.v1', 'off'));
+  // typebridge.net's localStorage refuses that one write (as when it is full).
+  await context.addInitScript(site => {
+    if (location.origin !== site) return;
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key === 'typebridge.rememberShared.v1') throw new DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    };
+  }, NEW);
+  routes.oldServesApp = false;
+
+  await page.goto(OLD + '/');
+  const popupPromise = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
+  const popup = await popupPromise;
+  await expect(popup.locator('#move-status')).toContainText('2 could not be saved here');
+  await expect(page.locator('#typebridge-migration [role="status"]')).toContainText('2 items could not be saved on typebridge.net');
+  expect(await page.evaluate(() => localStorage.getItem('typebridge.movedTo.v1'))).toBeNull();
+  await popup.goto(NEW + '/editor.html');
+  await expect(popup.locator('#editor')).toBeEnabled();
+  expect(await sharedCount(popup)).toBe(0);
+});
+
 test('links forward at once, and an empty old address just forwards', async ({ page, context }) => {
   const routes = await routeOrigins(context);
   routes.oldServesApp = false;
