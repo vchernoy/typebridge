@@ -30,7 +30,7 @@ Share link… creates `3.` links (#421): `3.` + base64url (no padding) of the br
 A bilingual 6,185-character article (Russian and English) gives a 3,541-character `3.` link instead of a 4,866-character `1.` link (−27%); text that is mostly Russian gains a little more. Links are still uncompressed text plus base64, so they grow with the document; much shorter links need stored documents with short ids, which TypeBridge does not have.
 
 - The decoder (pure JavaScript, about 60 KB gzipped with brotli's built-in dictionary) loads only when a `3.` link is opened and is cached for offline use with the app.
-- The encoder (WebAssembly, about 575 KB gzipped) loads only when a link is created; the service worker caches it on that first use, not at install. If it cannot load (offline before first use, WebAssembly blocked), Share link falls back to a `1.`/`2.` link.
+- The encoder (WebAssembly, about 575 KB gzipped) loads only when a link is created; the service worker caches it on that first use, not at install. If it cannot load (offline before first use, WebAssembly blocked), or the packed text would exceed the 2,000,000-byte decoding limit (each character outside the one-byte alphabet costs an escape byte), Share link falls back to a `1.`/`2.` link.
 - Welcome example links and links made by older builds stay `1.`/`2.`; every build that knows `3.` still opens them.
 
 ## Limits and untrusted input

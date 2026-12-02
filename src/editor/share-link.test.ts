@@ -192,6 +192,15 @@ describe('compact 3. links (#421)', () => {
     expect(await decodeSharePayload(`3.${toUrl(notJson)}`)).toEqual({ ok: false, reason: 'malformed' });
   });
 
+  it('falls back to a 1. link when packing would exceed what the decoder accepts (#422 review)', async () => {
+    // About 1.8 MB of UTF-8 JSON, within the limit, but each CJK letter costs one more byte packed.
+    const large = { ...russian, text: '漢'.repeat(600_000) };
+    const encoded = await encodeSharePayload(large, { compact: true });
+    if (!encoded.ok) throw new Error('encode failed');
+    expect(encoded.payload.startsWith('1.')).toBe(true);
+    expect(await decodeSharePayload(encoded.payload)).toMatchObject({ ok: true, document: { text: large.text } });
+  });
+
   it('still opens 1. links', async () => {
     const classic = await encodeSharePayload(russian);
     if (!classic.ok) throw new Error('encode failed');

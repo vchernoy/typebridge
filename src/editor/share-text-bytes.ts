@@ -37,7 +37,8 @@ export function packText(text: string): Uint8Array {
 
 /** The text, or undefined for bytes packText cannot have produced. */
 export function unpackText(bytes: Uint8Array): string | undefined {
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  // ignoreBOM: an escaped U+FEFF is text, not a byte-order mark to strip (#422 review).
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const parts: string[] = [];
   let run = '';
   for (let i = 0; i < bytes.length; i++) {

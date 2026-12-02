@@ -10,6 +10,10 @@ describe('compact share text bytes (#421)', () => {
     expect(new TextEncoder().encode(russian).length).toBe(2 * [...russian].length);
   });
 
+  it('keeps U+FEFF (a BOM inside text) when it is escaped (#422 review)', () => {
+    for (const text of ['before\ufeffafter', '\ufeff', '\ufeff\ufeffx']) expect(unpackText(packText(text))).toBe(text);
+  });
+
   it('round-trips every non-surrogate code point', () => {
     const chars: string[] = [];
     for (let code = 0; code <= 0x10ffff; code += code < 0x3000 ? 1 : 97) {

@@ -142,8 +142,13 @@ export async function encodeSharePayload(document: SharedDocument, options: Shar
   if (options.compact) {
     try {
       const { brotliCompress } = await import('./share-brotli-encode');
-      const compact = bytesToBase64Url(await brotliCompress(packText(json)));
-      if (compact.length <= SHARE_PAYLOAD_MAX_CHARS) return { ok: true, payload: `${COMPACT_SHARE_LINK_VERSION}.${compact}` };
+      // Characters outside the one-byte alphabet cost an escape byte, so packed text can exceed
+      // what decoding accepts even when its UTF-8 does not (#422 review): then use deflate.
+      const packed = packText(json);
+      if (packed.byteLength <= SHARE_DECOMPRESSED_MAX_BYTES) {
+        const compact = bytesToBase64Url(await brotliCompress(packed));
+        if (compact.length <= SHARE_PAYLOAD_MAX_CHARS) return { ok: true, payload: `${COMPACT_SHARE_LINK_VERSION}.${compact}` };
+      }
     } catch {
       // The encoder could not load (offline before first use, blocked WebAssembly): use deflate.
     }
