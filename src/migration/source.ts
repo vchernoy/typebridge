@@ -7,6 +7,7 @@
 import { replayDocument } from '../editor/change-log';
 import { listChanges, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
 import { listRecovery } from '../editor/recovery';
+import { parsePendingDraft } from '../view/reload-backup';
 import { readSavedInputs } from './saved-inputs';
 import { listSharedItems } from '../editor/shared-library';
 import { UNTITLED_TITLE } from '../editor/drafts';
@@ -15,6 +16,8 @@ import { MOVE_DATA, MOVE_DONE, MOVE_FORMAT, MOVE_READY, MOVE_VERSION, MOVED_KEY,
 type PageConfig = { site?: string; target?: string; go?: () => void; started?: boolean };
 const config: PageConfig = (window as unknown as { TYPEBRIDGE_MIGRATION?: PageConfig }).TYPEBRIDGE_MIGRATION ?? {};
 const site = config.site ?? NEW_SITE;
+/** Reload backups: `typebridge.pendingDraft.v1`, `…paneB.v1`, each optionally `::<window>`. */
+const PENDING_PREFIX = 'typebridge.pendingDraft.';
 const forward = config.go ?? (() => location.replace(site + location.pathname + location.search + location.hash));
 
 async function databaseExists(): Promise<boolean> {
@@ -41,18 +44,34 @@ export async function collectMoveData(): Promise<MoveData> {
         const inputs = draft.private ? undefined : await readSavedInputs(db, 'editable:' + draft.id);
         documents.push({ title: latest.title || UNTITLED_TITLE, text: latest.text, format: latest.format, private: draft.private === true, updatedAt: draft.updatedAt, ...(inputs ? { inputs } : {}) });
       }
-      // Emergency backups (#254): edits that reached only localStorage. The old address now serves
-      // only the redirect page, so no editor tab can still own them. A backup the stored document
-      // (or its recovered copy) already matches adds nothing; any other moves as a recovered copy.
-      let snapshots: ReturnType<typeof listRecovery> = [];
-      try { snapshots = listRecovery(localStorage); } catch { /* storage blocked */ }
-      for (const item of snapshots) {
-        const format = item.format ?? 'plain';
-        const same = (doc: { title: string; text: string; format: string } | undefined, title: string) => !!doc && doc.title === title && doc.text === item.text && doc.format === format;
+      // Unsaved edits that reached only browser backups: emergency journals in localStorage
+      // (#254) and this tab's reload backups in sessionStorage (a tab of the old editor that
+      // reloaded onto this page). The old address now serves only the redirect page, so no editor
+      // tab can still own them. A backup the stored document (or its recovered copy) already
+      // matches adds nothing; any other moves as a recovered copy, never over the document.
+      type Backup = { documentId: string; token?: string; title: string; text: string; format: 'plain' | 'markdown'; timestamp: number };
+      const backups: Backup[] = [];
+      try {
+        for (const item of listRecovery(localStorage)) backups.push({ documentId: item.documentId, token: item.token, title: item.title, text: item.text, format: item.format ?? 'plain', timestamp: item.timestamp });
+      } catch { /* storage blocked */ }
+      try {
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const key = sessionStorage.key(i);
+          if (!key?.startsWith(PENDING_PREFIX)) continue;
+          const pending = parsePendingDraft(sessionStorage.getItem(key));
+          if (pending) backups.push({ documentId: pending.id, title: pending.title, text: pending.text, format: pending.format ?? 'plain', timestamp: pending.updatedAt });
+        }
+      } catch { /* storage blocked */ }
+      const seen = new Set<string>();
+      for (const item of backups) {
+        const same = (doc: { title: string; text: string; format: string } | undefined, title: string) => !!doc && doc.title === title && doc.text === item.text && doc.format === item.format;
         const original = latestById.get(item.documentId);
-        if (same(original, item.title) || same(latestById.get('recovery-' + item.token), item.title + ' (recovered)')) continue;
+        if (same(original, item.title) || (item.token && same(latestById.get('recovery-' + item.token), item.title + ' (recovered)'))) continue;
         if (!item.text && (!item.title || item.title === UNTITLED_TITLE)) continue;
-        documents.push({ title: (item.title || UNTITLED_TITLE) + ' (recovered)', text: item.text, format, private: original?.private === true, updatedAt: item.timestamp > 0 ? item.timestamp : Date.now() });
+        const key = JSON.stringify([item.title, item.text, item.format]);
+        if (seen.has(key)) continue; // The same unsaved text in a journal and a reload backup.
+        seen.add(key);
+        documents.push({ title: (item.title || UNTITLED_TITLE) + ' (recovered)', text: item.text, format: item.format, private: original?.private === true, updatedAt: item.timestamp > 0 ? item.timestamp : Date.now() });
       }
       for (const item of await listSharedItems(db)) {
         const inputs = await readSavedInputs(db, 'shared:' + item.id);

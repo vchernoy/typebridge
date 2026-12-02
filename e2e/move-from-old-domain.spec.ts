@@ -164,18 +164,23 @@ test('moves emergency backups and keeps copies that differ only in saved input v
   await page.evaluate(() => localStorage.setItem('typebridge.recovery.v1.tab-x.lost-doc', JSON.stringify({
     token: 'tok-1', tab: 'tab-x', documentId: 'lost-doc', revision: 0, timestamp: 1_700_000_000_000, title: 'Lost', text: 'Только в резервной копии', format: 'plain',
   })));
+  // And edits that reached only this tab's reload backup (it stays with the tab across the redirect).
+  await page.evaluate(() => sessionStorage.setItem('typebridge.pendingDraft.v1::w1', JSON.stringify({
+    id: 'pending-doc', revision: 0, updatedAt: 1_700_000_000_001, title: 'Pending', text: 'Только в резервной копии вкладки', format: 'plain',
+  })));
   routes.oldServesApp = false;
 
   await page.goto(OLD + '/');
-  await expect(page.locator('#typebridge-migration')).toContainText('3 documents');
+  await expect(page.locator('#typebridge-migration')).toContainText('4 documents');
   const popupPromise = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Move to typebridge.net' }).click();
   const popup = await popupPromise;
-  await expect(popup.locator('#move-status')).toContainText('3 documents added');
+  await expect(popup.locator('#move-status')).toContainText('4 documents added');
   await popup.goto(NEW + '/editor.html');
   await expect(popup.locator('#editor')).toBeEnabled();
   const docs = await readStoredDocs(popup);
   expect(docs.find(doc => doc.title === 'Lost (recovered)')?.text).toBe('Только в резервной копии');
+  expect(docs.find(doc => doc.title === 'Pending (recovered)')?.text).toBe('Только в резервной копии вкладки');
   const copies = docs.filter(doc => doc.text === 'Первый документ со старого адреса').map(doc => 'editable:' + doc.id);
   expect(copies).toHaveLength(2);
   const values = (await rows(popup, 'readerStates')).filter(row => copies.includes(String(row.id))).map(row => row.inputs);
