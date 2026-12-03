@@ -33,10 +33,19 @@ CREATE TABLE account_orphans (
   object_key TEXT PRIMARY KEY,
   since INTEGER NOT NULL
 );
+-- The last revision of a deleted document. Recreating it continues from there, so a device that
+-- still holds a revision of the deleted document cannot overwrite or delete the new one.
+CREATE TABLE account_tombstones (
+  owner_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  PRIMARY KEY (owner_id, id)
+);
 CREATE INDEX account_docs_object ON account_docs (object_key);
 
 CREATE TRIGGER account_docs_created AFTER INSERT ON account_docs BEGIN
   DELETE FROM account_orphans WHERE object_key = new.object_key;
+  DELETE FROM account_tombstones WHERE owner_id = new.owner_id AND id = new.id;
 END;
 CREATE TRIGGER account_docs_replaced AFTER UPDATE OF object_key ON account_docs WHEN old.object_key <> new.object_key BEGIN
   DELETE FROM account_orphans WHERE object_key = new.object_key;
@@ -44,4 +53,5 @@ CREATE TRIGGER account_docs_replaced AFTER UPDATE OF object_key ON account_docs 
 END;
 CREATE TRIGGER account_docs_deleted AFTER DELETE ON account_docs BEGIN
   INSERT OR REPLACE INTO account_orphans (object_key, since) VALUES (old.object_key, 0);
+  INSERT OR REPLACE INTO account_tombstones (owner_id, id, revision) VALUES (old.owner_id, old.id, old.revision);
 END;

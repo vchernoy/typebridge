@@ -90,10 +90,12 @@ export class AccountStore {
   }
 
   /**
-   * Writes revision `base + 1` only if the stored revision is still `base` (0 creates) and, when
+   * Writes revision `base + 1` only if the stored revision is still `base` and, when
    * `quotaBytes` is set, the user's documents stay within it. Both checks are part of the one
    * statement that switches the row, so concurrent saves cannot pass them together. The new
    * content goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
+   * `base` 0 creates the document, at revision 1 or, if it was deleted before, one past the
+   * deleted revision.
    */
   async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, quotaBytes: number | null): Promise<PutResult> {
     const revision = base + 1;
@@ -107,8 +109,11 @@ export class AccountStore {
     const won =
       base === 0
         ? await this.db
-            .prepare(`INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, 1, ?, ?, ?, ?, ? WHERE ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`)
-            .bind(userId, id, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, ...quotaValues)
+            // A recreated document continues after its deleted predecessor's last revision.
+            .prepare(
+              `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) + 1, ?, ?, ?, ?, ? WHERE ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
+            )
+            .bind(userId, id, userId, id, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, ...quotaValues)
             .first<{ revision: number }>()
         : await this.db
             .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota} RETURNING revision`)
@@ -116,7 +121,7 @@ export class AccountStore {
             .first<{ revision: number }>();
     // Whatever happened, release what is no longer needed: the losing object, or the replaced one.
     await this.sweep(now, 0, 10);
-    if (won) return { ok: true, revision };
+    if (won) return { ok: true, revision: won.revision };
     const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
     await this.release(objectKey);
     if ((current?.revision ?? 0) === base) return { ok: false, revision: current?.revision ?? null, quotaExceeded: true, usedBytes: await this.usedBytesExcept(userId, id) };

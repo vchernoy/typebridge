@@ -99,6 +99,12 @@ describe('account API (#435)', () => {
     expect((await call('a', 'DELETE', 'docs/doc-1?revision=2')).status).toBe(404);
     expect((await call('a', 'GET', 'docs/doc-1')).status).toBe(404);
     expect(r2.objects.size).toBe(1); // user_b's document
+    // Recreated, the document continues after the deleted revision, so a device still holding
+    // revision 1 or 2 of the old one gets a conflict instead of overwriting the new one.
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0', docBody(5))).body).toEqual({ revision: 3 });
+    expect((await call('a', 'PUT', 'docs/doc-1?base=1', docBody(6))).body).toEqual({ error: 'conflict', revision: 3 });
+    expect((await call('a', 'DELETE', 'docs/doc-1?revision=2')).body).toEqual({ error: 'conflict', revision: 3 });
+    expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 3, content: sealed(5) });
   });
 
   it('refuses malformed requests', async () => {
