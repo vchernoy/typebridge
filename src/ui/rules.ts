@@ -1,5 +1,6 @@
 import { russianPack } from '../core/russian';
-import { effectivePack, exportRules, importRules, loadOverrides, saveOverrides, type Overrides } from '../core/custom-rules';
+import { effectivePack, exportRules, importRules, loadOverrides, saveOverrides, validateOverrides, type Overrides } from '../core/custom-rules';
+import { createTransliterator } from '../core/transliterate';
 import type { Editor } from '../editor/editor';
 import { notifyPrefsChanged, onPrefsChanged } from '../view/prefs-sync';
 
@@ -21,10 +22,42 @@ export function setupRules(
   const rulesText = document.querySelector<HTMLTextAreaElement>('#rules-text');
   const rulesStatus = document.querySelector<HTMLElement>('#rules-status');
   let overrides: Overrides = loadOverrides();
+  const tryInput = document.querySelector<HTMLInputElement>('#rules-try');
+  const tryResult = document.querySelector<HTMLOutputElement>('#rules-try-result');
+  const chartBody = document.querySelector<HTMLTableSectionElement>('#rules-chart-body');
   function renderRules(): void {
-    if (!rulesText) return;
-    rulesText.value = effectivePack(overrides).mappings.map(rule => rule.input + ' = ' + rule.output).join('\n');
+    if (rulesText) rulesText.value = effectivePack(overrides).mappings.map(rule => rule.input + ' = ' + rule.output).join('\n');
+    renderChart();
+    renderTry();
   }
+  // Accessible reference (#8): a table of the saved rules, custom ones marked.
+  function renderChart(): void {
+    if (!chartBody) return;
+    const defaults = new Map(russianPack.mappings.map(rule => [rule.input, rule.output]));
+    chartBody.replaceChildren(...effectivePack(overrides).mappings.map(rule => {
+      const row = document.createElement('tr');
+      const type = document.createElement('td');
+      type.textContent = rule.input;
+      const get = document.createElement('td');
+      get.textContent = rule.output;
+      if (defaults.get(rule.input) !== rule.output) get.append(' (custom)');
+      row.append(type, get);
+      return row;
+    }));
+  }
+  // Live preview (#8): the sample converted with the rules as currently edited, saved or not.
+  function renderTry(): void {
+    if (!tryInput || !tryResult) return;
+    if (!tryInput.value) { tryResult.textContent = ''; return; }
+    try {
+      const edited = rulesText ? validateOverrides(parseRules(rulesText.value)) : overrides;
+      tryResult.textContent = createTransliterator(effectivePack(edited))(tryInput.value);
+    } catch (error) {
+      tryResult.textContent = 'Fix the rules to see a preview: ' + (error instanceof Error ? error.message : 'invalid rules');
+    }
+  }
+  tryInput?.addEventListener('input', renderTry);
+  rulesText?.addEventListener('input', renderTry);
   function parseRules(text: string): Overrides {
     const proposed: Overrides = Object.create(null) as Overrides;
     const seen = new Set<string>();

@@ -82,3 +82,21 @@ body.focus-mode .settings-panel {
   display: block;
   margin-top: 8px;
 }
+.rules-try output {
+  margin-left: 8px;
+  font-weight: 600;
+}
+#rules-chart table {
+  border-collapse: collapse;
+  margin-top: 8px;
+}
+#rules-chart caption {
+  text-align: start;
+  font-size: 0.9rem;
+}
+#rules-chart th,
+#rules-chart td {
+  border: 1px solid var(--border, #ccc);
+  padding: 2px 10px;
+  text-align: start;
+}
