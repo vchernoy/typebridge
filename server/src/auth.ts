@@ -99,18 +99,34 @@ export async function verifySessionToken(token: string | undefined, config: Auth
 }
 
 /**
- * The issuer's JWKS (`<issuer>/.well-known/jwks.json`), cached for an hour. A refresh for an
- * unknown `kid` is allowed at most once a minute, so bad tokens cannot hammer the issuer.
+ * The issuer's JWKS (`<issuer>/.well-known/jwks.json`), cached for an hour. Concurrent loads share
+ * one fetch, a refresh for an unknown `kid` is allowed at most once a minute, and after a failed
+ * load the issuer is not asked again for ten seconds, so bad tokens or an issuer outage cannot turn
+ * a burst of requests into a burst of fetches.
  */
 export function jwksSource(issuer: string, fetchImpl: typeof fetch = fetch, now: () => number = Date.now): KeySource {
   let cached: { keys: Jwk[]; at: number } | undefined;
+  let inFlight: Promise<Jwk[]> | undefined;
   let lastRefresh = -Infinity;
-  async function load(): Promise<Jwk[]> {
-    const response = await fetchImpl(`${issuer.replace(/\/$/, '')}/.well-known/jwks.json`);
-    if (!response.ok) throw new Error(`JWKS ${response.status}`);
-    const body = (await response.json()) as { keys?: Jwk[] };
-    cached = { keys: Array.isArray(body.keys) ? body.keys : [], at: now() };
-    return cached.keys;
+  let failedAt = -Infinity;
+  function load(): Promise<Jwk[]> {
+    if (inFlight) return inFlight;
+    if (now() - failedAt < 10_000) return cached ? Promise.resolve(cached.keys) : Promise.reject(new Error('JWKS unavailable'));
+    inFlight = (async () => {
+      try {
+        const response = await fetchImpl(`${issuer.replace(/\/$/, '')}/.well-known/jwks.json`);
+        if (!response.ok) throw new Error(`JWKS ${response.status}`);
+        const body = (await response.json()) as { keys?: Jwk[] };
+        cached = { keys: Array.isArray(body.keys) ? body.keys : [], at: now() };
+        return cached.keys;
+      } catch (error) {
+        failedAt = now();
+        throw error;
+      } finally {
+        inFlight = undefined;
+      }
+    })();
+    return inFlight;
   }
   return {
     async keys(refresh) {
@@ -129,7 +145,8 @@ export function parseAuthConfig(env: Record<string, unknown>): AuthConfig {
   const list = (value: unknown) => (typeof value === 'string' ? value.split(',').map((item) => item.trim()).filter(Boolean) : []);
   return {
     issuer: typeof env.AUTH_ISSUER === 'string' ? env.AUTH_ISSUER.trim().replace(/\/$/, '') : '',
-    authorizedParties: list(env.AUTH_AUTHORIZED_PARTIES ?? env.ALLOWED_ORIGIN),
+    // Same default origin as the API's own CORS check (parseConfig in api.ts).
+    authorizedParties: list(env.AUTH_AUTHORIZED_PARTIES ?? env.ALLOWED_ORIGIN ?? 'https://typebridge.net'),
     allowedUsers: list(env.AUTH_ALLOWED_USERS),
   };
 }
