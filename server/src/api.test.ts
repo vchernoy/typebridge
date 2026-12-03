@@ -253,6 +253,41 @@ describe('short-link API rules', () => {
     expect(r2.objects.size).toBe(1);
   });
 
+  it('retries the R2 delete of an expired blob until it succeeds, and hides it meanwhile', async () => {
+    const r2 = new MemoryR2();
+    const store = new CloudflareStore(new SqliteD1(), r2);
+    const { call, create, advance } = await setup(store);
+    const { body } = await create('?expires=1');
+    advance(2 * DAY);
+    const realDelete = r2.delete.bind(r2);
+    r2.delete = async () => { throw new Error('R2 unavailable'); };
+    expect(await store.deleteExpired(START + 2 * DAY, 100)).toBe(0);
+    expect(r2.objects.size).toBe(1);
+    expect((await call('GET', `/api/v1/s/${body.id}`)).status).toBe(404);
+    // A claimed blob cannot be revived by the owner while its deletion is pending.
+    expect((await call('PATCH', `/api/v1/s/${body.id}?expires=never`, { headers: owner })).status).toBe(404);
+    r2.delete = realDelete;
+    expect(await store.deleteExpired(START + 2 * DAY, 100)).toBe(1);
+    expect(r2.objects.size).toBe(0);
+  });
+
+  it('stops reading an upload without Content-Length once it passes the cap', async () => {
+    const { deps } = await setup(new MemoryStore());
+    let pulled = 0;
+    const chunk = blob(4096);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(chunk);
+        if (pulled > 1000) controller.close();
+      },
+    });
+    const request = new Request('https://api.typebridge.net/api/v1/s', { method: 'POST', body, headers: { Origin: ORIGIN }, duplex: 'half' } as RequestInit);
+    expect(request.headers.get('Content-Length')).toBeNull();
+    expect((await handle(request, deps)).status).toBe(413);
+    expect(pulled).toBeLessThan(20);
+  });
+
   it('makes base62 ids of ten characters', () => {
     const ids = new Set(Array.from({ length: 200 }, () => makeId(randomBytes)));
     expect(ids.size).toBe(200);
