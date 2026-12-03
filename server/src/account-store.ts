@@ -27,7 +27,7 @@ export interface KeyRow {
 /** On a conflict: the method's current version (null if absent) and the account's key id. */
 export type KeyResult = { ok: true; version: number } | { ok: false; version: number | null; keyId: string | null };
 
-export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; quotaExceeded?: true; usedBytes?: number; expired?: true };
+export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; expired?: true };
 
 interface DocRow {
   id: string;
@@ -62,11 +62,13 @@ export class AccountStore {
 
   /**
    * Stores the master key wrapped for one unlock method. `base` 0 adds the method (at version 1, or
-   * one past its last version if it was removed before); otherwise the stored version must still be `base`. Either way every other method must wrap the same key
+   * one past its last version if it was removed before); otherwise the stored version must still be `base`. Either way every wrapper must wrap the same key
    * (`keyId`), so the first device to set up an account wins and a second gets a conflict.
    */
   async putKey(userId: string, method: UnlockMethod, keyId: string, wrapped: string, base: number, now: number): Promise<KeyResult> {
-    const sameKey = 'NOT EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND method <> ? AND key_id <> ?)';
+    // The account's master key never changes here: every wrapper, the replaced one included, must
+    // wrap the same key. Switching keys would need every document key rewrapped first.
+    const sameKey = 'NOT EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id <> ?)';
     const won =
       base === 0
         ? await this.db
@@ -74,11 +76,11 @@ export class AccountStore {
             .prepare(
               `INSERT INTO account_keys (user_id, method, key_id, wrapped, version, updated_at) SELECT ?, ?, ?, ?, COALESCE((SELECT version FROM account_key_tombstones WHERE user_id = ? AND method = ?), 0) + 1, ? WHERE ${sameKey} ON CONFLICT (user_id, method) DO NOTHING RETURNING version`,
             )
-            .bind(userId, method, keyId, wrapped, userId, method, now, userId, method, keyId)
+            .bind(userId, method, keyId, wrapped, userId, method, now, userId, keyId)
             .first<{ version: number }>()
         : await this.db
             .prepare(`UPDATE account_keys SET key_id = ?, wrapped = ?, version = version + 1, updated_at = ? WHERE user_id = ? AND method = ? AND version = ? AND ${sameKey} RETURNING version`)
-            .bind(keyId, wrapped, now, userId, method, base, userId, method, keyId)
+            .bind(keyId, wrapped, now, userId, method, base, userId, keyId)
             .first<{ version: number }>();
     if (won) return { ok: true, version: won.version };
     return { ok: false, ...(await this.keyState(userId, method)) };
@@ -127,8 +129,8 @@ export class AccountStore {
    * `quotaBytes` is set, the user's documents stay within it. Both checks are part of the one
    * statement that switches the row, so concurrent saves cannot pass them together. The new
    * content goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
-   * `base` 0 creates the document, at revision 1 or, if it was deleted before, one past the
-   * deleted revision.
+   * The new revision is always `base + 1`: `base` 0 creates a document that never existed, and a
+   * deleted one is created again from the revision it was deleted at (a conflict names it).
    */
   async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, quotaBytes: number | null): Promise<PutResult> {
     const revision = base + 1;
@@ -141,28 +143,30 @@ export class AccountStore {
     // may be deleting the object), the row must not take the object.
     const quota = '(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?) AND EXISTS (SELECT 1 FROM account_orphans WHERE object_key = ? AND since > 0)';
     const quotaValues = [quotaBytes, userId, id, size, quotaBytes, objectKey];
-    const won =
+    // The new revision is always base + 1, which the browser sealed the content for. An existing
+    // document must be at `base`; an absent one must have been deleted at `base` (0 if never).
+    let won =
       base === 0
-        ? await this.db
-            // A recreated document continues after its deleted predecessor's last revision.
-            .prepare(
-              `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) + 1, ?, ?, ?, ?, ? WHERE ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
-            )
-            .bind(userId, id, userId, id, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, ...quotaValues)
-            .first<{ revision: number }>()
+        ? null
         : await this.db
             .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota} RETURNING revision`)
             .bind(revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
             .first<{ revision: number }>();
+    won ??= await this.db
+      .prepare(
+        `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) = ? AND ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
+      )
+      .bind(userId, id, revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
+      .first<{ revision: number }>();
     // Whatever happened, release what is no longer needed: the losing object, or the replaced one.
     await this.sweep(now, 0, 10);
     if (won) return { ok: true, revision: won.revision };
-    const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
+    const state = await this.docState(userId, id);
     const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ? AND since > 0').bind(objectKey).first();
     await this.release(objectKey);
-    if (!claimed) return { ok: false, revision: current?.revision ?? null, expired: true };
-    if ((current?.revision ?? 0) === base) return { ok: false, revision: current?.revision ?? null, quotaExceeded: true, usedBytes: await this.usedBytes(userId) };
-    return { ok: false, revision: current?.revision ?? null };
+    if (!claimed) return { ok: false, ...state, expired: true };
+    if ((state.revision ?? state.deletedRevision ?? 0) === base) return { ok: false, ...state, quotaExceeded: true, usedBytes: await this.usedBytes(userId) };
+    return { ok: false, ...state };
   }
 
   /** Deletes the document only at `revision`, so a delete never discards a newer save. */
@@ -174,6 +178,14 @@ export class AccountStore {
     }
     await this.sweep(now, 0, 10);
     return { ok: true, revision };
+  }
+
+  /** The document's current revision, or, when it is absent, the revision it was deleted at. */
+  private async docState(userId: string, id: string): Promise<{ revision: number | null; deletedRevision?: number }> {
+    const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
+    if (current) return { revision: current.revision };
+    const tombstone = await this.db.prepare('SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
+    return tombstone ? { revision: null, deletedRevision: tombstone.revision } : { revision: null };
   }
 
   /**

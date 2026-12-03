@@ -5,6 +5,7 @@ import { AccountStore } from './account-store';
 import { MemoryStore } from './store';
 import { MemoryR2, SqliteD1 } from './test-helpers';
 import type { AuthConfig, KeySource } from './auth';
+import { generateKey, openDocument, sealDocument, unwrapDocumentKey, wrapDocumentKey } from '../../src/account/keys';
 
 // Session tokens are checked in auth.test.ts; here a stub key source accepts a fixed set of
 // signed tokens, so these tests focus on the account routes.
@@ -109,6 +110,9 @@ describe('account API (#435)', () => {
     expect((await call('a', 'PUT', 'keys/passphrase?base=0', { keyId: loser.keyId, wrapped: { ...loser.wrapped, method: 'passphrase' } })).body).toEqual({ error: 'conflict', version: null, keyId: winner.keyId });
     await call('a', 'PUT', 'keys/passkey-prf?base=0', { keyId: winner.keyId, wrapped: { ...winner.wrapped, method: 'passkey-prf' } });
     expect((await call('a', 'PUT', 'keys/recovery-code?base=1', loser)).body).toEqual({ error: 'conflict', version: 1, keyId: winner.keyId });
+    // Nor can the only wrapper of a method switch to another key once documents depend on it.
+    expect((await call('a', 'DELETE', 'keys/passkey-prf?version=1')).status).toBe(204);
+    expect((await call('a', 'PUT', 'keys/recovery-code?base=1', loser)).body).toEqual({ error: 'conflict', version: 1, keyId: winner.keyId });
     expect(((await call('a', 'GET', 'keys')).body!.keys as { keyId: string }[]).every((key) => key.keyId === winner.keyId)).toBe(true);
   });
 
@@ -134,12 +138,40 @@ describe('account API (#435)', () => {
     expect((await call('a', 'DELETE', 'docs/doc-1?revision=2')).status).toBe(404);
     expect((await call('a', 'GET', 'docs/doc-1')).status).toBe(404);
     expect(r2.objects.size).toBe(1); // user_b's document
-    // Recreated, the document continues after the deleted revision, so a device still holding
-    // revision 1 or 2 of the old one gets a conflict instead of overwriting the new one.
-    expect((await call('a', 'PUT', 'docs/doc-1?base=0', docBody(5))).body).toEqual({ revision: 3 });
+    // A deleted document is created again from the revision it was deleted at, so the browser knows
+    // the new revision (base + 1) before sealing, and a device still holding revision 1 or 2 of
+    // the old one gets a conflict instead of overwriting the new one.
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0', docBody(5))).body).toEqual({ error: 'conflict', revision: null, deletedRevision: 2 });
+    expect((await call('a', 'PUT', 'docs/doc-1?base=1', docBody(5))).body).toEqual({ error: 'conflict', revision: null, deletedRevision: 2 });
+    expect((await call('a', 'PUT', 'docs/doc-1?base=2', docBody(5))).body).toEqual({ revision: 3 });
     expect((await call('a', 'PUT', 'docs/doc-1?base=1', docBody(6))).body).toEqual({ error: 'conflict', revision: 3 });
     expect((await call('a', 'DELETE', 'docs/doc-1?revision=2')).body).toEqual({ error: 'conflict', revision: 3 });
     expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 3, content: sealed(5) });
+  });
+
+  it('round-trips real browser encryption, including a recreated document', async () => {
+    const { call } = await setup();
+    const masterKey = await generateKey();
+    const save = async (base: number, text: string) => {
+      const documentKey = await generateKey();
+      const body = {
+        wrappedKey: await wrapDocumentKey(masterKey, documentKey, 'doc-1'),
+        sealedTitle: await sealDocument(documentKey, 'doc-1', base + 1, 'Title'),
+        content: await sealDocument(documentKey, 'doc-1', base + 1, text),
+      };
+      return call('a', 'PUT', `docs/doc-1?base=${base}`, body);
+    };
+    const read = async () => {
+      const doc = (await call('a', 'GET', 'docs/doc-1')).body as { revision: number; wrappedKey: never; content: never };
+      const documentKey = await unwrapDocumentKey(masterKey, doc.wrappedKey, 'doc-1');
+      return openDocument(documentKey, 'doc-1', doc.revision, doc.content);
+    };
+    expect((await save(0, 'first')).body).toEqual({ revision: 1 });
+    expect(await read()).toBe('first');
+    await call('a', 'DELETE', 'docs/doc-1?revision=1');
+    const conflict = (await save(0, 'again')).body as { deletedRevision: number };
+    expect((await save(conflict.deletedRevision, 'again')).body).toEqual({ revision: 2 });
+    expect(await read()).toBe('again');
   });
 
   it('refuses malformed requests', async () => {

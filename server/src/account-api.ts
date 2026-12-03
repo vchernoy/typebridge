@@ -147,7 +147,7 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       // The upload outlived its claim (over an hour) and was cleaned up: nothing was saved.
       if (!result.ok && result.expired) return ctx.reply(503, { error: 'try_again' });
       if (!result.ok && result.quotaExceeded) return ctx.reply(413, { error: 'quota_exceeded', usedBytes: result.usedBytes, quotaBytes: ctx.config.quotaBytes });
-      return result.ok ? ctx.reply(200, { revision: result.revision }) : ctx.reply(409, { error: 'conflict', revision: result.revision });
+      return result.ok ? ctx.reply(200, { revision: result.revision }) : ctx.reply(409, { error: 'conflict', revision: result.revision, ...(result.deletedRevision ? { deletedRevision: result.deletedRevision } : {}) });
     }
     if (method === 'DELETE') {
       const revision = revisionParam(url.searchParams.get('revision'));
