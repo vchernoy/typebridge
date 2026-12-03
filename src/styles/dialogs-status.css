@@ -96,6 +96,21 @@
   display: none;
 }
 /* Documents → Share link… (#39). */
+#share-short-made-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-inline-start: 1.2em;
+  overflow-wrap: anywhere;
+}
+.share-short-disclosure[open],
+.share-short-owner[open] {
+  display: grid;
+  gap: 8px;
+}
+.share-short-row[hidden] {
+  display: none;
+}
 .share-dialog {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -111,17 +126,34 @@
   background: var(--background);
   overflow-wrap: anywhere;
 }
-:is(.share-preview-disclosure, .share-reader-options, .share-embed-disclosure) > summary {
+:is(
+    .share-preview-disclosure,
+    .share-reader-options,
+    .share-embed-disclosure,
+    .share-short-disclosure,
+    .share-short-owner,
+    .share-short-made
+  )
+  > summary {
   min-height: 44px;
   padding-block: 10px;
   cursor: pointer;
 }
-:is(.share-preview-disclosure, .share-reader-options, .share-embed-disclosure) > summary:focus-visible {
+:is(
+    .share-preview-disclosure,
+    .share-reader-options,
+    .share-embed-disclosure,
+    .share-short-disclosure,
+    .share-short-owner,
+    .share-short-made
+  )
+  > summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .share-option-values,
-.share-embed-hint {
+.share-embed-hint,
+.share-short-privacy {
   display: block;
   color: var(--muted);
   font-size: 0.85rem;
@@ -141,19 +173,22 @@
   align-items: center;
   gap: 8px;
 }
-.share-link-row {
+.share-link-row,
+.share-short-row {
   display: flex;
   min-width: 0;
   flex-wrap: wrap;
   gap: 8px;
 }
-.share-link-row input {
+.share-link-row input,
+.share-short-row input {
   flex: 1 1 120px;
   min-width: 0;
   min-height: 44px;
   font: inherit;
 }
-.share-status:empty {
+.share-status:empty,
+.share-short-status:empty {
   display: none;
 }
 

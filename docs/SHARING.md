@@ -62,6 +62,21 @@ Every link is untrusted input. Decoding never throws; it returns a reason (`miss
 
 Every control in the dialog is reachable with Tab; Escape or Close returns to the actual Share opener (Share document or ▾). The direct path is Share document → Copy link: two activations, including in source, Rendered, comparison and Focus windows. Sharing does not acquire source editing ownership.
 
+## Short links (#425)
+
+When the short-link API is configured (`VITE_SHORT_LINK_API` at build time), the Share dialog offers **Short link (uploads an encrypted copy)**. It is collapsed and sends nothing until **Create short link** is pressed. The long link stays the default and keeps working offline and without any server. Until the API is deployed (see [SHORT-LINKS-DEPLOY.md](SHORT-LINKS-DEPLOY.md)), production builds leave the variable empty and show no short-link UI.
+
+- **Link.** `https://typebridge.net/s/#<id>.<key>`, about 59 characters whatever the document size.
+  - `id` is 10 random base62 characters chosen by the server.
+  - `key` is a fresh random 128-bit AES-GCM key, 22 base64url characters.
+  - Both are in the fragment, so loading `/s/` tells no server which document is opened. Only the page's own `GET /api/v1/s/<id>` sends the id, never the key.
+- **What is uploaded.** The blob is the version byte `1`, a 12-byte IV and the AES-GCM ciphertext of the bytes of the compact `3.` payload: the same packed and brotli-compressed document as the long link. A document without a `3.` link (the encoder failed to load) or above the long-link size gets no short link.
+- **Opening.** `/s/` decrypts in the browser and replaces itself with `/read.html#doc=3.…`, so every check and feature of the reading page applies. The long link therefore ends up in the reader's browser history, as if they had received it directly.
+  - An unknown or deleted id, an expired link, a wrong key or tampered blob (AES-GCM authentication fails), being offline and a newer blob version each show their own message.
+- **Expiry.** The sender chooses 1, 3 or 7 days (default 3). These choices must match the server's `FREE_EXPIRY_DAYS`.
+  - **Owner key.** Under **Owner key**, the owner of the site can save a key in this browser (localStorage `typebridge.shortLinkOwnerKey.v1`). The key adds **Never**, is sent only as `Authorization: Bearer` to the API, and is never put in a link. A wrong key is reported.
+- **Deleting.** After creating a link, **Delete short link** removes it from the server. Every link made in this browser and not yet expired is also listed under **Short links made in this browser**, each with its own Delete button, including after the dialog was closed or an option changed. The list comes from localStorage `typebridge.shortLinks.v1`, which keeps the id, delete token, creation time and expiry only: no text, title or key. When the browser blocks site storage, a link can be deleted only while its dialog stays open, and the dialog says so. Changing a reader option withdraws the made link from the field above, because it no longer matches the long link.
+
 ## Embedding
 
 Copy embed code produces `<iframe src="…/embed.html#doc=…" width="100%" height="450" style="border:0" loading="lazy" referrerpolicy="no-referrer" title="Interactive document">`. It carries the same payload as the link, including Include current parameters, so anyone who can read the host page's HTML can decode the document, just like anyone holding the link.

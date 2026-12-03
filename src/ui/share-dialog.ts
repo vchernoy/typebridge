@@ -6,6 +6,8 @@
 import { type ShareView, encodeSharePayload, shareLinkLength, shareUrl } from '../editor/share-link';
 import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
 import { askConfirmChoice } from './confirm-dialog';
+import { shortLinksAvailable } from '../editor/short-link';
+import { createShortLinkSection } from './short-link-section';
 
 export const SHARE_PRIVACY_TEXT = 'Anyone with the link can read this document. The text travels inside the link itself; nothing is uploaded. The link also stays in your browser history and wherever you paste it.';
 const LONG_LINK_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; if it does not open for the reader, export the document as a file instead.';
@@ -217,8 +219,11 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   // Regenerating is async: only the latest request may write the link, and Copy link waits for
   // it, so a copied link always matches the checkbox (#247 review).
   // The field is emptied meanwhile, so no stale link can be copied by hand either.
+  // Short links (#425) appear only when the API is configured; any option change voids a made link.
+  const short = shortLinksAvailable() ? createShortLinkSection({ longUrl: () => link.value, base: deps.base }) : undefined;
   let generation = 0;
   const regenerate = (): void => {
+    short?.invalidate();
     view = format === 'markdown' && viewSelect.value === 'rendered' ? 'rendered' : 'source';
     describeOptions();
     const current = ++generation;
@@ -273,7 +278,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   row.className = 'share-link-row';
   row.append(link, copy);
   embedDisclosure.append(embedSummary, embedHint, embedLabel, embedCode, copyEmbed);
-  content.append(privacy, linkLabel, row, status, embedDisclosure);
+  content.append(privacy, linkLabel, row, status, ...(short ? [short.element] : []), embedDisclosure);
   if (snapshot && (!deps.explainMissingInputs || snapshot.values.length)) content.append(inputLabel, inputSummary);
   else if (format === 'markdown' && deps.explainMissingInputs && !snapshot) {
     inputSummary.textContent = 'Current parameters are unavailable. Open Rendered view to load parameters before sharing.';
@@ -286,6 +291,9 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   } finally {
     ++generation;
     ++previewGeneration;
+    // An upload still in flight finishes for a dialog nobody can reach: treat it as stale, so it is
+    // kept in the made-links list or deleted outright (#431 review).
+    short?.invalidate();
     live?.destroy();
   }
 }

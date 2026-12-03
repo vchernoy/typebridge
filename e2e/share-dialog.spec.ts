@@ -195,20 +195,21 @@ test('Copy link copies or explains, and every control is reachable with Tab', as
   // Focus starts on Close; Tab cycles through the controls and wraps.
   await dialog(page).getByRole('button', { name: 'Close' }).focus();
   const order: string[] = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     await page.keyboard.press('Tab');
     order.push(await page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent || ''));
   }
-  expect(order).toEqual(['share-url', 'share-copy', 'share-embed-toggle', 'share-options-toggle', 'share-preview-toggle']);
+  // The e2e build configures the short-link API (#425), so its disclosure follows Copy link.
+  expect(order).toEqual(['share-url', 'share-copy', 'share-short-toggle', 'share-embed-toggle', 'share-options-toggle', 'share-preview-toggle']);
   await dialog(page).locator('#share-options-toggle').focus();
   await page.keyboard.press('Enter');
   await dialog(page).getByRole('button', { name: 'Close' }).focus();
   const expanded: string[] = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 9; i++) {
     await page.keyboard.press('Tab');
     expanded.push(await page.evaluate(() => document.activeElement?.id || ''));
   }
-  expect(expanded).toEqual(['share-url', 'share-copy', 'share-embed-toggle', 'share-options-toggle', 'share-edit', 'share-heading', 'share-preview-toggle', 'confirm-dialog-close']);
+  expect(expanded).toEqual(['share-url', 'share-copy', 'share-short-toggle', 'share-embed-toggle', 'share-options-toggle', 'share-edit', 'share-heading', 'share-preview-toggle', 'confirm-dialog-close']);
   await page.keyboard.press('Escape');
   await expect(dialog(page)).toHaveCount(0);
 });
