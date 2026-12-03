@@ -15,6 +15,21 @@ CREATE TABLE account_keys (
   PRIMARY KEY (user_id, method)
 );
 
+-- The last version of a removed unlock method. Adding the method again continues from there, so
+-- a request from before the removal cannot replace or delete the new wrapper.
+CREATE TABLE account_key_tombstones (
+  user_id TEXT NOT NULL,
+  method TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  PRIMARY KEY (user_id, method)
+);
+CREATE TRIGGER account_keys_deleted AFTER DELETE ON account_keys BEGIN
+  INSERT OR REPLACE INTO account_key_tombstones (user_id, method, version) VALUES (old.user_id, old.method, old.version);
+END;
+CREATE TRIGGER account_keys_created AFTER INSERT ON account_keys BEGIN
+  DELETE FROM account_key_tombstones WHERE user_id = new.user_id AND method = new.method;
+END;
+
 -- One row per document. The sealed content lives in R2 under object_key, which changes with
 -- every revision, so a losing concurrent write can never overwrite the winner's object.
 CREATE TABLE account_docs (

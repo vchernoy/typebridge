@@ -61,8 +61,8 @@ export class AccountStore {
   }
 
   /**
-   * Stores the master key wrapped for one unlock method. `base` 0 adds the method; otherwise the
-   * stored version must still be `base`. Either way every other method must wrap the same key
+   * Stores the master key wrapped for one unlock method. `base` 0 adds the method (at version 1, or
+   * one past its last version if it was removed before); otherwise the stored version must still be `base`. Either way every other method must wrap the same key
    * (`keyId`), so the first device to set up an account wins and a second gets a conflict.
    */
   async putKey(userId: string, method: UnlockMethod, keyId: string, wrapped: string, base: number, now: number): Promise<KeyResult> {
@@ -70,8 +70,11 @@ export class AccountStore {
     const won =
       base === 0
         ? await this.db
-            .prepare(`INSERT INTO account_keys (user_id, method, key_id, wrapped, version, updated_at) SELECT ?, ?, ?, ?, 1, ? WHERE ${sameKey} ON CONFLICT (user_id, method) DO NOTHING RETURNING version`)
-            .bind(userId, method, keyId, wrapped, now, userId, method, keyId)
+            // A method added again continues after its removed predecessor's last version.
+            .prepare(
+              `INSERT INTO account_keys (user_id, method, key_id, wrapped, version, updated_at) SELECT ?, ?, ?, ?, COALESCE((SELECT version FROM account_key_tombstones WHERE user_id = ? AND method = ?), 0) + 1, ? WHERE ${sameKey} ON CONFLICT (user_id, method) DO NOTHING RETURNING version`,
+            )
+            .bind(userId, method, keyId, wrapped, userId, method, now, userId, method, keyId)
             .first<{ version: number }>()
         : await this.db
             .prepare(`UPDATE account_keys SET key_id = ?, wrapped = ?, version = version + 1, updated_at = ? WHERE user_id = ? AND method = ? AND version = ? AND ${sameKey} RETURNING version`)

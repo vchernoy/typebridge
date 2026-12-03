@@ -89,6 +89,11 @@ describe('account API (#435)', () => {
     expect((await call('a', 'DELETE', 'keys/passkey-prf?version=1')).status).toBe(204);
     expect((await call('a', 'DELETE', 'keys/recovery-code?version=2')).body).toEqual({ error: 'last_key' });
     expect((await call('a', 'DELETE', 'keys/passphrase?version=1')).status).toBe(404);
+    // Added again, a removed method continues after its last version, so requests from before the
+    // removal cannot restore the old wrapper or delete the new one.
+    expect((await call('a', 'PUT', 'keys/passkey-prf?base=0', { keyId, wrapped: { ...passkey, ct: 'bmV3' } })).body).toEqual({ version: 2 });
+    expect((await call('a', 'PUT', 'keys/passkey-prf?base=1', { keyId, wrapped: passkey })).body).toEqual({ error: 'conflict', version: 2, keyId });
+    expect((await call('a', 'DELETE', 'keys/passkey-prf?version=1')).body).toEqual({ error: 'conflict', version: 2, keyId });
   });
 
   it('lets only one device set up the master key', async () => {
@@ -97,13 +102,14 @@ describe('account API (#435)', () => {
     const second = { keyId: 'mk_second_device_00', wrapped: { v: 1, method: 'recovery-code', iv: 'aXY', ct: 'c2Vjb25k' } };
     // Both devices saw no keys; the second set-up is refused and names the account's key.
     const results = await Promise.all([call('a', 'PUT', 'keys/recovery-code?base=0', first), call('a', 'PUT', 'keys/recovery-code?base=0', second)]);
-    expect(results.map((result) => result.status)).toEqual([200, 409]);
-    expect(results[1].body).toEqual({ error: 'conflict', version: 1, keyId: first.keyId });
+    expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
+    const [winner, loser] = results[0].status === 200 ? [first, second] : [second, first];
+    expect(results.find((result) => result.status === 409)!.body).toEqual({ error: 'conflict', version: 1, keyId: winner.keyId });
     // Another method cannot wrap a different key either, nor can a replacement switch keys.
-    expect((await call('a', 'PUT', 'keys/passphrase?base=0', { keyId: second.keyId, wrapped: { ...second.wrapped, method: 'passphrase' } })).body).toEqual({ error: 'conflict', version: null, keyId: first.keyId });
-    await call('a', 'PUT', 'keys/passkey-prf?base=0', { keyId: first.keyId, wrapped: { ...first.wrapped, method: 'passkey-prf' } });
-    expect((await call('a', 'PUT', 'keys/recovery-code?base=1', second)).body).toEqual({ error: 'conflict', version: 1, keyId: first.keyId });
-    expect(((await call('a', 'GET', 'keys')).body!.keys as { keyId: string }[]).every((key) => key.keyId === first.keyId)).toBe(true);
+    expect((await call('a', 'PUT', 'keys/passphrase?base=0', { keyId: loser.keyId, wrapped: { ...loser.wrapped, method: 'passphrase' } })).body).toEqual({ error: 'conflict', version: null, keyId: winner.keyId });
+    await call('a', 'PUT', 'keys/passkey-prf?base=0', { keyId: winner.keyId, wrapped: { ...winner.wrapped, method: 'passkey-prf' } });
+    expect((await call('a', 'PUT', 'keys/recovery-code?base=1', loser)).body).toEqual({ error: 'conflict', version: 1, keyId: winner.keyId });
+    expect(((await call('a', 'GET', 'keys')).body!.keys as { keyId: string }[]).every((key) => key.keyId === winner.keyId)).toBe(true);
   });
 
   it('saves documents with compare-and-set revisions', async () => {
