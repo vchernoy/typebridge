@@ -130,6 +130,9 @@ describe('account API (#435)', () => {
     // Replacing a document counts its new size, not both.
     expect((await call('a', 'PUT', 'docs/one?base=1', docBody(3, 250))).status).toBe(200);
     expect((await call('a', 'PUT', 'docs/one?base=2', docBody(3, 2000))).body).toEqual({ error: 'too_large' });
+    // A replacement over the quota reports what is stored now, the old revision included.
+    const used = (await call('a', 'GET', 'docs')).body!.usedBytes as number;
+    expect((await call('a', 'PUT', 'docs/one?base=2', docBody(3, 700))).body).toEqual({ error: 'quota_exceeded', usedBytes: used, quotaBytes: 600 });
     // The sealed title counts too: a short document with a huge title does not slip past the quota.
     expect((await call('a', 'PUT', 'docs/titled?base=0', { ...docBody(4, 10), sealedTitle: sealed(4, 300) })).body).toMatchObject({ error: 'quota_exceeded' });
     expect((await call('owner', 'PUT', 'docs/one?base=0', docBody(1, 200))).status).toBe(200);

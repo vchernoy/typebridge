@@ -124,7 +124,7 @@ export class AccountStore {
     if (won) return { ok: true, revision: won.revision };
     const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
     await this.release(objectKey);
-    if ((current?.revision ?? 0) === base) return { ok: false, revision: current?.revision ?? null, quotaExceeded: true, usedBytes: await this.usedBytesExcept(userId, id) };
+    if ((current?.revision ?? 0) === base) return { ok: false, revision: current?.revision ?? null, quotaExceeded: true, usedBytes: await this.usedBytes(userId) };
     return { ok: false, revision: current?.revision ?? null };
   }
 
@@ -167,10 +167,5 @@ export class AccountStore {
     } catch {
       // Still claimed: the scheduled cleanup removes it once it is old enough.
     }
-  }
-
-  private async usedBytesExcept(userId: string, id: string): Promise<number> {
-    const row = await this.db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM account_docs WHERE owner_id = ? AND id <> ?').bind(userId, id).first<{ used: number }>();
-    return row?.used ?? 0;
   }
 }
