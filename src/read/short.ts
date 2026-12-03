@@ -38,5 +38,10 @@ async function open(): Promise<void> {
   location.replace(new URL(`/read.html#doc=${opened.payload}`, location.href).toString());
 }
 
-window.addEventListener('hashchange', () => { void open(); });
-void open();
+// Nothing may leave the page stuck on "Opening…": an unexpected error still gets a message.
+const start = (): void => {
+  const hash = location.hash;
+  open().catch(() => { if (location.hash === hash) fail('failed'); });
+};
+window.addEventListener('hashchange', start);
+start();

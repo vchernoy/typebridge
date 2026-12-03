@@ -83,6 +83,9 @@ describe('short links', () => {
     expect(await openShortLink(parseShortFragment(new URL(second.url).hash)!, { api: API }, fetchImpl)).toEqual({ ok: false, reason: 'missing' });
     const offline = (async () => { throw new TypeError('offline'); }) as typeof fetch;
     expect(await openShortLink(link, { api: API }, offline)).toEqual({ ok: false, reason: 'offline' });
+    // Headers arrived, then the connection dropped mid-body.
+    const cut = (async () => new Response(new ReadableStream({ start(controller) { controller.error(new TypeError('reset')); } }), { status: 200 })) as typeof fetch;
+    expect(await openShortLink(link, { api: API }, cut)).toEqual({ ok: false, reason: 'offline' });
   });
 
   it('allows never only with the owner key', async () => {

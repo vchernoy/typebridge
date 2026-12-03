@@ -161,7 +161,13 @@ export async function openShortLink(
   if (response.status === 404) return { ok: false, reason: 'missing' };
   if (response.status === 410) return { ok: false, reason: 'expired' };
   if (response.status !== 200) return { ok: false, reason: 'failed' };
-  const plain = await decryptShort(new Uint8Array(await response.arrayBuffer()), link.key);
+  let body: ArrayBuffer;
+  try {
+    body = await response.arrayBuffer();
+  } catch {
+    return { ok: false, reason: 'offline' }; // The connection dropped while the blob was downloading.
+  }
+  const plain = await decryptShort(new Uint8Array(body), link.key);
   if (typeof plain === 'string') return { ok: false, reason: plain };
   return { ok: true, payload: `3.${toBase64Url(plain)}` };
 }
