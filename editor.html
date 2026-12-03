@@ -317,6 +317,31 @@
               ><input id="rules-import" type="file" accept=".json,application/json" />
             </div>
             <span id="rules-status" aria-live="polite"></span>
+            <p class="rules-try">
+              <label for="rules-try">Try the rules</label
+              ><input
+                id="rules-try"
+                type="text"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="privet, mir"
+              /><output id="rules-try-result" for="rules-try rules-text" aria-live="polite"></output>
+            </p>
+            <details id="rules-chart">
+              <summary>Reference chart</summary>
+              <table>
+                <caption>
+                  Saved rules: what to type and what you get
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Type</th>
+                    <th scope="col">Get</th>
+                  </tr>
+                </thead>
+                <tbody id="rules-chart-body"></tbody>
+              </table>
+            </details>
           </div>
           <div class="settings-group" role="group" aria-labelledby="settings-saving-title">
             <h3 id="settings-saving-title">Saving</h3>
