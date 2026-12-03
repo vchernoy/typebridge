@@ -12,6 +12,10 @@ FREE_EXPIRY_DAYS = "1,3,7"
 DEFAULT_EXPIRY_DAYS = "3"
 # 36,000 compressed bytes (the long-link budget) + version byte, IV and GCM tag.
 MAX_BLOB_BYTES = "36029"
+# Optional sign-in (#435), off while empty: the session-token issuer (the Clerk frontend API URL)
+# and the invited user ids, comma-separated.
+AUTH_ISSUER = ""
+AUTH_ALLOWED_USERS = ""
 
 [[d1_databases]]
 binding = "DB"

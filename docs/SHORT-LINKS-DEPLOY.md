@@ -78,6 +78,21 @@ Once the API answers, the app's Short link action can be enabled; that change is
 - **New owner key** (for example, if the old one leaked). Repeat step 4 and deploy. The old key stops working at once; existing links keep their expiry.
 - **Taking down a reported link.** `curl -X DELETE -H "Authorization: Bearer <owner key>" https://api.typebridge.net/api/v1/s/<id>`.
 
+## Sign-in (optional, #435)
+
+The Worker can also verify sign-in for the coming account features ([#435](https://github.com/vchernoy/typebridge/issues/435)). It is off while `AUTH_ISSUER` is empty, and then `/api/v1/me` answers `404`.
+
+- `AUTH_ISSUER`: the session-token issuer. For Clerk this is the Frontend API URL from the Clerk dashboard (API keys), for example `https://clerk.typebridge.net`.
+- `AUTH_ALLOWED_USERS`: the comma-separated user ids allowed in while sign-in is invite-only (Clerk ids look like `user_…`).
+- `AUTH_AUTHORIZED_PARTIES` (optional): the app origins that may present tokens. It defaults to `ALLOWED_ORIGIN`.
+
+`GET /api/v1/me` with `Authorization: Bearer <session token>` answers:
+- `200 {userId}` for an invited user;
+- `401` when the token is missing, invalid or expired;
+- `403` when the user is not invited.
+
+Tokens must be RS256 and are checked against the issuer's published keys, which are cached for an hour.
+
 ## Privacy
 
 - The server stores only ciphertext, its size, its creation and expiry times, a hash of the delete token, and whether the owner key created it.
