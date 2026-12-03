@@ -4,7 +4,7 @@ Status: #39 v1 is built: the **link format** (`src/editor/share-link.ts`), the *
 
 ## What a link carries
 
-A shared document travels inside the link's fragment, `https://typebridge.vchernoy.xyz/#doc=1.…`. Browsers never send the fragment to a server, so nothing is uploaded. The link still appears in browser history and wherever it is pasted, and anyone with the link can read the text.
+A shared document travels inside the link's fragment, `https://typebridge.net/#doc=1.…`. Browsers never send the fragment to a server, so nothing is uploaded. The link still appears in browser history and wherever it is pasted, and anyone with the link can read the text.
 
 | Field | Meaning |
 |---|---|

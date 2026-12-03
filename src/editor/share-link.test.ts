@@ -58,8 +58,8 @@ describe('share link round trip', () => {
 
   it('builds and reads back a #doc= link on the site root', async () => {
     const payload = await encodeSharePayloadOk(doc('Привет'));
-    const url = shareUrl('https://typebridge.vchernoy.xyz/', payload);
-    expect(url).toBe(`https://typebridge.vchernoy.xyz/#doc=${payload}`);
+    const url = shareUrl('https://typebridge.net/', payload);
+    expect(url).toBe(`https://typebridge.net/#doc=${payload}`);
     expect(sharePayloadFromHash(new URL(url).hash)).toBe(payload);
     expect(sharePayloadFromHash('#other=1')).toBeUndefined();
     expect(sharePayloadFromHash('')).toBeUndefined();
