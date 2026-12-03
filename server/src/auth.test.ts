@@ -115,6 +115,25 @@ describe('session tokens (#435)', () => {
     expect(calls).toBe(2);
   });
 
+  it('lets concurrent requests with a rotated key wait for the same refresh', async () => {
+    const first = await keyPair('k1');
+    const second = await keyPair('k2');
+    let published = [first.jwk];
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      await Promise.resolve();
+      return new Response(JSON.stringify({ keys: published }));
+    }) as unknown as typeof fetch;
+    const source = jwksSource(ISSUER, fetchImpl, () => NOW);
+    await source.keys(false);
+    published = [first.jwk, second.jwk];
+    const token = await sign(second.privateKey, good, { alg: 'RS256', kid: 'k2' });
+    const results = await Promise.all([verifySessionToken(token, config, source, NOW), verifySessionToken(token, config, source, NOW)]);
+    expect(results.map((result) => result.ok)).toEqual([true, true]);
+    expect(calls).toBe(2);
+  });
+
   it('reads bearer tokens and configuration', () => {
     expect(bearerToken(new Request('https://x.test', { headers: { Authorization: 'Bearer a.b.c' } }))).toBe('a.b.c');
     expect(bearerToken(new Request('https://x.test', { headers: { Authorization: 'Bearer owner-key' } }))).toBeUndefined();
