@@ -35,7 +35,7 @@ async function setup(env: Record<string, string> = {}) {
     now: () => NOW,
     randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
     auth: { config: auth, keys },
-    account: { store: new AccountStore(new SqliteD1(), r2, () => String(++suffix)), config: parseAccountConfig({ ACCOUNT_QUOTA_BYTES: '400', ACCOUNT_UNLIMITED_USERS: 'user_owner', ...env }) },
+    account: { store: new AccountStore(new SqliteD1(), r2, () => String(++suffix)), config: parseAccountConfig({ ACCOUNT_QUOTA_BYTES: '600', ACCOUNT_UNLIMITED_USERS: 'user_owner', ...env }) },
   };
   const tokens = { a: await token('user_a'), b: await token('user_b'), owner: await token('user_owner'), stranger: await token('user_x') };
   const call = async (who: keyof typeof tokens | null, method: string, path: string, body?: unknown) => {
@@ -58,7 +58,7 @@ describe('account API (#435)', () => {
     const { call } = await setup();
     expect((await call(null, 'GET', 'docs')).status).toBe(401);
     expect((await call('stranger', 'GET', 'docs')).status).toBe(403);
-    expect((await call('a', 'GET', 'docs')).body).toEqual({ docs: [], usedBytes: 0, quotaBytes: 400 });
+    expect((await call('a', 'GET', 'docs')).body).toEqual({ docs: [], usedBytes: 0, quotaBytes: 600 });
   });
 
   it('stores wrapped master keys per unlock method and never removes the last one', async () => {
@@ -115,24 +115,43 @@ describe('account API (#435)', () => {
 
   it('enforces the storage quota, except for unlimited users, and the per-document size', async () => {
     const { call } = await setup({ ACCOUNT_MAX_DOC_BYTES: '1000' });
-    // Each body's content envelope is about 70 bytes plus its ciphertext.
+    // Each body counts its content envelope (about 50 bytes plus its ciphertext) and the wrapped
+    // key and sealed title (about 85 bytes each).
     expect((await call('a', 'PUT', 'docs/one?base=0', docBody(1, 200))).status).toBe(200);
     const over = await call('a', 'PUT', 'docs/two?base=0', docBody(2, 200));
     expect(over.status).toBe(413);
-    expect(over.body).toMatchObject({ error: 'quota_exceeded', quotaBytes: 400 });
+    expect(over.body).toMatchObject({ error: 'quota_exceeded', quotaBytes: 600 });
     // Replacing a document counts its new size, not both.
     expect((await call('a', 'PUT', 'docs/one?base=1', docBody(3, 250))).status).toBe(200);
     expect((await call('a', 'PUT', 'docs/one?base=2', docBody(3, 2000))).body).toEqual({ error: 'too_large' });
+    // The sealed title counts too: a short document with a huge title does not slip past the quota.
+    expect((await call('a', 'PUT', 'docs/titled?base=0', { ...docBody(4, 10), sealedTitle: sealed(4, 300) })).body).toMatchObject({ error: 'quota_exceeded' });
     expect((await call('owner', 'PUT', 'docs/one?base=0', docBody(1, 200))).status).toBe(200);
     expect((await call('owner', 'PUT', 'docs/two?base=0', docBody(2, 200))).status).toBe(200);
     expect((await call('owner', 'GET', 'docs')).body).toMatchObject({ quotaBytes: null });
+  });
+
+  it('reads a document that is saved again mid-read', async () => {
+    const { call, r2 } = await setup();
+    await call('a', 'PUT', 'docs/doc-1?base=0', docBody(1));
+    // The save lands between the row read and the object read of the GET.
+    const get = r2.get.bind(r2);
+    let raced = false;
+    r2.get = async (key: string) => {
+      if (!raced) {
+        raced = true;
+        await call('a', 'PUT', 'docs/doc-1?base=1', docBody(2));
+      }
+      return get(key);
+    };
+    expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 2, content: sealed(2) });
   });
 
   it('keeps the quota when two saves race', async () => {
     const { call } = await setup();
     const results = await Promise.all([call('a', 'PUT', 'docs/one?base=0', docBody(1, 200)), call('a', 'PUT', 'docs/two?base=0', docBody(2, 200))]);
     expect(results.map((result) => result.status).sort()).toEqual([200, 413]);
-    expect(((await call('a', 'GET', 'docs')).body!.usedBytes as number) <= 400).toBe(true);
+    expect(((await call('a', 'GET', 'docs')).body!.usedBytes as number) <= 600).toBe(true);
   });
 
   it('retries R2 deletes that failed, and cleans up abandoned uploads', async () => {

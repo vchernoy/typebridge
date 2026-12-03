@@ -79,11 +79,14 @@ export class AccountStore {
   }
 
   async get(userId: string, id: string): Promise<{ doc: AccountDoc; content: Uint8Array } | null> {
-    const row = await this.db.prepare('SELECT * FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<DocRow>();
-    if (!row) return null;
-    const object = await this.objects.get(row.object_key);
-    if (!object) return null;
-    return { doc: toDoc(row), content: new Uint8Array(await object.arrayBuffer()) };
+    // A save that lands between the two reads replaces the object; read the row again then.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const row = await this.db.prepare('SELECT * FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<DocRow>();
+      if (!row) return null;
+      const object = await this.objects.get(row.object_key);
+      if (object) return { doc: toDoc(row), content: new Uint8Array(await object.arrayBuffer()) };
+    }
+    return null;
   }
 
   /**
@@ -94,20 +97,22 @@ export class AccountStore {
    */
   async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, quotaBytes: number | null): Promise<PutResult> {
     const revision = base + 1;
+    // Everything stored for the document counts: content, wrapped key and sealed title.
+    const size = content.length + new TextEncoder().encode(meta.wrappedKey + meta.sealedTitle).length;
     const objectKey = `a/${userId}/${id}/${revision}-${this.randomSuffix()}`;
     await this.db.prepare('INSERT INTO account_orphans (object_key, since) VALUES (?, ?)').bind(objectKey, now).run();
     await this.objects.put(objectKey, content);
     const quota = '(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?)';
-    const quotaValues = [quotaBytes, userId, id, content.length, quotaBytes];
+    const quotaValues = [quotaBytes, userId, id, size, quotaBytes];
     const won =
       base === 0
         ? await this.db
             .prepare(`INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, 1, ?, ?, ?, ?, ? WHERE ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`)
-            .bind(userId, id, content.length, meta.wrappedKey, meta.sealedTitle, objectKey, now, ...quotaValues)
+            .bind(userId, id, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, ...quotaValues)
             .first<{ revision: number }>()
         : await this.db
             .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota} RETURNING revision`)
-            .bind(revision, content.length, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
+            .bind(revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
             .first<{ revision: number }>();
     // Whatever happened, release what is no longer needed: the losing object, or the replaced one.
     await this.sweep(now, 0, 10);
