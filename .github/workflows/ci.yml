@@ -36,7 +36,7 @@ jobs:
           path: dist
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     # Official image with browsers and system dependencies preinstalled (#168): avoids the
     # per-run `playwright install --with-deps` apt downloads that exhausted the job budget.
     # The tag must match the locked @playwright/test version; the next step enforces it.
@@ -64,9 +64,10 @@ jobs:
             exit 1
           fi
       - name: Run Playwright tests
-        # The full 745-case suite exceeded 15 minutes near completion (#347).
-        # Keep individual test timeouts and the full three-browser matrix unchanged.
-        timeout-minutes: 20
+        # The full 745-case suite exceeded 15 minutes near completion (#347), and at 927 cases
+        # Firefox reached 20 minutes with 7 tests left (#431). Keep individual test timeouts and
+        # the full three-browser matrix unchanged.
+        timeout-minutes: 30
         run: npx playwright test --project=${{ matrix.browser }}
       - name: Upload Playwright traces on failure
         if: failure()
