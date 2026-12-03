@@ -87,7 +87,7 @@ application; source inspection found no oEmbed discovery or endpoint.
 A consumer that already has the complete pasted URL could instead encode it:
 
 ```text
-/capture?url=https%3A%2F%2Ftypebridge.vchernoy.xyz%2Fembed.html%23doc%3DSYNTHETIC_SENTINEL
+/capture?url=https%3A%2F%2Ftypebridge.net%2Fembed.html%23doc%3DSYNTHETIC_SENTINEL
 ```
 
 Here `%23doc%3D…` is query data sent to the receiving server. Thus an endpoint

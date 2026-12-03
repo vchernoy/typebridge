@@ -15,7 +15,7 @@ test('the root page is the multi-window host with editor.html windows', async ({
   const editor = page.frameLocator('.host-window[data-window-id="main"] iframe');
   await expect(editor.locator('#editor')).toBeEnabled({ timeout: 30_000 });
   await expect(editor.locator('html')).toHaveAttribute('data-embed', '1');
-  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://typebridge.vchernoy.xyz/');
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://typebridge.net/');
 });
 
 test('the old host address opens the root host', async ({ page }) => {

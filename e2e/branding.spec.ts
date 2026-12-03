@@ -20,9 +20,9 @@ test('branding metadata points to the PNG assets and the canonical site', async 
   await expect(page.locator('link[rel="icon"][sizes="16x16"]')).toHaveAttribute('href', '/favicon-16x16.png');
   await expect(page.locator('link[rel="icon"][sizes="32x32"]')).toHaveAttribute('href', '/favicon-32x32.png');
   await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', '/apple-touch-icon.png');
-  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://typebridge.vchernoy.xyz/');
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://typebridge.net/');
   for (const selector of ['meta[property="og:image"]', 'meta[name="twitter:image"]']) {
-    await expect(page.locator(selector)).toHaveAttribute('content', 'https://typebridge.vchernoy.xyz/og-image.png');
+    await expect(page.locator(selector)).toHaveAttribute('content', 'https://typebridge.net/og-image.png');
   }
   await expect(page.locator('meta[name="twitter:card"]')).toHaveAttribute('content', 'summary_large_image');
   for (const file of files) {
