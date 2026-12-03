@@ -132,7 +132,7 @@ export class AccountStore {
   /**
    * Removes claimed R2 objects that no row uses: those claimed before `now - minAgeMs`, which
    * leaves in-flight uploads alone. A row is dropped only after R2 confirms the delete, so a
-   * failure is retried by the next sweep. Returns how many were removed.
+   * failure is retried by the next sweep. Two D1 queries per call. Returns how many were removed.
    */
   async sweep(now: number, minAgeMs: number, limit: number): Promise<number> {
     try {
@@ -143,7 +143,7 @@ export class AccountStore {
       if (results.length === 0) return 0;
       const keys = results.map((row) => row.object_key);
       await this.objects.delete(keys);
-      for (const key of keys) await this.db.prepare('DELETE FROM account_orphans WHERE object_key = ?').bind(key).run();
+      await this.db.prepare('DELETE FROM account_orphans WHERE object_key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(keys)).run();
       return keys.length;
     } catch {
       return 0; // Left for the scheduled cleanup.

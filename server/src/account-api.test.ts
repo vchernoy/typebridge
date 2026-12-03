@@ -148,6 +148,7 @@ describe('account API (#435)', () => {
     r2.delete = original;
     expect(await store.sweep(NOW, 3_600_000, 10)).toBe(2);
     expect(r2.objects.size).toBe(0);
+    expect(await store.sweep(NOW, 3_600_000, 10)).toBe(0); // The claims went with the objects.
     // An upload that never reached its row (the Worker died mid-write) is removed after an hour.
     await r2.put('a/user_a/doc-2/1-x', new Uint8Array(1));
     await (store as unknown as { db: { prepare(sql: string): { bind(...v: unknown[]): { run(): Promise<unknown> } } } }).db
