@@ -123,8 +123,8 @@ anchors, matching footnote ids, quizzes with Check/Retry and seeded variants, pi
 slider readout options); unpublished upstream fixes
 are not silently bundled.
 
-After this prototype is reviewed and its downloadable artifact works offline,
-a separate product-integration slice can decide current-input snapshot policy,
-add **Export → Standalone HTML**, and publish/cache a versioned template through
-the normal checked-artifact Pages deployment. This PR does not enable that route or
-change production hosting.
+The prototype shipped in [#387](https://github.com/vchernoy/typebridge/pull/387).
+[#399](https://github.com/vchernoy/typebridge/pull/399) added the editor export
+and publishes its viewer template through the checked Pages deployment described
+above. Exporting current input values and real-device checks remain open in
+[#386](https://github.com/vchernoy/typebridge/issues/386).
