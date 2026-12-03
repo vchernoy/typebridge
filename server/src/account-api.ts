@@ -36,7 +36,8 @@ export interface AccountContext {
   store: AccountStore;
   config: AccountConfig;
   userId: string;
-  now: number;
+  /** Read when storage work starts, after the body has arrived. */
+  now: () => number;
   /** Reads the request body, or 'too-large' past `max` bytes. */
   readBody: (max: number) => Promise<Uint8Array | 'too-large'>;
   reply: (status: number, body?: unknown) => Response;
@@ -86,7 +87,7 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       if (body === 'too-large') return ctx.reply(413, { error: 'too_large' });
       const wrapped = body && body.wrapped && typeof body.wrapped === 'object' && (body.wrapped as { method?: unknown }).method === unlock ? envelope(body.wrapped, WRAPPED_MAX) : undefined;
       if (!wrapped) return ctx.reply(400, { error: 'bad_key' });
-      await store.putKey(userId, unlock, wrapped, ctx.now);
+      await store.putKey(userId, unlock, wrapped, ctx.now());
       return ctx.reply(204);
     }
     if (method === 'DELETE') {
@@ -133,14 +134,16 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       const content = body && envelope(body.content, ctx.config.maxDocBytes);
       if (!wrappedKey || !sealedTitle || !content) return ctx.reply(400, { error: 'bad_document' });
       const bytes = new TextEncoder().encode(content);
-      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now, unlimited ? null : ctx.config.quotaBytes);
+      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), unlimited ? null : ctx.config.quotaBytes);
+      // The upload outlived its claim (over an hour) and was cleaned up: nothing was saved.
+      if (!result.ok && result.expired) return ctx.reply(503, { error: 'try_again' });
       if (!result.ok && result.quotaExceeded) return ctx.reply(413, { error: 'quota_exceeded', usedBytes: result.usedBytes, quotaBytes: ctx.config.quotaBytes });
       return result.ok ? ctx.reply(200, { revision: result.revision }) : ctx.reply(409, { error: 'conflict', revision: result.revision });
     }
     if (method === 'DELETE') {
       const revision = revisionParam(url.searchParams.get('revision'));
       if (revision === undefined || revision === 0) return ctx.reply(400, { error: 'bad_revision' });
-      const result = await store.delete(userId, item, revision, ctx.now);
+      const result = await store.delete(userId, item, revision, ctx.now());
       if (result.ok) return ctx.reply(204);
       return result.revision === null ? ctx.reply(404, { error: 'not_found' }) : ctx.reply(409, { error: 'conflict', revision: result.revision });
     }

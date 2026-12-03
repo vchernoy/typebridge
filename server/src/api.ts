@@ -232,7 +232,7 @@ async function account(deps: Deps, request: Request, url: URL, path: string[]): 
       store: deps.account.store,
       config: deps.account.config,
       userId: user.userId,
-      now: deps.now(),
+      now: deps.now,
       readBody: (max) => readLimited(request, max),
       reply: (status, body) => (body === undefined ? new Response(null, { status, headers: corsHeaders(config, request) }) : json(config, request, status, body)),
     },

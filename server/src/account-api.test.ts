@@ -156,6 +156,20 @@ describe('account API (#435)', () => {
     expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 2, content: sealed(2) });
   });
 
+  it('refuses to save an upload whose claim a cleanup already collected', async () => {
+    const { call, r2, store } = await setup();
+    await call('a', 'PUT', 'docs/doc-1?base=0', docBody(1));
+    // A cleanup runs between the upload and the row switch, an hour after the claim was made.
+    const put = r2.put.bind(r2);
+    r2.put = async (key: string, value: Uint8Array) => {
+      await put(key, value);
+      await store.sweep(NOW + 3_600_001, 3_600_000, 10);
+    };
+    expect((await call('a', 'PUT', 'docs/doc-1?base=1', docBody(2))).body).toEqual({ error: 'try_again' });
+    r2.put = put;
+    expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 1, content: sealed(1) });
+  });
+
   it('keeps the quota when two saves race', async () => {
     const { call } = await setup();
     const results = await Promise.all([call('a', 'PUT', 'docs/one?base=0', docBody(1, 200)), call('a', 'PUT', 'docs/two?base=0', docBody(2, 200))]);

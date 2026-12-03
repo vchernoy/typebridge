@@ -17,7 +17,7 @@ export interface AccountDoc {
   updatedAt: number;
 }
 
-export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; quotaExceeded?: true; usedBytes?: number };
+export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; quotaExceeded?: true; usedBytes?: number; expired?: true };
 
 interface DocRow {
   id: string;
@@ -104,8 +104,10 @@ export class AccountStore {
     const objectKey = `a/${userId}/${id}/${revision}-${this.randomSuffix()}`;
     await this.db.prepare('INSERT INTO account_orphans (object_key, since) VALUES (?, ?)').bind(objectKey, now).run();
     await this.objects.put(objectKey, content);
-    const quota = '(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?)';
-    const quotaValues = [quotaBytes, userId, id, size, quotaBytes];
+    // The quota, and the upload's claim: if a cleanup collected the claim (and so the object),
+    // the row must not take the object.
+    const quota = '(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?) AND EXISTS (SELECT 1 FROM account_orphans WHERE object_key = ?)';
+    const quotaValues = [quotaBytes, userId, id, size, quotaBytes, objectKey];
     const won =
       base === 0
         ? await this.db
@@ -123,7 +125,9 @@ export class AccountStore {
     await this.sweep(now, 0, 10);
     if (won) return { ok: true, revision: won.revision };
     const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
+    const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ?').bind(objectKey).first();
     await this.release(objectKey);
+    if (!claimed) return { ok: false, revision: current?.revision ?? null, expired: true };
     if ((current?.revision ?? 0) === base) return { ok: false, revision: current?.revision ?? null, quotaExceeded: true, usedBytes: await this.usedBytes(userId) };
     return { ok: false, revision: current?.revision ?? null };
   }
