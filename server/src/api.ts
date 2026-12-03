@@ -106,6 +106,8 @@ function corsHeaders(config: Config, request: Request): Headers {
   const headers = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' });
   if (request.headers.get('Origin') === config.allowedOrigin) {
     headers.set('Access-Control-Allow-Origin', config.allowedOrigin);
+    // Exposure is decided by the actual response, not the preflight.
+    headers.set('Access-Control-Expose-Headers', 'X-Expires-At');
   }
   return headers;
 }
@@ -167,7 +169,8 @@ async function create(deps: Deps, request: Request, url: URL): Promise<Response>
 
 async function read(deps: Deps, request: Request, id: string): Promise<Response> {
   const { config } = deps;
-  if (deps.limiter && !(await deps.limiter.allow('read', clientKey(request)))) return fail(config, request, 429, 'rate_limited');
+  const owner = await isOwner(config, request);
+  if (!owner && deps.limiter && !(await deps.limiter.allow('read', clientKey(request)))) return fail(config, request, 429, 'rate_limited');
   const found = await deps.store.get(id);
   if (!found) return fail(config, request, 404, 'not_found');
   if (found.meta.expiresAt !== null && found.meta.expiresAt <= deps.now()) return fail(config, request, 410, 'expired');
@@ -195,7 +198,8 @@ async function update(deps: Deps, request: Request, url: URL, id: string): Promi
   if (!meta) return fail(config, request, 404, 'not_found');
   const expiry = resolveExpiry(deps, url.searchParams.get('expires'), true);
   if ('error' in expiry) return fail(config, request, 400, expiry.error);
-  await deps.store.setExpiry(id, expiry.expiresAt);
+  // Cleanup may delete the blob between the lookup and this update; then it is gone.
+  if (!(await deps.store.setExpiry(id, expiry.expiresAt))) return fail(config, request, 404, 'not_found');
   return json(config, request, 200, { expiresAt: expiry.expiresAt });
 }
 
@@ -210,7 +214,6 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     const headers = corsHeaders(config, request);
     headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE');
     headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Delete-Token');
-    headers.set('Access-Control-Expose-Headers', 'X-Expires-At');
     headers.set('Access-Control-Max-Age', '86400');
     return new Response(null, { status: 204, headers });
   }

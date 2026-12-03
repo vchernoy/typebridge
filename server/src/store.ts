@@ -20,8 +20,13 @@ export interface Store {
   get(id: string): Promise<{ meta: BlobMeta; bytes: Uint8Array } | null>;
   getMeta(id: string): Promise<BlobMeta | null>;
   delete(id: string): Promise<void>;
-  setExpiry(id: string, expiresAt: number | null): Promise<void>;
-  /** Deletes up to `limit` blobs that expired at or before `now`; returns how many. */
+  /** Returns false when the blob no longer exists (for example, cleanup removed it first). */
+  setExpiry(id: string, expiresAt: number | null): Promise<boolean>;
+  /**
+   * Deletes up to `limit` blobs that expired at or before `now`; returns how many. Each blob is
+   * removed only if it is still expired at the moment of deletion, so an expiry extended while
+   * cleanup runs keeps its blob.
+   */
   deleteExpired(now: number, limit: number): Promise<number>;
 }
 
@@ -49,9 +54,10 @@ export class MemoryStore implements Store {
     this.rows.delete(id);
   }
 
-  async setExpiry(id: string, expiresAt: number | null): Promise<void> {
+  async setExpiry(id: string, expiresAt: number | null): Promise<boolean> {
     const row = this.rows.get(id);
     if (row) row.meta.expiresAt = expiresAt;
+    return row !== undefined;
   }
 
   async deleteExpired(now: number, limit: number): Promise<number> {
@@ -149,8 +155,9 @@ export class CloudflareStore implements Store {
     await this.db.prepare('DELETE FROM blobs WHERE id = ?').bind(id).run();
   }
 
-  async setExpiry(id: string, expiresAt: number | null): Promise<void> {
-    await this.db.prepare('UPDATE blobs SET expires_at = ? WHERE id = ?').bind(expiresAt, id).run();
+  async setExpiry(id: string, expiresAt: number | null): Promise<boolean> {
+    const row = await this.db.prepare('UPDATE blobs SET expires_at = ? WHERE id = ? RETURNING id').bind(expiresAt, id).first<{ id: string }>();
+    return row !== null;
   }
 
   async deleteExpired(now: number, limit: number): Promise<number> {
@@ -158,10 +165,18 @@ export class CloudflareStore implements Store {
       .prepare('SELECT id FROM blobs WHERE expires_at IS NOT NULL AND expires_at <= ? LIMIT ?')
       .bind(now, limit)
       .all<{ id: string }>();
-    if (results.length === 0) return 0;
-    const ids = results.map((row) => row.id);
-    await this.blobs.delete(ids.map((id) => this.key(id)));
-    for (const id of ids) await this.db.prepare('DELETE FROM blobs WHERE id = ?').bind(id).run();
-    return ids.length;
+    let removed = 0;
+    for (const { id } of results) {
+      // Re-check expiry in the same statement that deletes the row: a concurrent PATCH that
+      // extended the blob makes this a no-op, and its ciphertext is kept.
+      const claimed = await this.db
+        .prepare('DELETE FROM blobs WHERE id = ? AND expires_at IS NOT NULL AND expires_at <= ? RETURNING id')
+        .bind(id, now)
+        .first<{ id: string }>();
+      if (!claimed) continue;
+      await this.blobs.delete(this.key(id));
+      removed++;
+    }
+    return removed;
   }
 }

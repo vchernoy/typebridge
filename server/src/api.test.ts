@@ -19,6 +19,8 @@ const blob = (size = 64) => {
 /** D1 over node:sqlite, so the real migration and SQL run in tests. */
 class SqliteD1 implements D1Like {
   readonly db = new DatabaseSync(':memory:');
+  /** Runs after every all() query, before its caller continues: lets a test interleave a request. */
+  afterAll?: () => Promise<void>;
   constructor() {
     this.db.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'));
   }
@@ -27,7 +29,11 @@ class SqliteD1 implements D1Like {
     const make = (values: unknown[]): D1StatementLike => ({
       bind: (...next) => make(next),
       first: async <T>() => (db.prepare(sql).get(...(values as never[])) as T | undefined) ?? null,
-      all: async <T>() => ({ results: db.prepare(sql).all(...(values as never[])) as T[] }),
+      all: async <T>() => {
+        const results = db.prepare(sql).all(...(values as never[])) as T[];
+        await this.afterAll?.();
+        return { results };
+      },
       run: async () => db.prepare(sql).run(...(values as never[])),
     });
     return make([]);
@@ -86,6 +92,8 @@ for (const [name, makeStore] of [
       expect(read.status).toBe(200);
       expect(read.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN);
       expect(read.headers.get('Cache-Control')).toBe('no-store');
+      expect(read.headers.get('X-Expires-At')).toBe(String(START + 3 * DAY));
+      expect(read.headers.get('Access-Control-Expose-Headers')).toContain('X-Expires-At');
       expect(new Uint8Array(await read.arrayBuffer())).toEqual(blob());
     });
 
@@ -168,6 +176,19 @@ for (const [name, makeStore] of [
       expect(new Uint8Array(await kept.arrayBuffer())).toEqual(blob());
     });
 
+    it('reports a blob removed by cleanup instead of extending nothing', async () => {
+      const { call, create, advance } = await setup(store);
+      const { body } = await create('?expires=1');
+      advance(2 * DAY);
+      const original = store.getMeta.bind(store);
+      store.getMeta = async (id) => {
+        const meta = await original(id);
+        await store.deleteExpired(START + 2 * DAY, 100);
+        return meta;
+      };
+      expect((await call('PATCH', `/api/v1/s/${body.id}?expires=never`, { headers: owner })).status).toBe(404);
+    });
+
     it('enforces the size cap and the blob format', async () => {
       const { call, deps } = await setup(store);
       const max = deps.config.maxBlobBytes;
@@ -201,6 +222,7 @@ describe('short-link API rules', () => {
     expect((await create()).response.status).toBe(429);
     expect((await create('?expires=never', owner)).response.status).toBe(201);
     expect((await call('GET', '/api/v1/s/AAAAAAAAAA')).status).toBe(429);
+    expect((await call('GET', '/api/v1/s/AAAAAAAAAA', { headers: owner })).status).toBe(404);
     expect(calls).toEqual(['upload', 'read']);
   });
 
@@ -211,6 +233,24 @@ describe('short-link API rules', () => {
     expect((await call('PUT', '/api/v1/s/AAAAAAAAAA')).status).toBe(405);
     expect((await call('GET', '/api/v1/s')).status).toBe(405);
     expect((await call('GET', '/elsewhere')).status).toBe(404);
+  });
+
+  it('keeps a blob whose expiry is extended after cleanup listed it as expired', async () => {
+    const d1 = new SqliteD1();
+    const r2 = new MemoryR2();
+    const store = new CloudflareStore(d1, r2);
+    const { call, create, advance } = await setup(store);
+    const { body } = await create('?expires=1');
+    const other = await create('?expires=1');
+    advance(2 * DAY);
+    d1.afterAll = async () => {
+      d1.afterAll = undefined;
+      expect((await call('PATCH', `/api/v1/s/${body.id}?expires=never`, { headers: owner })).status).toBe(200);
+    };
+    expect(await store.deleteExpired(START + 2 * DAY, 100)).toBe(1);
+    expect((await call('GET', `/api/v1/s/${body.id}`)).status).toBe(200);
+    expect((await call('GET', `/api/v1/s/${other.body.id}`)).status).toBe(404);
+    expect(r2.objects.size).toBe(1);
   });
 
   it('makes base62 ids of ten characters', () => {
