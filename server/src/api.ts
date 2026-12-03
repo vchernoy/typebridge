@@ -1,0 +1,259 @@
+/**
+ * Short-link API (#425): stores encrypted blobs and never sees a key.
+ *
+ *   POST   /api/v1/s?expires=<days>|never   body: the blob    → 201 {id, deleteToken, expiresAt}
+ *   GET    /api/v1/s/<id>                                    → 200 the blob
+ *   DELETE /api/v1/s/<id>   X-Delete-Token: <token>          → 204
+ *   PATCH  /api/v1/s/<id>?expires=<days>|never  owner only   → 200 {expiresAt}
+ *
+ * The owner key arrives as `Authorization: Bearer <key>`; only its SHA-256 hash is configured.
+ * Nothing here logs request bodies, tokens or keys.
+ */
+
+import type { Store } from './store';
+
+export const BLOB_VERSION = 1;
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+/** Version byte, IV, at least one ciphertext byte and the GCM tag. */
+export const MIN_BLOB_BYTES = 1 + IV_BYTES + 1 + TAG_BYTES;
+const DAY_MS = 86_400_000;
+const ID_LENGTH = 10;
+const ID_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const ID_PATTERN = /^[0-9A-Za-z]{10}$/;
+
+export interface Config {
+  /** The only origin allowed to call the API from a browser, e.g. https://typebridge.net. */
+  allowedOrigin: string;
+  /** Expiry choices, in days, that anyone may pick. */
+  freeExpiryDays: number[];
+  /** Used when a request names no expiry; must be one of freeExpiryDays. */
+  defaultExpiryDays: number;
+  maxBlobBytes: number;
+  /** Lowercase hex SHA-256 of the owner key, or empty when no owner key is configured. */
+  ownerKeyHash: string;
+}
+
+export interface Limiter {
+  /** Resolves true when the request may proceed. */
+  allow(kind: 'upload' | 'read', key: string): Promise<boolean>;
+}
+
+export interface Deps {
+  store: Store;
+  config: Config;
+  now: () => number;
+  randomBytes: (length: number) => Uint8Array;
+  limiter?: Limiter;
+}
+
+const encoder = new TextEncoder();
+
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Compares two strings in time that depends only on their lengths. */
+function sameText(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function base64url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** A random base62 id; rejection sampling keeps every character equally likely. */
+export function makeId(randomBytes: (length: number) => Uint8Array): string {
+  let id = '';
+  while (id.length < ID_LENGTH) {
+    for (const byte of randomBytes(16)) {
+      if (byte < 248 && id.length < ID_LENGTH) id += ID_ALPHABET[byte % 62];
+    }
+  }
+  return id;
+}
+
+export function parseConfig(env: Record<string, unknown>): Config {
+  const text = (name: string, fallback: string) => (typeof env[name] === 'string' && env[name] !== '' ? (env[name] as string) : fallback);
+  const freeExpiryDays = text('FREE_EXPIRY_DAYS', '1,3,7')
+    .split(',')
+    .map((part) => Number(part.trim()))
+    .filter((days) => Number.isInteger(days) && days > 0);
+  const defaultExpiryDays = Number(text('DEFAULT_EXPIRY_DAYS', '3'));
+  if (freeExpiryDays.length === 0 || !freeExpiryDays.includes(defaultExpiryDays)) {
+    throw new Error('DEFAULT_EXPIRY_DAYS must be one of FREE_EXPIRY_DAYS');
+  }
+  const maxBlobBytes = Number(text('MAX_BLOB_BYTES', '36029'));
+  if (!Number.isInteger(maxBlobBytes) || maxBlobBytes < MIN_BLOB_BYTES) throw new Error('MAX_BLOB_BYTES is invalid');
+  const ownerKeyHash = text('OWNER_KEY_SHA256', '').trim().toLowerCase();
+  if (ownerKeyHash !== '' && !/^[0-9a-f]{64}$/.test(ownerKeyHash)) throw new Error('OWNER_KEY_SHA256 must be 64 hex characters');
+  return {
+    allowedOrigin: text('ALLOWED_ORIGIN', 'https://typebridge.net'),
+    freeExpiryDays,
+    defaultExpiryDays,
+    maxBlobBytes,
+    ownerKeyHash,
+  };
+}
+
+function corsHeaders(config: Config, request: Request): Headers {
+  const headers = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' });
+  if (request.headers.get('Origin') === config.allowedOrigin) {
+    headers.set('Access-Control-Allow-Origin', config.allowedOrigin);
+    // Exposure is decided by the actual response, not the preflight.
+    headers.set('Access-Control-Expose-Headers', 'X-Expires-At');
+  }
+  return headers;
+}
+
+function json(config: Config, request: Request, status: number, body: unknown): Response {
+  const headers = corsHeaders(config, request);
+  headers.set('Content-Type', 'application/json');
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+const fail = (config: Config, request: Request, status: number, error: string) => json(config, request, status, { error });
+
+async function isOwner(config: Config, request: Request): Promise<boolean> {
+  if (config.ownerKeyHash === '') return false;
+  const match = /^Bearer (\S+)$/.exec(request.headers.get('Authorization') ?? '');
+  if (!match) return false;
+  return sameText(await sha256Hex(match[1]), config.ownerKeyHash);
+}
+
+/** Resolves the requested expiry to a timestamp (null = never), or an error code. */
+function resolveExpiry(deps: Deps, raw: string | null, owner: boolean): { expiresAt: number | null } | { error: string } {
+  if (raw === null || raw === '') return { expiresAt: deps.now() + deps.config.defaultExpiryDays * DAY_MS };
+  if (raw === 'never') return owner ? { expiresAt: null } : { error: 'expiry_not_allowed' };
+  if (!/^[1-9][0-9]{0,4}$/.test(raw)) return { error: 'bad_expiry' };
+  const days = Number(raw);
+  if (!owner && !deps.config.freeExpiryDays.includes(days)) return { error: 'expiry_not_allowed' };
+  return { expiresAt: deps.now() + days * DAY_MS };
+}
+
+/** Reads the body, stopping as soon as it exceeds `max` bytes (a chunked upload has no Content-Length). */
+async function readLimited(request: Request, max: number): Promise<Uint8Array | 'too-large'> {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      return 'too-large';
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+const clientKey = (request: Request) => request.headers.get('CF-Connecting-IP') ?? 'unknown';
+
+async function create(deps: Deps, request: Request, url: URL): Promise<Response> {
+  const { config } = deps;
+  const owner = await isOwner(config, request);
+  if (request.headers.has('Authorization') && !owner) return fail(config, request, 401, 'bad_owner_key');
+  const expiry = resolveExpiry(deps, url.searchParams.get('expires'), owner);
+  if ('error' in expiry) return fail(config, request, 400, expiry.error);
+  const declared = Number(request.headers.get('Content-Length') ?? '0');
+  if (declared > config.maxBlobBytes) return fail(config, request, 413, 'too_large');
+  if (!owner && deps.limiter && !(await deps.limiter.allow('upload', clientKey(request)))) {
+    return fail(config, request, 429, 'rate_limited');
+  }
+  const bytes = await readLimited(request, config.maxBlobBytes);
+  if (bytes === 'too-large') return fail(config, request, 413, 'too_large');
+  if (bytes.length < MIN_BLOB_BYTES || bytes[0] !== BLOB_VERSION) return fail(config, request, 400, 'bad_blob');
+
+  const deleteToken = base64url(deps.randomBytes(24));
+  const deleteTokenHash = await sha256Hex(deleteToken);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const id = makeId(deps.randomBytes);
+    const inserted = await deps.store.insert(
+      { id, ownerId: owner ? 'owner' : null, createdAt: deps.now(), expiresAt: expiry.expiresAt, size: bytes.length, deleteTokenHash },
+      bytes,
+    );
+    if (inserted) return json(config, request, 201, { id, deleteToken, expiresAt: expiry.expiresAt });
+  }
+  return fail(config, request, 503, 'id_collision');
+}
+
+async function read(deps: Deps, request: Request, id: string): Promise<Response> {
+  const { config } = deps;
+  const owner = await isOwner(config, request);
+  if (!owner && deps.limiter && !(await deps.limiter.allow('read', clientKey(request)))) return fail(config, request, 429, 'rate_limited');
+  const found = await deps.store.get(id);
+  if (!found) return fail(config, request, 404, 'not_found');
+  if (found.meta.expiresAt !== null && found.meta.expiresAt <= deps.now()) return fail(config, request, 410, 'expired');
+  const headers = corsHeaders(config, request);
+  headers.set('Content-Type', 'application/octet-stream');
+  if (found.meta.expiresAt !== null) headers.set('X-Expires-At', String(found.meta.expiresAt));
+  return new Response(found.bytes.slice(), { status: 200, headers });
+}
+
+async function remove(deps: Deps, request: Request, id: string): Promise<Response> {
+  const { config } = deps;
+  const meta = await deps.store.getMeta(id);
+  const token = request.headers.get('X-Delete-Token') ?? '';
+  const allowed = meta !== null && ((token !== '' && sameText(await sha256Hex(token), meta.deleteTokenHash)) || (await isOwner(config, request)));
+  // An unknown id and a wrong token look the same, so ids cannot be probed with DELETE.
+  if (!meta || !allowed) return fail(config, request, 403, 'forbidden');
+  await deps.store.delete(id);
+  return new Response(null, { status: 204, headers: corsHeaders(config, request) });
+}
+
+async function update(deps: Deps, request: Request, url: URL, id: string): Promise<Response> {
+  const { config } = deps;
+  if (!(await isOwner(config, request))) return fail(config, request, 403, 'forbidden');
+  const meta = await deps.store.getMeta(id);
+  if (!meta) return fail(config, request, 404, 'not_found');
+  const expiry = resolveExpiry(deps, url.searchParams.get('expires'), true);
+  if ('error' in expiry) return fail(config, request, 400, expiry.error);
+  // Cleanup may delete the blob between the lookup and this update; then it is gone.
+  if (!(await deps.store.setExpiry(id, expiry.expiresAt))) return fail(config, request, 404, 'not_found');
+  return json(config, request, 200, { expiresAt: expiry.expiresAt });
+}
+
+export async function handle(request: Request, deps: Deps): Promise<Response> {
+  const { config } = deps;
+  const url = new URL(request.url);
+  const origin = request.headers.get('Origin');
+  // Browsers send Origin on cross-origin calls; refuse other sites outright.
+  if (origin !== null && origin !== config.allowedOrigin) return fail(config, request, 403, 'origin_not_allowed');
+
+  if (request.method === 'OPTIONS') {
+    const headers = corsHeaders(config, request);
+    headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE');
+    headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Delete-Token');
+    headers.set('Access-Control-Max-Age', '86400');
+    return new Response(null, { status: 204, headers });
+  }
+
+  if (url.pathname === '/api/v1/s') {
+    return request.method === 'POST' ? create(deps, request, url) : fail(config, request, 405, 'method_not_allowed');
+  }
+  const match = /^\/api\/v1\/s\/([^/]+)$/.exec(url.pathname);
+  if (match) {
+    const id = match[1];
+    if (!ID_PATTERN.test(id)) return fail(config, request, 404, 'not_found');
+    if (request.method === 'GET') return read(deps, request, id);
+    if (request.method === 'DELETE') return remove(deps, request, id);
+    if (request.method === 'PATCH') return update(deps, request, url, id);
+    return fail(config, request, 405, 'method_not_allowed');
+  }
+  return fail(config, request, 404, 'not_found');
+}

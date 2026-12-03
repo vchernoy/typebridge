@@ -1,0 +1,39 @@
+# Short-link API (#425). Deploy steps: docs/SHORT-LINKS-DEPLOY.md.
+name = "typebridge-api"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [{ pattern = "api.typebridge.net", custom_domain = true }]
+
+[vars]
+ALLOWED_ORIGIN = "https://typebridge.net"
+# Expiry choices (days) for everyone; the owner key may also choose "never".
+FREE_EXPIRY_DAYS = "1,3,7"
+DEFAULT_EXPIRY_DAYS = "3"
+# 36,000 compressed bytes (the long-link budget) + version byte, IV and GCM tag.
+MAX_BLOB_BYTES = "36029"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "typebridge-short-links"
+# Replace with the id printed by `wrangler d1 create typebridge-short-links`.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "typebridge-short-links"
+
+[[ratelimits]]
+name = "UPLOAD_LIMITER"
+namespace_id = "4251"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "READ_LIMITER"
+namespace_id = "4252"
+simple = { limit = 120, period = 60 }
+
+[triggers]
+# Hourly cleanup of expired blobs.
+crons = ["17 * * * *"]

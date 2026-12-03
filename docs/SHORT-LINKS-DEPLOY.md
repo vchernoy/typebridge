@@ -1,0 +1,85 @@
+# Deploying the short-link API
+
+The short-link API ([#425](https://github.com/vchernoy/typebridge/issues/425)) is a Cloudflare Worker in [`server/`](../server). It stores encrypted documents and never sees their keys. The app itself stays on GitHub Pages at `https://typebridge.net/`; only the API runs on Cloudflare, at `https://api.typebridge.net/api/v1`.
+
+The Cloudflare free plan is enough: Workers, D1 (the metadata table), R2 (the encrypted blobs) and rate limiting.
+
+## What the API does
+
+| Request | Who | Result |
+|---|---|---|
+| `POST /api/v1/s?expires=<days>\|never`, body: the encrypted blob | anyone; `never` and other day counts only with the owner key | `201 {id, deleteToken, expiresAt}` |
+| `GET /api/v1/s/<id>` | anyone with the id | `200` with the blob; `404` unknown; `410` expired |
+| `DELETE /api/v1/s/<id>` with `X-Delete-Token` | the creator, or the owner key | `204`; `403` otherwise |
+| `PATCH /api/v1/s/<id>?expires=<days>\|never` | the owner key only | `200 {expiresAt}` |
+
+- **Expiry.** Each blob gets a fixed expiry when it is created, and changing the settings later never changes existing blobs.
+  - Anyone may choose one of `FREE_EXPIRY_DAYS` (default `1,3,7`); a request without `expires` gets `DEFAULT_EXPIRY_DAYS` (default `3`).
+  - Raise the limits, for example to `FREE_EXPIRY_DAYS = "3,30,90"`, by editing [`server/wrangler.toml`](../server/wrangler.toml) and deploying again; no code change is needed.
+  - Expired blobs stop being served at once, and an hourly cron job deletes them (up to 5,000 per run, within D1's per-invocation query limit).
+- **Owner key.** Requests with `Authorization: Bearer <owner key>` may choose `never` or any number of days, may change the expiry of an existing blob, may delete any blob, and skip the rate limits. The Worker keeps only the key's SHA-256 hash.
+- **Size.** At most `MAX_BLOB_BYTES` (default 36,029): 36,000 compressed bytes, the long-link budget, plus the version byte, IV and authentication tag.
+- **Rate limits.** 10 uploads and 120 reads per minute per IP address; see `[[ratelimits]]` in `wrangler.toml`.
+- **Browsers.** Only `https://typebridge.net` (`ALLOWED_ORIGIN`) may call the API from a page; other sites get `403`.
+
+## One-time setup
+
+You need a Cloudflare account and the ability to change `typebridge.net`'s nameservers at its registrar. Run the commands from the `server/` directory. `npx wrangler@4 login` opens a browser to sign in.
+
+1. **Move `typebridge.net` DNS to Cloudflare.**
+   - In the Cloudflare dashboard, choose **Add a domain**, enter `typebridge.net` and pick the Free plan.
+   - Check that the imported records include GitHub Pages: `A` records `185.199.108.153`, `185.199.109.153`, `185.199.110.153` and `185.199.111.153` (and the matching `AAAA` records, if you use them) for `typebridge.net`, plus `www` if you use it.
+   - Set those records to **DNS only** (grey cloud). GitHub Pages keeps issuing the site's certificate itself, and the site keeps working as before.
+   - Change the nameservers at the registrar to the two Cloudflare gives you, and wait until Cloudflare shows the domain as **Active**.
+2. **Create the database and the bucket.**
+
+   ```sh
+   cd server
+   npx wrangler@4 login
+   npx wrangler@4 d1 create typebridge-short-links
+   npx wrangler@4 r2 bucket create typebridge-short-links
+   ```
+
+   Copy the `database_id` printed by `d1 create` into `server/wrangler.toml` in place of the zeros.
+3. **Create the tables.**
+
+   ```sh
+   npx wrangler@4 d1 migrations apply typebridge-short-links --remote
+   ```
+
+4. **Make your owner key.** Generate it on your own computer and keep it in your password manager. Only its hash goes to Cloudflare:
+
+   ```sh
+   KEY=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
+   echo "$KEY"                          # save this in your password manager
+   printf %s "$KEY" | sha256sum | cut -d' ' -f1 | npx wrangler@4 secret put OWNER_KEY_SHA256
+   unset KEY
+   ```
+
+   On macOS use `shasum -a 256` instead of `sha256sum`.
+5. **Deploy.**
+
+   ```sh
+   npx wrangler@4 deploy
+   ```
+
+   This also creates `api.typebridge.net` (the `custom_domain` route) with its certificate.
+6. **Check it.**
+
+   ```sh
+   curl -i https://api.typebridge.net/api/v1/s/AAAAAAAAAA      # 404 {"error":"not_found"}
+   ```
+
+Once the API answers, the app's Short link action can be enabled; that change is a separate pull request.
+
+## Later changes
+
+- **New settings.** Edit `[vars]` in `wrangler.toml`, then run `npx wrangler@4 deploy`.
+- **New owner key** (for example, if the old one leaked). Repeat step 4 and deploy. The old key stops working at once; existing links keep their expiry.
+- **Taking down a reported link.** `curl -X DELETE -H "Authorization: Bearer <owner key>" https://api.typebridge.net/api/v1/s/<id>`.
+
+## Privacy
+
+- The server stores only ciphertext, its size, its creation and expiry times, a hash of the delete token, and whether the owner key created it.
+- The decryption key is in the link's fragment, which browsers never send to any server. The Worker never logs request bodies, tokens or keys.
+- Cloudflare's own request logs may record IP addresses and paths such as `/api/v1/s/<id>`. They never contain the key.
