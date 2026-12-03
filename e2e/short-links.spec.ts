@@ -8,6 +8,10 @@ import { documentAction } from './settings-helpers';
 const API_HOST = 'https://api.typebridge.test';
 const OWNER_KEY = 'owner-key-for-e2e-only';
 const DAY = 86_400_000;
+// Like the other specs that route network calls, run without the offline service worker, whose
+// fetch handler sits between the page and context.route.
+test.use({ serviceWorkers: 'block' });
+
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Share link', exact: true });
 
 async function serveApi(context: BrowserContext) {
