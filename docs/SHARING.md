@@ -75,7 +75,7 @@ When the short-link API is configured (`VITE_SHORT_LINK_API` at build time), the
   - An unknown or deleted id, an expired link, a wrong key or tampered blob (AES-GCM authentication fails), being offline and a newer blob version each show their own message.
 - **Expiry.** The sender chooses 1, 3 or 7 days (default 3). These choices must match the server's `FREE_EXPIRY_DAYS`.
   - **Owner key.** Under **Owner key**, the owner of the site can save a key in this browser (localStorage `typebridge.shortLinkOwnerKey.v1`). The key adds **Never**, is sent only as `Authorization: Bearer` to the API, and is never put in a link. A wrong key is reported.
-- **Deleting.** After creating a link, **Delete short link** removes it from the server. The delete token is kept in this browser (localStorage `typebridge.shortLinks.v1`, with the id and expiry only, no text or key). Changing a reader option withdraws the made link from the dialog, because it no longer matches the long link.
+- **Deleting.** After creating a link, **Delete short link** removes it from the server. Every link made in this browser and not yet expired is also listed under **Short links made in this browser**, each with its own Delete button, including after the dialog was closed or an option changed. The list comes from localStorage `typebridge.shortLinks.v1`, which keeps the id, delete token, creation time and expiry only: no text, title or key. When the browser blocks site storage, a link can be deleted only while its dialog stays open, and the dialog says so. Changing a reader option withdraws the made link from the field above, because it no longer matches the long link.
 
 ## Embedding
 

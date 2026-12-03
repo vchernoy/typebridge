@@ -96,6 +96,13 @@
   display: none;
 }
 /* Documents → Share link… (#39). */
+#share-short-made-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-inline-start: 1.2em;
+  overflow-wrap: anywhere;
+}
 .share-short-disclosure[open],
 .share-short-owner[open] {
   display: grid;
@@ -124,7 +131,8 @@
     .share-reader-options,
     .share-embed-disclosure,
     .share-short-disclosure,
-    .share-short-owner
+    .share-short-owner,
+    .share-short-made
   )
   > summary {
   min-height: 44px;
@@ -136,7 +144,8 @@
     .share-reader-options,
     .share-embed-disclosure,
     .share-short-disclosure,
-    .share-short-owner
+    .share-short-owner,
+    .share-short-made
   )
   > summary:focus-visible {
   outline: 2px solid var(--accent);

@@ -4,7 +4,7 @@ import { MemoryStore } from '../../server/src/store';
 import { decodeSharePayload, encodeSharePayload } from './share-link';
 import {
   createShortLink, decryptShort, deleteShortLink, encryptShort, openShortLink, parseShortFragment, readOwnerKey,
-  rememberCreatedShortLink, forgetCreatedShortLink, shortLinksAvailable, shortUrl, writeOwnerKey, CREATED_SHORT_LINKS_STORAGE,
+  rememberCreatedShortLink, forgetCreatedShortLink, listCreatedShortLinks, shortLinksAvailable, shortUrl, writeOwnerKey, CREATED_SHORT_LINKS_STORAGE,
 } from './short-link';
 
 const API = 'https://api.typebridge.test/api/v1';
@@ -112,6 +112,21 @@ describe('short links', () => {
     expect(await decryptShort(newer, key)).toBe('version');
   });
 
+  it('survives a browser that refuses access to localStorage', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new DOMException('denied', 'SecurityError'); } });
+    try {
+      expect(readOwnerKey()).toBe('');
+      expect(writeOwnerKey('x')).toBe(false);
+      expect(listCreatedShortLinks()).toEqual([]);
+      expect(rememberCreatedShortLink({ id: 'AAAAAAAAAA', deleteToken: 't', expiresAt: null, createdAt: 0 })).toBe(false);
+      expect(() => forgetCreatedShortLink('AAAAAAAAAA')).not.toThrow();
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  });
+
   it('is unavailable until an API is configured', () => {
     expect(shortLinksAvailable('')).toBe(false);
     expect(shortLinksAvailable(API)).toBe(true);
@@ -134,11 +149,18 @@ describe('short links', () => {
     expect(readOwnerKey(storage)).toBe('abc');
     writeOwnerKey('', storage);
     expect(readOwnerKey(storage)).toBe('');
-    rememberCreatedShortLink({ id: 'a', deleteToken: 't', expiresAt: 10, createdAt: 0 }, storage);
-    rememberCreatedShortLink({ id: 'b', deleteToken: 'u', expiresAt: null, createdAt: 20 }, storage);
-    // The expired record for "a" is dropped when "b" is added.
-    expect(JSON.parse(map.get(CREATED_SHORT_LINKS_STORAGE)!)).toEqual([{ id: 'b', deleteToken: 'u', expiresAt: null, createdAt: 20 }]);
-    forgetCreatedShortLink('b', storage);
-    expect(JSON.parse(map.get(CREATED_SHORT_LINKS_STORAGE)!)).toEqual([]);
+    const A = 'AAAAAAAAAA';
+    const B = 'BBBBBBBBBB';
+    expect(rememberCreatedShortLink({ id: A, deleteToken: 't', expiresAt: 10, createdAt: 0 }, storage)).toBe(true);
+    rememberCreatedShortLink({ id: B, deleteToken: 'u', expiresAt: null, createdAt: 20 }, storage);
+    // The expired record for A is dropped when B is added.
+    expect(JSON.parse(map.get(CREATED_SHORT_LINKS_STORAGE)!)).toEqual([{ id: B, deleteToken: 'u', expiresAt: null, createdAt: 20 }]);
+    rememberCreatedShortLink({ id: A, deleteToken: 'v', expiresAt: 100, createdAt: 30 }, storage);
+    expect(listCreatedShortLinks(50, storage).map((item) => item.id)).toEqual([A, B]);
+    expect(listCreatedShortLinks(100, storage).map((item) => item.id)).toEqual([B]);
+    forgetCreatedShortLink(B, storage);
+    expect(listCreatedShortLinks(50, storage).map((item) => item.id)).toEqual([A]);
+    map.set(CREATED_SHORT_LINKS_STORAGE, '{broken');
+    expect(listCreatedShortLinks(0, storage)).toEqual([]);
   });
 });

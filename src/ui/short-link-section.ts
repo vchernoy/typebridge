@@ -4,7 +4,7 @@
  */
 import { sharePayloadFromHash } from '../editor/share-link';
 import {
-  createShortLink, deleteShortLink, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink, writeOwnerKey,
+  createShortLink, deleteShortLink, forgetCreatedShortLink, listCreatedShortLinks, readOwnerKey, rememberCreatedShortLink, writeOwnerKey,
   DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, type CreateFailure, type ShortExpiry,
 } from '../editor/short-link';
 
@@ -118,6 +118,45 @@ export function createShortLinkSection(deps: { longUrl: () => string; base: () =
   });
   owner.append(ownerSummary, ownerHint, ownerLabel, ownerInput, ownerSave);
 
+  // Every short link made in this browser stays deletable here, whatever happened to the dialog
+  // since (#431 review): the list is rebuilt from the saved delete tokens.
+  const madeDisclosure = document.createElement('details');
+  madeDisclosure.className = 'share-short-made';
+  const madeSummary = document.createElement('summary');
+  madeSummary.id = 'share-short-made-toggle';
+  const madeList = document.createElement('ul');
+  madeList.id = 'share-short-made-list';
+  madeDisclosure.append(madeSummary, madeList);
+  const deleteRecord = async (id: string, deleteToken: string, button: HTMLButtonElement): Promise<boolean> => {
+    button.disabled = true;
+    const deleted = await deleteShortLink(id, deleteToken);
+    button.disabled = false;
+    if (!deleted) { status.textContent = 'The short link could not be deleted right now. Try again.'; return false; }
+    forgetCreatedShortLink(id);
+    if (made?.id === id) invalidate();
+    status.textContent = 'Short link deleted. It no longer opens.';
+    renderMade();
+    return true;
+  };
+  const renderMade = (): void => {
+    const records = listCreatedShortLinks();
+    madeDisclosure.hidden = records.length === 0;
+    madeSummary.textContent = `Short links made in this browser (${records.length})`;
+    madeList.replaceChildren(...records.map((record) => {
+      const item = document.createElement('li');
+      const label = document.createElement('span');
+      const created = new Date(record.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      label.textContent = `…/s/#${record.id} · made ${created} · ${describeExpiry(record.expiresAt)}`;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Delete';
+      button.setAttribute('aria-label', `Delete short link ${record.id}`);
+      button.addEventListener('click', () => { void deleteRecord(record.id, record.deleteToken, button); });
+      item.append(label, ' ', button);
+      return item;
+    }));
+  };
+
   let generation = 0;
   let made: { id: string; deleteToken: string } | undefined;
   const invalidate = (): void => {
@@ -142,10 +181,11 @@ export function createShortLinkSection(deps: { longUrl: () => string; base: () =
     create.disabled = false;
     if (!outcome.ok) { status.textContent = FAILURES[outcome.reason]; return; }
     made = { id: outcome.id, deleteToken: outcome.deleteToken };
-    rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
+    const kept = rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
     link.value = outcome.url;
     result.hidden = false;
-    status.textContent = `Short link ready. ${describeExpiry(outcome.expiresAt)}`;
+    status.textContent = `Short link ready. ${describeExpiry(outcome.expiresAt)}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
+    renderMade();
   });
 
   copy.addEventListener('click', async () => {
@@ -159,18 +199,11 @@ export function createShortLinkSection(deps: { longUrl: () => string; base: () =
     }
   });
 
-  remove.addEventListener('click', async () => {
-    if (!made) return;
-    const target = made;
-    remove.disabled = true;
-    const deleted = await deleteShortLink(target.id, target.deleteToken);
-    remove.disabled = false;
-    if (!deleted) { status.textContent = 'The short link could not be deleted right now. Try again.'; return; }
-    forgetCreatedShortLink(target.id);
-    if (made?.id === target.id) invalidate();
-    status.textContent = 'Short link deleted. It no longer opens.';
+  remove.addEventListener('click', () => {
+    if (made) void deleteRecord(made.id, made.deleteToken, remove);
   });
 
-  section.append(summary, privacy, expiryLabel, create, result, status, owner);
+  renderMade();
+  section.append(summary, privacy, expiryLabel, create, result, status, madeDisclosure, owner);
   return { element: section, invalidate };
 }

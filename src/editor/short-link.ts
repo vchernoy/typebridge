@@ -181,43 +181,75 @@ export async function deleteShortLink(id: string, deleteToken: string, options: 
   }
 }
 
-export function readOwnerKey(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): string {
+/** Site storage, or undefined when the browser refuses access (reading the property can throw). */
+function siteStorage(): Storage | undefined {
   try {
-    return storage?.getItem(OWNER_KEY_STORAGE) ?? '';
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+export function readOwnerKey(storage?: Pick<Storage, 'getItem'>): string {
+  try {
+    return (storage ?? siteStorage())?.getItem(OWNER_KEY_STORAGE) ?? '';
   } catch {
     return '';
   }
 }
 
-export function writeOwnerKey(value: string, storage: Pick<Storage, 'setItem' | 'removeItem'> | undefined = globalThis.localStorage): boolean {
+export function writeOwnerKey(value: string, storage?: Pick<Storage, 'setItem' | 'removeItem'>): boolean {
   try {
-    if (value === '') storage?.removeItem(OWNER_KEY_STORAGE);
-    else storage?.setItem(OWNER_KEY_STORAGE, value);
+    const target = storage ?? siteStorage();
+    if (!target) return false;
+    if (value === '') target.removeItem(OWNER_KEY_STORAGE);
+    else target.setItem(OWNER_KEY_STORAGE, value);
     return true;
   } catch {
     return false;
   }
 }
 
-type CreatedRecord = { id: string; deleteToken: string; expiresAt: number | null; createdAt: number };
+export type CreatedShortLink = { id: string; deleteToken: string; expiresAt: number | null; createdAt: number };
 
-/** Keeps the delete token of a link made here, so it can be deleted later. No text or key is stored. */
-export function rememberCreatedShortLink(record: CreatedRecord, storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = globalThis.localStorage): void {
+function isRecord(item: unknown): item is CreatedShortLink {
+  if (!item || typeof item !== 'object') return false;
+  const record = item as Record<string, unknown>;
+  return typeof record.id === 'string' && /^[0-9A-Za-z]{10}$/.test(record.id) && typeof record.deleteToken === 'string'
+    && (record.expiresAt === null || typeof record.expiresAt === 'number') && typeof record.createdAt === 'number';
+}
+
+/** Short links made in this browser that have not expired by `now`, newest first. No text or key is stored. */
+export function listCreatedShortLinks(now = Date.now(), storage?: Pick<Storage, 'getItem'>): CreatedShortLink[] {
   try {
-    const raw = storage?.getItem(CREATED_SHORT_LINKS_STORAGE);
-    const list = raw ? (JSON.parse(raw) as CreatedRecord[]) : [];
-    const kept = (Array.isArray(list) ? list : []).filter((item) => item && item.id !== record.id && (item.expiresAt === null || item.expiresAt > record.createdAt));
-    storage?.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify([...kept, record]));
+    const raw = (storage ?? siteStorage())?.getItem(CREATED_SHORT_LINKS_STORAGE);
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    return (Array.isArray(list) ? list : []).filter(isRecord).filter((item) => item.expiresAt === null || item.expiresAt > now).sort((a, b) => b.createdAt - a.createdAt);
   } catch {
-    /* Deleting later is a convenience; the link works without it. */
+    return [];
   }
 }
 
-export function forgetCreatedShortLink(id: string, storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = globalThis.localStorage): void {
+/** Keeps the delete token of a link made here, so it can be deleted later. */
+export function rememberCreatedShortLink(record: CreatedShortLink, storage?: Pick<Storage, 'getItem' | 'setItem'>): boolean {
   try {
-    const raw = storage?.getItem(CREATED_SHORT_LINKS_STORAGE);
-    const list = raw ? (JSON.parse(raw) as CreatedRecord[]) : [];
-    if (Array.isArray(list)) storage?.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify(list.filter((item) => item?.id !== id)));
+    const target = storage ?? siteStorage();
+    if (!target) return false;
+    const kept = listCreatedShortLinks(record.createdAt, target).filter((item) => item.id !== record.id);
+    target.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify([...kept, record]));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function forgetCreatedShortLink(id: string, storage?: Pick<Storage, 'getItem' | 'setItem'>): void {
+  try {
+    const target = storage ?? siteStorage();
+    if (!target) return;
+    const raw = target.getItem(CREATED_SHORT_LINKS_STORAGE);
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(list)) target.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify(list.filter((item) => !isRecord(item) || item.id !== id)));
   } catch {
     /* Nothing to forget. */
   }

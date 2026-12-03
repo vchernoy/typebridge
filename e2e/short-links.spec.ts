@@ -122,10 +122,38 @@ test('Never appears only with an owner key, and changing options voids a made li
   expect(api.seen[0].headers.authorization).toBe(`Bearer ${OWNER_KEY}`);
   expect(await page.evaluate(() => localStorage.getItem('typebridge.shortLinkOwnerKey.v1'))).toBe(OWNER_KEY);
 
-  // A reader option changes the long link, so the short link made from the old one is withdrawn.
+  // A reader option changes the long link, so the short link made from the old one is withdrawn,
+  // but it stays deletable from the list of links made in this browser, also after reopening.
+  const made = [...api.store.rows.keys()][0];
   await dialog(page).locator('#share-options-toggle').click();
   await dialog(page).locator('#share-edit').uncheck();
   await expect(page.locator('#share-short-url')).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(dialog(page)).toHaveCount(0);
+  await documentAction(page, '#share-link');
+  await page.locator('#share-short-toggle').click();
+  await expect(page.locator('#share-short-made-toggle')).toHaveText('Short links made in this browser (1)');
+  await page.locator('#share-short-made-toggle').click();
+  await expect(page.locator('#share-short-made-list li')).toContainText(`/s/#${made}`);
+  await expect(page.locator('#share-short-made-list li')).toContainText('Never expires.');
+  await page.getByRole('button', { name: `Delete short link ${made}` }).click();
+  await expect(page.locator('#share-short-status')).toHaveText('Short link deleted. It no longer opens.');
+  expect(api.store.rows.size).toBe(0);
+  await expect(page.locator('#share-short-made-toggle')).toBeHidden();
+});
+
+test('the Share dialog still opens when the browser refuses site storage', async ({ page, context }) => {
+  await serveApi(context);
+  await openShare(page, 'text');
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new DOMException('denied', 'SecurityError'); } }));
+  await documentAction(page, '#share-link');
+  await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
+  await page.locator('#share-short-toggle').click();
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('can be deleted only while this dialog is open');
+  await page.locator('#share-short-delete').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Short link deleted. It no longer opens.');
 });
 
 test('a wrong owner key is reported, not silently ignored', async ({ page, context }) => {
