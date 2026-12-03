@@ -131,6 +131,8 @@ export function jwksSource(issuer: string, fetchImpl: typeof fetch = fetch, now:
   return {
     async keys(refresh) {
       if (refresh) {
+        // A refresh already under way (say, for a rotated key) is the answer for this kid too.
+        if (inFlight) return inFlight;
         if (now() - lastRefresh < 60_000) return cached?.keys ?? [];
         lastRefresh = now();
         return load();
