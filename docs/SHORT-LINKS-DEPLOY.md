@@ -101,7 +101,7 @@ With sign-in on, invited users can also keep encrypted documents under `/api/v1/
 - `ACCOUNT_MAX_DOC_BYTES`: the largest single document (default 4 MB).
 - `ACCOUNT_UNLIMITED_USERS`: comma-separated user ids with no quota, for example your own.
 
-The tables come from `server/migrations/0002_accounts.sql`; run the `d1 migrations apply` command from step 3 again after updating. Writes are compare-and-set on a revision number, so two devices never silently overwrite each other: a stale write gets `409 {error: "conflict", revision}`.
+The tables come from `server/migrations/0002_accounts.sql`; run the `d1 migrations apply` command from step 3 again after updating. Writes are compare-and-set on a revision number, so two devices never silently overwrite each other: a stale write gets `409 {error: "conflict", revision}`. The quota is checked in the same statement as the write, so two saves at once cannot pass it together. An R2 object a document no longer needs is recorded until R2 confirms its removal, and the hourly cleanup retries failed deletes.
 
 ## Privacy
 

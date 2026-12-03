@@ -23,3 +23,25 @@ CREATE TABLE account_docs (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (owner_id, id)
 );
+
+-- R2 objects that no row needs any more, kept until R2 confirms their removal, so a failed
+-- delete is retried by the scheduled cleanup instead of leaving ciphertext behind. A write first
+-- claims its new object here (since = the write time) and the triggers below swap claims
+-- atomically with the row: the new object is released when a row takes it, the replaced or
+-- deleted object is claimed (since = 0, due at once).
+CREATE TABLE account_orphans (
+  object_key TEXT PRIMARY KEY,
+  since INTEGER NOT NULL
+);
+CREATE INDEX account_docs_object ON account_docs (object_key);
+
+CREATE TRIGGER account_docs_created AFTER INSERT ON account_docs BEGIN
+  DELETE FROM account_orphans WHERE object_key = new.object_key;
+END;
+CREATE TRIGGER account_docs_replaced AFTER UPDATE OF object_key ON account_docs WHEN old.object_key <> new.object_key BEGIN
+  DELETE FROM account_orphans WHERE object_key = new.object_key;
+  INSERT OR REPLACE INTO account_orphans (object_key, since) VALUES (old.object_key, 0);
+END;
+CREATE TRIGGER account_docs_deleted AFTER DELETE ON account_docs BEGIN
+  INSERT OR REPLACE INTO account_orphans (object_key, since) VALUES (old.object_key, 0);
+END;

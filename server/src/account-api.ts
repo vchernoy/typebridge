@@ -133,18 +133,14 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       const content = body && envelope(body.content, ctx.config.maxDocBytes);
       if (!wrappedKey || !sealedTitle || !content) return ctx.reply(400, { error: 'bad_document' });
       const bytes = new TextEncoder().encode(content);
-      if (!unlimited) {
-        const docs = await store.list(userId);
-        const others = docs.filter((doc) => doc.id !== item).reduce((sum, doc) => sum + doc.size, 0);
-        if (others + bytes.length > ctx.config.quotaBytes) return ctx.reply(413, { error: 'quota_exceeded', usedBytes: others, quotaBytes: ctx.config.quotaBytes });
-      }
-      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now);
+      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now, unlimited ? null : ctx.config.quotaBytes);
+      if (!result.ok && result.quotaExceeded) return ctx.reply(413, { error: 'quota_exceeded', usedBytes: result.usedBytes, quotaBytes: ctx.config.quotaBytes });
       return result.ok ? ctx.reply(200, { revision: result.revision }) : ctx.reply(409, { error: 'conflict', revision: result.revision });
     }
     if (method === 'DELETE') {
       const revision = revisionParam(url.searchParams.get('revision'));
       if (revision === undefined || revision === 0) return ctx.reply(400, { error: 'bad_revision' });
-      const result = await store.delete(userId, item, revision);
+      const result = await store.delete(userId, item, revision, ctx.now);
       if (result.ok) return ctx.reply(204);
       return result.revision === null ? ctx.reply(404, { error: 'not_found' }) : ctx.reply(409, { error: 'conflict', revision: result.revision });
     }

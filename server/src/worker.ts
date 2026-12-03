@@ -72,5 +72,10 @@ export default {
     for (let round = 0; round < CLEANUP_ROUNDS; round++) {
       if ((await store.deleteExpired(Date.now(), CLEANUP_BATCH)) < CLEANUP_BATCH) break;
     }
+    // Account objects whose delete failed, or uploads abandoned for over an hour (#435).
+    const accounts = new AccountStore(env.DB, env.BLOBS, () => '');
+    for (let round = 0; round < CLEANUP_ROUNDS; round++) {
+      if ((await accounts.sweep(Date.now(), 3_600_000, CLEANUP_BATCH)) < CLEANUP_BATCH) break;
+    }
   },
 };

@@ -50,7 +50,7 @@ async function setup(env: Record<string, string> = {}) {
     const text = await response.text();
     return { status: response.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined };
   };
-  return { call, r2 };
+  return { call, r2, store: deps.account!.store };
 }
 
 describe('account API (#435)', () => {
@@ -126,6 +126,37 @@ describe('account API (#435)', () => {
     expect((await call('owner', 'PUT', 'docs/one?base=0', docBody(1, 200))).status).toBe(200);
     expect((await call('owner', 'PUT', 'docs/two?base=0', docBody(2, 200))).status).toBe(200);
     expect((await call('owner', 'GET', 'docs')).body).toMatchObject({ quotaBytes: null });
+  });
+
+  it('keeps the quota when two saves race', async () => {
+    const { call } = await setup();
+    const results = await Promise.all([call('a', 'PUT', 'docs/one?base=0', docBody(1, 200)), call('a', 'PUT', 'docs/two?base=0', docBody(2, 200))]);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 413]);
+    expect(((await call('a', 'GET', 'docs')).body!.usedBytes as number) <= 400).toBe(true);
+  });
+
+  it('retries R2 deletes that failed, and cleans up abandoned uploads', async () => {
+    const { call, r2, store } = await setup();
+    await call('a', 'PUT', 'docs/doc-1?base=0', docBody(1));
+    const original = r2.delete.bind(r2);
+    r2.delete = async () => {
+      throw new Error('R2 unavailable');
+    };
+    expect((await call('a', 'PUT', 'docs/doc-1?base=1', docBody(2))).status).toBe(200);
+    expect((await call('a', 'DELETE', 'docs/doc-1?revision=2')).status).toBe(204);
+    expect(r2.objects.size).toBe(2); // Both revisions are still in R2, but claimed for cleanup.
+    r2.delete = original;
+    expect(await store.sweep(NOW, 3_600_000, 10)).toBe(2);
+    expect(r2.objects.size).toBe(0);
+    // An upload that never reached its row (the Worker died mid-write) is removed after an hour.
+    await r2.put('a/user_a/doc-2/1-x', new Uint8Array(1));
+    await (store as unknown as { db: { prepare(sql: string): { bind(...v: unknown[]): { run(): Promise<unknown> } } } }).db
+      .prepare('INSERT INTO account_orphans (object_key, since) VALUES (?, ?)')
+      .bind('a/user_a/doc-2/1-x', NOW)
+      .run();
+    expect(await store.sweep(NOW + 60_000, 3_600_000, 10)).toBe(0);
+    expect(await store.sweep(NOW + 3_600_001, 3_600_000, 10)).toBe(1);
+    expect(r2.objects.size).toBe(0);
   });
 
   it('answers 404 while account storage or sign-in is not configured', async () => {

@@ -17,7 +17,7 @@ export interface AccountDoc {
   updatedAt: number;
 }
 
-export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null };
+export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; quotaExceeded?: true; usedBytes?: number };
 
 interface DocRow {
   id: string;
@@ -87,46 +87,80 @@ export class AccountStore {
   }
 
   /**
-   * Writes revision `base + 1` only if the stored revision is still `base` (0 creates).
-   * The new content goes to a fresh R2 key first; the row then switches to it atomically.
+   * Writes revision `base + 1` only if the stored revision is still `base` (0 creates) and, when
+   * `quotaBytes` is set, the user's documents stay within it. Both checks are part of the one
+   * statement that switches the row, so concurrent saves cannot pass them together. The new
+   * content goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
    */
-  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number): Promise<PutResult> {
+  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, quotaBytes: number | null): Promise<PutResult> {
     const revision = base + 1;
     const objectKey = `a/${userId}/${id}/${revision}-${this.randomSuffix()}`;
+    await this.db.prepare('INSERT INTO account_orphans (object_key, since) VALUES (?, ?)').bind(objectKey, now).run();
     await this.objects.put(objectKey, content);
-    let previous: { object_key: string } | null = null;
-    let won: { revision: number } | null;
-    if (base === 0) {
-      won = await this.db
-        .prepare('INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) VALUES (?, ?, 1, ?, ?, ?, ?, ?) ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision')
-        .bind(userId, id, content.length, meta.wrappedKey, meta.sealedTitle, objectKey, now)
-        .first<{ revision: number }>();
-    } else {
-      previous = await this.db.prepare('SELECT object_key FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ?').bind(userId, id, base).first<{ object_key: string }>();
-      won = previous
+    const quota = '(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?)';
+    const quotaValues = [quotaBytes, userId, id, content.length, quotaBytes];
+    const won =
+      base === 0
         ? await this.db
-            .prepare('UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? RETURNING revision')
-            .bind(revision, content.length, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base)
+            .prepare(`INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, 1, ?, ?, ?, ?, ? WHERE ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`)
+            .bind(userId, id, content.length, meta.wrappedKey, meta.sealedTitle, objectKey, now, ...quotaValues)
             .first<{ revision: number }>()
-        : null;
-    }
-    if (!won) {
-      await this.objects.delete(objectKey).catch(() => undefined);
-      const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
-      return { ok: false, revision: current?.revision ?? null };
-    }
-    if (previous) await this.objects.delete(previous.object_key).catch(() => undefined);
-    return { ok: true, revision };
+        : await this.db
+            .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota} RETURNING revision`)
+            .bind(revision, content.length, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
+            .first<{ revision: number }>();
+    // Whatever happened, release what is no longer needed: the losing object, or the replaced one.
+    await this.sweep(now, 0, 10);
+    if (won) return { ok: true, revision };
+    const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
+    await this.release(objectKey);
+    if ((current?.revision ?? 0) === base) return { ok: false, revision: current?.revision ?? null, quotaExceeded: true, usedBytes: await this.usedBytesExcept(userId, id) };
+    return { ok: false, revision: current?.revision ?? null };
   }
 
   /** Deletes the document only at `revision`, so a delete never discards a newer save. */
-  async delete(userId: string, id: string, revision: number): Promise<PutResult> {
+  async delete(userId: string, id: string, revision: number, now: number): Promise<PutResult> {
     const row = await this.db.prepare('DELETE FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ? RETURNING object_key').bind(userId, id, revision).first<{ object_key: string }>();
     if (!row) {
       const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
       return { ok: false, revision: current?.revision ?? null };
     }
-    await this.objects.delete(row.object_key).catch(() => undefined);
+    await this.sweep(now, 0, 10);
     return { ok: true, revision };
+  }
+
+  /**
+   * Removes claimed R2 objects that no row uses: those claimed before `now - minAgeMs`, which
+   * leaves in-flight uploads alone. A row is dropped only after R2 confirms the delete, so a
+   * failure is retried by the next sweep. Returns how many were removed.
+   */
+  async sweep(now: number, minAgeMs: number, limit: number): Promise<number> {
+    try {
+      const { results } = await this.db
+        .prepare('SELECT object_key FROM account_orphans WHERE since <= ? AND object_key NOT IN (SELECT object_key FROM account_docs) LIMIT ?')
+        .bind(minAgeMs === 0 ? 0 : now - minAgeMs, limit)
+        .all<{ object_key: string }>();
+      if (results.length === 0) return 0;
+      const keys = results.map((row) => row.object_key);
+      await this.objects.delete(keys);
+      for (const key of keys) await this.db.prepare('DELETE FROM account_orphans WHERE object_key = ?').bind(key).run();
+      return keys.length;
+    } catch {
+      return 0; // Left for the scheduled cleanup.
+    }
+  }
+
+  private async release(objectKey: string): Promise<void> {
+    try {
+      await this.objects.delete(objectKey);
+      await this.db.prepare('DELETE FROM account_orphans WHERE object_key = ? AND object_key NOT IN (SELECT object_key FROM account_docs)').bind(objectKey).run();
+    } catch {
+      // Still claimed: the scheduled cleanup removes it once it is old enough.
+    }
+  }
+
+  private async usedBytesExcept(userId: string, id: string): Promise<number> {
+    const row = await this.db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM account_docs WHERE owner_id = ? AND id <> ?').bind(userId, id).first<{ used: number }>();
+    return row?.used ?? 0;
   }
 }
