@@ -2,6 +2,8 @@
 
 import { handle, parseConfig, type Limiter } from './api';
 import { jwksSource, parseAuthConfig, type KeySource } from './auth';
+import { parseAccountConfig } from './account-api';
+import { AccountStore } from './account-store';
 import { CloudflareStore, type D1Like, type R2Like } from './store';
 
 interface RateLimitBinding {
@@ -54,7 +56,10 @@ export default {
     const config = parseConfig(env as unknown as Record<string, unknown>);
     const authConfig = parseAuthConfig(env as unknown as Record<string, unknown>);
     const auth = authConfig.issuer ? { config: authConfig, keys: keysFor(authConfig.issuer) } : undefined;
-    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth });
+    const account = auth
+      ? { store: new AccountStore(env.DB, env.BLOBS, () => Array.from(randomBytes(8), (b) => b.toString(16).padStart(2, '0')).join('')), config: parseAccountConfig(env as unknown as Record<string, unknown>) }
+      : undefined;
+    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth, account });
   },
 
   /**

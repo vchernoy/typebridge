@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { handle, makeId, parseConfig, sha256Hex, type Deps, type Limiter } from './api';
 import worker, { type Env } from './worker';
-import { CloudflareStore, MemoryStore, type D1Like, type D1StatementLike, type R2Like, type Store } from './store';
+import { CloudflareStore, MemoryStore, type D1Like, type Store } from './store';
+import { MemoryR2, SqliteD1 } from './test-helpers';
 
 const ORIGIN = 'https://typebridge.net';
 const OWNER_KEY = 'owner-key-for-tests-only';
@@ -16,44 +15,6 @@ const blob = (size = 64) => {
   bytes[0] = 1;
   return bytes;
 };
-
-/** D1 over node:sqlite, so the real migration and SQL run in tests. */
-class SqliteD1 implements D1Like {
-  readonly db = new DatabaseSync(':memory:');
-  /** Runs after every all() query, before its caller continues: lets a test interleave a request. */
-  afterAll?: () => Promise<void>;
-  constructor() {
-    this.db.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'));
-  }
-  prepare(sql: string): D1StatementLike {
-    const db = this.db;
-    const make = (values: unknown[]): D1StatementLike => ({
-      bind: (...next) => make(next),
-      first: async <T>() => (db.prepare(sql).get(...(values as never[])) as T | undefined) ?? null,
-      all: async <T>() => {
-        const results = db.prepare(sql).all(...(values as never[])) as T[];
-        await this.afterAll?.();
-        return { results };
-      },
-      run: async () => db.prepare(sql).run(...(values as never[])),
-    });
-    return make([]);
-  }
-}
-
-class MemoryR2 implements R2Like {
-  readonly objects = new Map<string, Uint8Array>();
-  async put(key: string, value: Uint8Array) {
-    this.objects.set(key, value.slice());
-  }
-  async get(key: string) {
-    const value = this.objects.get(key);
-    return value ? { arrayBuffer: async () => value.slice().buffer } : null;
-  }
-  async delete(keys: string | string[]) {
-    for (const key of Array.isArray(keys) ? keys : [keys]) this.objects.delete(key);
-  }
-}
 
 const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 

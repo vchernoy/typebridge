@@ -93,8 +93,18 @@ The Worker can also verify sign-in for the coming account features ([#435](https
 
 Tokens must be RS256 and are checked against the issuer's published keys, which are cached for an hour.
 
+### Encrypted account storage
+
+With sign-in on, invited users can also keep encrypted documents under `/api/v1/account/`. The browser encrypts each document with its own key, wraps that key with the user's master key, and stores the master key only wrapped by the user's unlock methods (a recovery code, a passkey, or a passphrase). The server never sees any of these keys or the text.
+
+- `ACCOUNT_QUOTA_BYTES`: the stored bytes allowed per user (default 10 MB).
+- `ACCOUNT_MAX_DOC_BYTES`: the largest single document (default 4 MB).
+- `ACCOUNT_UNLIMITED_USERS`: comma-separated user ids with no quota, for example your own.
+
+The tables come from `server/migrations/0002_accounts.sql`; run the `d1 migrations apply` command from step 3 again after updating. Writes are compare-and-set on a revision number, so two devices never silently overwrite each other: a stale write gets `409 {error: "conflict", revision}`.
+
 ## Privacy
 
-- The server stores only ciphertext, its size, its creation and expiry times, a hash of the delete token, and whether the owner key created it.
+- The server stores only ciphertext (for account documents, also the wrapped keys), its size, its creation and expiry times, a hash of the delete token, and whether the owner key created it.
 - The decryption key is in the link's fragment, which browsers never send to any server. The Worker never logs request bodies, tokens or keys.
 - Cloudflare's own request logs may record IP addresses and paths such as `/api/v1/s/<id>`. They never contain the key.

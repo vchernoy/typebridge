@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+import { handle, parseConfig, type Deps } from './api';
+import { parseAccountConfig } from './account-api';
+import { AccountStore } from './account-store';
+import { MemoryStore } from './store';
+import { MemoryR2, SqliteD1 } from './test-helpers';
+import type { AuthConfig, KeySource } from './auth';
+
+// Session tokens are checked in auth.test.ts; here a stub key source accepts a fixed set of
+// signed tokens, so these tests focus on the account routes.
+const ISSUER = 'https://clerk.example.test';
+const NOW = Date.UTC(2026, 11, 3, 12);
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const json = (value: unknown) => b64url(new TextEncoder().encode(JSON.stringify(value)));
+
+const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+const publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+const keys: KeySource = { keys: async () => [{ kty: 'RSA', n: publicJwk.n, e: publicJwk.e, kid: 'k1', alg: 'RS256' }] };
+async function token(sub: string): Promise<string> {
+  const s = Math.floor(NOW / 1000);
+  const head = `${json({ alg: 'RS256', kid: 'k1' })}.${json({ iss: ISSUER, sub, exp: s + 60, azp: 'https://typebridge.net' })}`;
+  return `${head}.${b64url(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(head))))}`;
+}
+
+const sealed = (n = 1, ctLength = 40) => ({ v: 1, iv: 'A'.repeat(16), ct: String(n).repeat(ctLength) });
+const docBody = (n = 1, ctLength = 40) => ({ wrappedKey: sealed(n), sealedTitle: sealed(n), content: sealed(n, ctLength) });
+
+async function setup(env: Record<string, string> = {}) {
+  const auth: AuthConfig = { issuer: ISSUER, authorizedParties: ['https://typebridge.net'], allowedUsers: ['user_a', 'user_b', 'user_owner'] };
+  const r2 = new MemoryR2();
+  let suffix = 0;
+  const deps: Deps = {
+    store: new MemoryStore(),
+    config: parseConfig({}),
+    now: () => NOW,
+    randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
+    auth: { config: auth, keys },
+    account: { store: new AccountStore(new SqliteD1(), r2, () => String(++suffix)), config: parseAccountConfig({ ACCOUNT_QUOTA_BYTES: '400', ACCOUNT_UNLIMITED_USERS: 'user_owner', ...env }) },
+  };
+  const tokens = { a: await token('user_a'), b: await token('user_b'), owner: await token('user_owner'), stranger: await token('user_x') };
+  const call = async (who: keyof typeof tokens | null, method: string, path: string, body?: unknown) => {
+    const response = await handle(
+      new Request(`https://api.typebridge.net/api/v1/account/${path}`, {
+        method,
+        headers: { Origin: 'https://typebridge.net', ...(who ? { Authorization: `Bearer ${tokens[who]}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+      }),
+      deps,
+    );
+    const text = await response.text();
+    return { status: response.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined };
+  };
+  return { call, r2 };
+}
+
+describe('account API (#435)', () => {
+  it('needs an invited, signed-in user', async () => {
+    const { call } = await setup();
+    expect((await call(null, 'GET', 'docs')).status).toBe(401);
+    expect((await call('stranger', 'GET', 'docs')).status).toBe(403);
+    expect((await call('a', 'GET', 'docs')).body).toEqual({ docs: [], usedBytes: 0, quotaBytes: 400 });
+  });
+
+  it('stores wrapped master keys per unlock method and never removes the last one', async () => {
+    const { call } = await setup();
+    const wrapped = { v: 1, method: 'recovery-code', salt: 'c2FsdA', iv: 'aXY', ct: 'Y3Q' };
+    expect((await call('a', 'PUT', 'keys/recovery-code', { wrapped })).status).toBe(204);
+    expect((await call('a', 'PUT', 'keys/passkey-prf', { wrapped: { ...wrapped, method: 'passkey-prf' } })).status).toBe(204);
+    // The envelope must name the method it is stored under, and look like an envelope.
+    expect((await call('a', 'PUT', 'keys/passphrase', { wrapped })).body).toEqual({ error: 'bad_key' });
+    expect((await call('a', 'PUT', 'keys/passphrase', { wrapped: { method: 'passphrase', v: 1, iv: 'not base64!', ct: 'x' } })).status).toBe(400);
+    expect((await call('a', 'PUT', 'keys/other', { wrapped })).status).toBe(404);
+    expect((await call('a', 'GET', 'keys')).body).toEqual({ keys: [{ method: 'passkey-prf', wrapped: { ...wrapped, method: 'passkey-prf' } }, { method: 'recovery-code', wrapped }] });
+    expect((await call('b', 'GET', 'keys')).body).toEqual({ keys: [] });
+    expect((await call('a', 'DELETE', 'keys/passkey-prf')).status).toBe(204);
+    expect((await call('a', 'DELETE', 'keys/recovery-code')).body).toEqual({ error: 'last_key' });
+    expect((await call('a', 'DELETE', 'keys/passphrase')).status).toBe(404);
+  });
+
+  it('saves documents with compare-and-set revisions', async () => {
+    const { call, r2 } = await setup();
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0', docBody(1))).body).toEqual({ revision: 1 });
+    // A second create, or a write from a stale base, is a conflict that names the current revision.
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0', docBody(2))).body).toEqual({ error: 'conflict', revision: 1 });
+    expect((await call('a', 'PUT', 'docs/doc-1?base=1', docBody(2))).body).toEqual({ revision: 2 });
+    expect((await call('a', 'PUT', 'docs/doc-1?base=1', docBody(3))).body).toEqual({ error: 'conflict', revision: 2 });
+    const got = await call('a', 'GET', 'docs/doc-1');
+    expect(got.body).toMatchObject({ id: 'doc-1', revision: 2, content: sealed(2), sealedTitle: sealed(2), wrappedKey: sealed(2) });
+    // Only the current revision's object remains; refused writes leave nothing behind.
+    expect(r2.objects.size).toBe(1);
+    // Other users see nothing, even with the same id.
+    expect((await call('b', 'GET', 'docs/doc-1')).status).toBe(404);
+    expect((await call('b', 'PUT', 'docs/doc-1?base=0', docBody(9))).body).toEqual({ revision: 1 });
+    const list = await call('a', 'GET', 'docs');
+    expect((list.body!.docs as { id: string }[]).map((doc) => doc.id)).toEqual(['doc-1']);
+    // Deletes are revision-checked too.
+    expect((await call('a', 'DELETE', 'docs/doc-1?revision=1')).body).toEqual({ error: 'conflict', revision: 2 });
+    expect((await call('a', 'DELETE', 'docs/doc-1?revision=2')).status).toBe(204);
+    expect((await call('a', 'DELETE', 'docs/doc-1?revision=2')).status).toBe(404);
+    expect((await call('a', 'GET', 'docs/doc-1')).status).toBe(404);
+    expect(r2.objects.size).toBe(1); // user_b's document
+  });
+
+  it('refuses malformed requests', async () => {
+    const { call } = await setup();
+    expect((await call('a', 'PUT', 'docs/doc-1', docBody())).body).toEqual({ error: 'bad_revision' });
+    expect((await call('a', 'PUT', 'docs/doc-1?base=-1', docBody())).status).toBe(400);
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0', { ...docBody(), content: 'plain text' })).body).toEqual({ error: 'bad_document' });
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0', '{broken')).status).toBe(400);
+    expect((await call('a', 'PUT', 'docs/bad%20id?base=0', docBody())).status).toBe(404);
+    expect((await call('a', 'GET', 'docs/doc-1/extra')).status).toBe(404);
+    expect((await call('a', 'POST', 'docs')).status).toBe(405);
+    expect((await call('a', 'DELETE', 'docs/doc-1?revision=0')).status).toBe(400);
+  });
+
+  it('enforces the storage quota, except for unlimited users, and the per-document size', async () => {
+    const { call } = await setup({ ACCOUNT_MAX_DOC_BYTES: '1000' });
+    // Each body's content envelope is about 70 bytes plus its ciphertext.
+    expect((await call('a', 'PUT', 'docs/one?base=0', docBody(1, 200))).status).toBe(200);
+    const over = await call('a', 'PUT', 'docs/two?base=0', docBody(2, 200));
+    expect(over.status).toBe(413);
+    expect(over.body).toMatchObject({ error: 'quota_exceeded', quotaBytes: 400 });
+    // Replacing a document counts its new size, not both.
+    expect((await call('a', 'PUT', 'docs/one?base=1', docBody(3, 250))).status).toBe(200);
+    expect((await call('a', 'PUT', 'docs/one?base=2', docBody(3, 2000))).body).toEqual({ error: 'too_large' });
+    expect((await call('owner', 'PUT', 'docs/one?base=0', docBody(1, 200))).status).toBe(200);
+    expect((await call('owner', 'PUT', 'docs/two?base=0', docBody(2, 200))).status).toBe(200);
+    expect((await call('owner', 'GET', 'docs')).body).toMatchObject({ quotaBytes: null });
+  });
+
+  it('answers 404 while account storage or sign-in is not configured', async () => {
+    const response = await handle(new Request('https://api.typebridge.net/api/v1/account/docs', { headers: { Origin: 'https://typebridge.net' } }), {
+      store: new MemoryStore(), config: parseConfig({}), now: () => NOW, randomBytes: (n) => new Uint8Array(n),
+    });
+    expect(response.status).toBe(404);
+  });
+});

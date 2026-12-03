@@ -6,13 +6,16 @@
  *   DELETE /api/v1/s/<id>   X-Delete-Token: <token>          → 204
  *   PATCH  /api/v1/s/<id>?expires=<days>|never  owner only   → 200 {expiresAt}
  *   GET    /api/v1/me      Authorization: Bearer <session JWT> → 200 {userId}   (#435, invite-only)
+ *   …      /api/v1/account/…  signed-in account storage, see account-api.ts         (#435)
  *
  * The owner key arrives as `Authorization: Bearer <key>`; only its SHA-256 hash is configured.
  * Nothing here logs request bodies, tokens or keys.
  */
 
 import type { Store } from './store';
-import { bearerToken, verifySessionToken, type AuthConfig, type KeySource } from './auth';
+import { bearerToken, verifySessionToken, type AuthConfig, type AuthResult, type KeySource } from './auth';
+import { handleAccount, type AccountConfig } from './account-api';
+import type { AccountStore } from './account-store';
 
 export const BLOB_VERSION = 1;
 const IV_BYTES = 12;
@@ -49,6 +52,8 @@ export interface Deps {
   limiter?: Limiter;
   /** Optional sign-in (#435); without it the account routes answer 404. */
   auth?: { config: AuthConfig; keys: KeySource };
+  /** Account storage (#435); needs `auth`. */
+  account?: { store: AccountStore; config: AccountConfig };
 }
 
 const encoder = new TextEncoder();
@@ -196,19 +201,45 @@ async function create(deps: Deps, request: Request, url: URL): Promise<Response>
   return fail(config, request, 503, 'id_collision');
 }
 
-/** Who is signed in (#435): the first account route, and a check that sign-in works end to end. */
-async function me(deps: Deps, request: Request): Promise<Response> {
+/** Verifies the session token; a Response when the request may not continue. */
+async function signedIn(deps: Deps, request: Request): Promise<{ userId: string } | Response> {
   const { config } = deps;
   if (!deps.auth?.config.issuer) return fail(config, request, 404, 'not_found');
-  let result;
+  let result: AuthResult;
   try {
     result = await verifySessionToken(bearerToken(request), deps.auth.config, deps.auth.keys, deps.now());
   } catch {
     return fail(config, request, 503, 'auth_unavailable');
   }
-  if (result.ok) return json(config, request, 200, { userId: result.userId });
+  if (result.ok) return { userId: result.userId };
   if (result.reason === 'not-invited') return fail(config, request, 403, 'not_invited');
   return fail(config, request, 401, result.reason === 'expired' ? 'token_expired' : 'not_signed_in');
+}
+
+/** Who is signed in (#435): the first account route, and a check that sign-in works end to end. */
+async function me(deps: Deps, request: Request): Promise<Response> {
+  const user = await signedIn(deps, request);
+  return user instanceof Response ? user : json(deps.config, request, 200, { userId: user.userId });
+}
+
+async function account(deps: Deps, request: Request, url: URL, path: string[]): Promise<Response> {
+  const { config } = deps;
+  if (!deps.account) return fail(config, request, 404, 'not_found');
+  const user = await signedIn(deps, request);
+  if (user instanceof Response) return user;
+  return handleAccount(
+    {
+      store: deps.account.store,
+      config: deps.account.config,
+      userId: user.userId,
+      now: deps.now(),
+      readBody: (max) => readLimited(request, max),
+      reply: (status, body) => (body === undefined ? new Response(null, { status, headers: corsHeaders(config, request) }) : json(config, request, status, body)),
+    },
+    request.method,
+    path,
+    url,
+  );
 }
 
 async function read(deps: Deps, request: Request, id: string): Promise<Response> {
@@ -256,12 +287,15 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
 
   if (request.method === 'OPTIONS') {
     const headers = corsHeaders(config, request);
-    headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE');
+    headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE');
     headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Delete-Token');
     headers.set('Access-Control-Max-Age', '86400');
     return new Response(null, { status: 204, headers });
   }
 
+  if (url.pathname.startsWith('/api/v1/account/')) {
+    return account(deps, request, url, url.pathname.slice('/api/v1/account/'.length).split('/'));
+  }
   if (url.pathname === '/api/v1/me') {
     return request.method === 'GET' ? me(deps, request) : fail(config, request, 405, 'method_not_allowed');
   }
