@@ -1,6 +1,7 @@
 /** Cloudflare Worker entry for the short-link API (#425). See docs/SHORT-LINKS-DEPLOY.md. */
 
 import { handle, parseConfig, type Limiter } from './api';
+import { jwksSource, parseAuthConfig, type KeySource } from './auth';
 import { CloudflareStore, type D1Like, type R2Like } from './store';
 
 interface RateLimitBinding {
@@ -18,6 +19,19 @@ export interface Env {
   MAX_BLOB_BYTES?: string;
   /** Secret: lowercase hex SHA-256 of the owner key. */
   OWNER_KEY_SHA256?: string;
+  /** Optional sign-in (#435): the session-token issuer, e.g. the Clerk frontend API URL. */
+  AUTH_ISSUER?: string;
+  /** Comma-separated user ids allowed in while sign-in is invite-only. */
+  AUTH_ALLOWED_USERS?: string;
+  /** Comma-separated allowed `azp` values; defaults to ALLOWED_ORIGIN. */
+  AUTH_AUTHORIZED_PARTIES?: string;
+}
+
+// Kept across requests in one isolate, so the JWKS is fetched about once an hour.
+let keySource: { issuer: string; source: KeySource } | undefined;
+function keysFor(issuer: string): KeySource {
+  if (keySource?.issuer !== issuer) keySource = { issuer, source: jwksSource(issuer) };
+  return keySource.source;
 }
 
 /** R2 deletes up to 1,000 keys per call. */
@@ -38,7 +52,9 @@ function limiter(env: Env): Limiter {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const config = parseConfig(env as unknown as Record<string, unknown>);
-    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env) });
+    const authConfig = parseAuthConfig(env as unknown as Record<string, unknown>);
+    const auth = authConfig.issuer ? { config: authConfig, keys: keysFor(authConfig.issuer) } : undefined;
+    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth });
   },
 
   /**
