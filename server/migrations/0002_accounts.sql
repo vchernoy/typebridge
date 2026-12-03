@@ -28,7 +28,8 @@ CREATE TABLE account_docs (
 -- delete is retried by the scheduled cleanup instead of leaving ciphertext behind. A write first
 -- claims its new object here (since = the write time) and the triggers below swap claims
 -- atomically with the row: the new object is released when a row takes it, the replaced or
--- deleted object is claimed (since = 0, due at once).
+-- deleted object is claimed (since = 0, due at once). A cleanup fences what it is about to
+-- delete (since = -1), and a write only takes an object whose claim is not fenced.
 CREATE TABLE account_orphans (
   object_key TEXT PRIMARY KEY,
   since INTEGER NOT NULL

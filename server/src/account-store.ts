@@ -104,9 +104,9 @@ export class AccountStore {
     const objectKey = `a/${userId}/${id}/${revision}-${this.randomSuffix()}`;
     await this.db.prepare('INSERT INTO account_orphans (object_key, since) VALUES (?, ?)').bind(objectKey, now).run();
     await this.objects.put(objectKey, content);
-    // The quota, and the upload's claim: if a cleanup collected the claim (and so the object),
-    // the row must not take the object.
-    const quota = '(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?) AND EXISTS (SELECT 1 FROM account_orphans WHERE object_key = ?)';
+    // The quota, and the upload's claim: if a cleanup has fenced or collected the claim (and so
+    // may be deleting the object), the row must not take the object.
+    const quota = '(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?) AND EXISTS (SELECT 1 FROM account_orphans WHERE object_key = ? AND since > 0)';
     const quotaValues = [quotaBytes, userId, id, size, quotaBytes, objectKey];
     const won =
       base === 0
@@ -125,7 +125,7 @@ export class AccountStore {
     await this.sweep(now, 0, 10);
     if (won) return { ok: true, revision: won.revision };
     const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
-    const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ?').bind(objectKey).first();
+    const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ? AND since > 0').bind(objectKey).first();
     await this.release(objectKey);
     if (!claimed) return { ok: false, revision: current?.revision ?? null, expired: true };
     if ((current?.revision ?? 0) === base) return { ok: false, revision: current?.revision ?? null, quotaExceeded: true, usedBytes: await this.usedBytes(userId) };
@@ -150,8 +150,12 @@ export class AccountStore {
    */
   async sweep(now: number, minAgeMs: number, limit: number): Promise<number> {
     try {
+      // Selecting and fencing are one statement: a fenced claim (since = -1) can no longer be taken
+      // by a write, so nothing selected here can become a live document's object meanwhile.
       const { results } = await this.db
-        .prepare('SELECT object_key FROM account_orphans WHERE since <= ? AND object_key NOT IN (SELECT object_key FROM account_docs) LIMIT ?')
+        .prepare(
+          'UPDATE account_orphans SET since = -1 WHERE object_key IN (SELECT object_key FROM account_orphans WHERE since <= ? AND object_key NOT IN (SELECT object_key FROM account_docs) LIMIT ?) RETURNING object_key',
+        )
         .bind(minAgeMs === 0 ? 0 : now - minAgeMs, limit)
         .all<{ object_key: string }>();
       if (results.length === 0) return 0;

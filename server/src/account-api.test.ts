@@ -170,6 +170,36 @@ describe('account API (#435)', () => {
     expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 1, content: sealed(1) });
   });
 
+  it('never commits an upload that a cleanup has already picked for deletion', async () => {
+    const { call, r2, store } = await setup();
+    await call('a', 'PUT', 'docs/doc-1?base=0', docBody(1));
+    // The cleanup selects the upload's claim, then its R2 delete stalls while the write resumes.
+    const put = r2.put.bind(r2);
+    const remove = r2.delete.bind(r2);
+    let release: () => void = () => {};
+    const stalled = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    r2.delete = async (keys: string | string[]) => {
+      if (first) {
+        first = false;
+        await stalled;
+      }
+      return remove(keys);
+    };
+    let sweeping: Promise<number> | undefined;
+    r2.put = async (key: string, value: Uint8Array) => {
+      await put(key, value);
+      sweeping = store.sweep(NOW + 3_600_001, 3_600_000, 10);
+      await new Promise((resolve) => setTimeout(resolve, 0)); // The sweep reaches its R2 delete.
+    };
+    expect((await call('a', 'PUT', 'docs/doc-1?base=1', docBody(2))).body).toEqual({ error: 'try_again' });
+    release();
+    await sweeping;
+    r2.put = put;
+    r2.delete = remove;
+    expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 1, content: sealed(1) });
+  });
+
   it('keeps the quota when two saves race', async () => {
     const { call } = await setup();
     const results = await Promise.all([call('a', 'PUT', 'docs/one?base=0', docBody(1, 200)), call('a', 'PUT', 'docs/two?base=0', docBody(2, 200))]);
