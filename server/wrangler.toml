@@ -35,4 +35,5 @@ namespace_id = "4252"
 simple = { limit = 120, period = 60 }
 
 [triggers]
-crons = ["17 3 * * *"]
+# Hourly cleanup of expired blobs.
+crons = ["17 * * * *"]

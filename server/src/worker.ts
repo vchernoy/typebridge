@@ -20,6 +20,10 @@ export interface Env {
   OWNER_KEY_SHA256?: string;
 }
 
+/** R2 deletes up to 1,000 keys per call. */
+export const CLEANUP_BATCH = 500;
+export const CLEANUP_ROUNDS = 10;
+
 const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 
 function limiter(env: Env): Limiter {
@@ -37,11 +41,15 @@ export default {
     return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env) });
   },
 
-  /** Cron: removes expired blobs in batches. Reads already refuse them as soon as they expire. */
+  /**
+   * Cron (hourly): removes expired blobs. Each round costs 3 D1 queries, and 10 rounds of 500
+   * stay well inside the 50-query limit per invocation; anything left waits for the next hour.
+   * Reads already refuse a blob the moment it expires.
+   */
   async scheduled(_event: unknown, env: Env): Promise<void> {
     const store = new CloudflareStore(env.DB, env.BLOBS);
-    for (let round = 0; round < 20; round++) {
-      if ((await store.deleteExpired(Date.now(), 500)) < 500) break;
+    for (let round = 0; round < CLEANUP_ROUNDS; round++) {
+      if ((await store.deleteExpired(Date.now(), CLEANUP_BATCH)) < CLEANUP_BATCH) break;
     }
   },
 };
