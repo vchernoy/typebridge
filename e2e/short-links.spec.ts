@@ -24,11 +24,22 @@ async function serveApi(context: BrowserContext) {
     const request = route.request();
     const body = request.postDataBuffer();
     seen.push({ method: request.method(), url: request.url(), body, headers: await request.allHeaders() });
-    const response = await handle(new Request(request.url(), {
-      method: request.method(),
-      headers: await request.allHeaders(),
-      body: body && request.method() !== 'GET' ? new Uint8Array(body) : undefined,
-    }), deps);
+    // Some engines omit Origin on intercepted requests; a real browser always sends it cross-origin.
+    // Engines differ here: drop HTTP/2 pseudo-headers, which Request rejects.
+    const headers = Object.fromEntries(Object.entries(await request.allHeaders()).filter(([name]) => !name.startsWith(':')));
+    headers.origin = 'http://127.0.0.1:4173';
+    let response: Response;
+    try {
+      response = await handle(new Request(request.url(), {
+        method: request.method(),
+        headers,
+        body: body && request.method() !== 'GET' && request.method() !== 'OPTIONS' ? new Uint8Array(body) : undefined,
+      }), deps);
+    } catch (error) {
+      // Surface harness problems in the test log instead of as a generic network failure.
+      console.error(`short-link test API failed for ${request.method()} ${request.url()}:`, error);
+      throw error;
+    }
     await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   });
   return { store, seen, advance: (ms: number) => (now += ms) };
