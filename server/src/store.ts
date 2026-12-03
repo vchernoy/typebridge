@@ -173,29 +173,33 @@ export class CloudflareStore implements Store {
     return row !== null;
   }
 
+  /**
+   * Three D1 queries per call whatever `limit` is, so a cleanup run stays within the per-invocation
+   * query limit (50 on the Free plan). Claiming is one atomic UPDATE: an expiry extended before it
+   * keeps its blob, and a claimed blob refuses later extensions.
+   */
   async deleteExpired(now: number, limit: number): Promise<number> {
-    const { results } = await this.db
-      .prepare('SELECT id, deleting FROM blobs WHERE deleting = 1 OR (expires_at IS NOT NULL AND expires_at <= ?) LIMIT ?')
-      .bind(now, limit)
-      .all<{ id: string; deleting: number }>();
-    let removed = 0;
-    for (const { id, deleting } of results) {
-      if (!deleting) {
-        // Re-check expiry in the statement that claims the row: a concurrent PATCH that
-        // extended the blob makes this a no-op, and its ciphertext is kept.
-        const claimed = await this.db
-          .prepare('UPDATE blobs SET deleting = 1 WHERE id = ? AND deleting = 0 AND expires_at IS NOT NULL AND expires_at <= ? RETURNING id')
-          .bind(id, now)
-          .first<{ id: string }>();
-        if (!claimed) continue;
-      }
-      try {
-        await this.finishDeletion(id);
-        removed++;
-      } catch {
-        // The claim stays; the next run retries this blob.
-      }
+    await this.db
+      .prepare(
+        `UPDATE blobs SET deleting = 1 WHERE id IN (
+           SELECT id FROM blobs WHERE deleting = 0 AND expires_at IS NOT NULL AND expires_at <= ? LIMIT ?
+         ) AND deleting = 0 AND expires_at IS NOT NULL AND expires_at <= ?`,
+      )
+      .bind(now, limit, now)
+      .run();
+    // Also picks up claims whose R2 delete failed in an earlier run.
+    const { results } = await this.db.prepare('SELECT id FROM blobs WHERE deleting = 1 LIMIT ?').bind(limit).all<{ id: string }>();
+    if (results.length === 0) return 0;
+    const ids = results.map((row) => row.id);
+    try {
+      await this.blobs.delete(ids.map((id) => this.key(id)));
+    } catch {
+      return 0; // The claims stay; the next run retries them.
     }
-    return removed;
+    await this.db
+      .prepare('DELETE FROM blobs WHERE deleting = 1 AND id IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(ids))
+      .run();
+    return ids.length;
   }
 }

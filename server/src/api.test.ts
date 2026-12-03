@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { handle, makeId, parseConfig, sha256Hex, type Deps, type Limiter } from './api';
+import worker, { type Env } from './worker';
 import { CloudflareStore, MemoryStore, type D1Like, type D1StatementLike, type R2Like, type Store } from './store';
 
 const ORIGIN = 'https://typebridge.net';
@@ -235,22 +236,46 @@ describe('short-link API rules', () => {
     expect((await call('GET', '/elsewhere')).status).toBe(404);
   });
 
-  it('keeps a blob whose expiry is extended after cleanup listed it as expired', async () => {
+  it('keeps a blob extended before cleanup claims it, and refuses extending one already claimed', async () => {
     const d1 = new SqliteD1();
     const r2 = new MemoryR2();
     const store = new CloudflareStore(d1, r2);
     const { call, create, advance } = await setup(store);
-    const { body } = await create('?expires=1');
-    const other = await create('?expires=1');
+    const extended = await create('?expires=1');
+    const claimed = await create('?expires=1');
     advance(2 * DAY);
+    expect((await call('PATCH', `/api/v1/s/${extended.body.id}?expires=never`, { headers: owner })).status).toBe(200);
+    // Once cleanup has claimed a blob, an extension can no longer race its deletion.
     d1.afterAll = async () => {
       d1.afterAll = undefined;
-      expect((await call('PATCH', `/api/v1/s/${body.id}?expires=never`, { headers: owner })).status).toBe(200);
+      expect((await call('PATCH', `/api/v1/s/${claimed.body.id}?expires=never`, { headers: owner })).status).toBe(404);
     };
     expect(await store.deleteExpired(START + 2 * DAY, 100)).toBe(1);
-    expect((await call('GET', `/api/v1/s/${body.id}`)).status).toBe(200);
-    expect((await call('GET', `/api/v1/s/${other.body.id}`)).status).toBe(404);
+    expect((await call('GET', `/api/v1/s/${extended.body.id}`)).status).toBe(200);
+    expect((await call('GET', `/api/v1/s/${claimed.body.id}`)).status).toBe(404);
     expect(r2.objects.size).toBe(1);
+  });
+
+  it('cleans up within the D1 query limit per invocation and drains large backlogs over runs', async () => {
+    const d1 = new SqliteD1();
+    let queries = 0;
+    const counted: D1Like = { prepare: (sql) => { queries++; return d1.prepare(sql); } };
+    const r2 = new MemoryR2();
+    const store = new CloudflareStore(counted, r2);
+    const past = Date.now() - DAY;
+    for (let i = 0; i < 5_200; i++) {
+      const id = `E${String(i).padStart(9, '0')}`;
+      await store.insert({ id, ownerId: null, createdAt: past - DAY, expiresAt: past, size: 31, deleteTokenHash: 'x' }, blob(31));
+    }
+    await store.insert({ id: 'KEEP000000', ownerId: 'owner', createdAt: past, expiresAt: null, size: 31, deleteTokenHash: 'x' }, blob(31));
+    queries = 0;
+    await worker.scheduled(undefined, { DB: counted, BLOBS: r2 } as Env);
+    expect(queries).toBeLessThanOrEqual(50);
+    expect(r2.objects.size).toBe(201);
+    queries = 0;
+    await worker.scheduled(undefined, { DB: counted, BLOBS: r2 } as Env);
+    expect(queries).toBeLessThanOrEqual(50);
+    expect([...r2.objects.keys()]).toEqual(['s/KEEP000000']);
   });
 
   it('retries the R2 delete of an expired blob until it succeeds, and hides it meanwhile', async () => {

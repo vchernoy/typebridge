@@ -16,7 +16,7 @@ The Cloudflare free plan is enough: Workers, D1 (the metadata table), R2 (the en
 - **Expiry.** Each blob gets a fixed expiry when it is created, and changing the settings later never changes existing blobs.
   - Anyone may choose one of `FREE_EXPIRY_DAYS` (default `1,3,7`); a request without `expires` gets `DEFAULT_EXPIRY_DAYS` (default `3`).
   - Raise the limits, for example to `FREE_EXPIRY_DAYS = "3,30,90"`, by editing [`server/wrangler.toml`](../server/wrangler.toml) and deploying again; no code change is needed.
-  - Expired blobs stop being served at once, and a daily cron job deletes them.
+  - Expired blobs stop being served at once, and an hourly cron job deletes them (up to 5,000 per run, within D1's per-invocation query limit).
 - **Owner key.** Requests with `Authorization: Bearer <owner key>` may choose `never` or any number of days, may change the expiry of an existing blob, may delete any blob, and skip the rate limits. The Worker keeps only the key's SHA-256 hash.
 - **Size.** At most `MAX_BLOB_BYTES` (default 36,029): 36,000 compressed bytes, the long-link budget, plus the version byte, IV and authentication tag.
 - **Rate limits.** 10 uploads and 120 reads per minute per IP address; see `[[ratelimits]]` in `wrangler.toml`.
