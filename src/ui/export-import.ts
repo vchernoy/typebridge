@@ -32,11 +32,12 @@ export function exportJson(title: string, text: string, format: DocumentFormat =
 }
 
 /**
- * Read an import file: `.txt` is the text with the file name as title; `.typebridge.json` (or
- * `.json`) must be a version 1 TypeBridge export. Throws with a user-facing reason otherwise.
+ * Read an import file: `.txt` is the text with the file name as title; `.md` (or `.markdown`) is
+ * the same as a Markdown document; `.typebridge.json` (or `.json`) must be a version 1 TypeBridge
+ * export. Throws with a user-facing reason otherwise.
  */
 export function parseImportFile(name: string, content: string): { title: string; text: string; format?: DocumentFormat } {
-  let title = name.replace(/(\.typebridge)?\.(json|txt)$/i, '');
+  let title = name.replace(/(\.typebridge)?\.(json|txt|md|markdown)$/i, '');
   let text = content;
   let format: DocumentFormat = 'plain';
   if (/\.json$/i.test(name)) {
@@ -46,7 +47,8 @@ export function parseImportFile(name: string, content: string): { title: string;
     text = parsed.draft.text;
     if ('format' in parsed.draft && parsed.draft.format !== 'plain' && parsed.draft.format !== 'markdown') throw new Error('Unsupported document format');
     format = documentFormat(parsed.draft as { format?: string });
-  } else if (!/\.txt$/i.test(name)) throw new Error('Choose a .txt or .typebridge.json file');
+  } else if (/\.(md|markdown)$/i.test(name)) format = 'markdown';
+  else if (!/\.txt$/i.test(name)) throw new Error('Choose a .txt, .md or .typebridge.json file');
   return { title: title.trim().slice(0, TITLE_MAX) || 'Imported document', text, format };
 }
 
@@ -77,6 +79,11 @@ export function setupExportImport(deps: ExportImportDeps): void {
     const { title, text } = deps.exportSurface();
     downloadText(safeFilename(title) + '.txt', text, 'text/plain;charset=utf-8');
     deps.announce('Text exported');
+  });
+  document.querySelector<HTMLButtonElement>('#export-md')!.addEventListener('click', () => {
+    const { title, text } = deps.exportSurface();
+    downloadText(safeFilename(title) + '.md', text, 'text/markdown;charset=utf-8');
+    deps.announce('Markdown exported');
   });
   document.querySelector<HTMLButtonElement>('#export-json')!.addEventListener('click', () => {
     const { title, text, format } = deps.exportSurface();

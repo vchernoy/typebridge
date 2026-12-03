@@ -27,8 +27,13 @@ describe('export/import formats', () => {
     expect(parseImportFile('a'.repeat(200) + '.txt', 'x').title).toHaveLength(150);
   });
 
+  it('imports .md and .markdown as Markdown documents', () => {
+    expect(parseImportFile('Урок.md', '# Заголовок')).toEqual({ format: 'markdown', title: 'Урок', text: '# Заголовок' });
+    expect(parseImportFile('notes.MARKDOWN', 'x')).toEqual({ format: 'markdown', title: 'notes', text: 'x' });
+  });
+
   it('rejects other files and foreign JSON', () => {
-    expect(() => parseImportFile('notes.md', 'x')).toThrow('Choose a .txt or .typebridge.json file');
+    expect(() => parseImportFile('notes.docx', 'x')).toThrow('Choose a .txt, .md or .typebridge.json file');
     expect(() => parseImportFile('x.json', '{"format":"other"}')).toThrow('Not a supported TypeBridge document');
     expect(() => parseImportFile('x.json', JSON.stringify({ format: 'typebridge-draft', version: 2, draft: { title: 't', text: 'x' } }))).toThrow('Not a supported');
     expect(() => parseImportFile('x.json', 'not json')).toThrow();
