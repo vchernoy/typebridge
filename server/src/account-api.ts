@@ -1,0 +1,162 @@
+/**
+ * Account routes (#435). Every route needs a valid, invited session token. Bodies carry only
+ * what the browser already encrypted: wrapped keys, sealed titles and sealed content.
+ *
+ *   GET    /api/v1/account/keys                    → 200 {keys: [{method, wrapped}]}
+ *   PUT    /api/v1/account/keys/<method>   {wrapped} → 204
+ *   DELETE /api/v1/account/keys/<method>           → 204; 409 last_key
+ *   GET    /api/v1/account/docs                    → 200 {docs, usedBytes, quotaBytes}
+ *   GET    /api/v1/account/docs/<id>               → 200 {id, revision, wrappedKey, sealedTitle, content}
+ *   PUT    /api/v1/account/docs/<id>?base=<rev>  {wrappedKey, sealedTitle, content}
+ *                                                  → 200 {revision}; 409 {error: conflict, revision}
+ *   DELETE /api/v1/account/docs/<id>?revision=<rev> → 204; 409 {error: conflict, revision}
+ */
+import { UNLOCK_METHODS, type AccountStore, type UnlockMethod } from './account-store';
+
+export interface AccountConfig {
+  /** Total sealed bytes a user may store, unless listed in unlimitedUsers. */
+  quotaBytes: number;
+  /** Largest request body for one document. */
+  maxDocBytes: number;
+  /** User ids without a storage quota (the owner). */
+  unlimitedUsers: string[];
+}
+
+export function parseAccountConfig(env: Record<string, unknown>): AccountConfig {
+  const number = (name: string, fallback: number) => {
+    const raw = env[name];
+    const value = typeof raw === 'string' && /^[1-9][0-9]*$/.test(raw.trim()) ? Number(raw.trim()) : fallback;
+    return value;
+  };
+  const list = typeof env.ACCOUNT_UNLIMITED_USERS === 'string' ? env.ACCOUNT_UNLIMITED_USERS.split(',').map((item) => item.trim()).filter(Boolean) : [];
+  return { quotaBytes: number('ACCOUNT_QUOTA_BYTES', 10 * 1024 * 1024), maxDocBytes: number('ACCOUNT_MAX_DOC_BYTES', 4 * 1024 * 1024), unlimitedUsers: list };
+}
+
+export interface AccountContext {
+  store: AccountStore;
+  config: AccountConfig;
+  userId: string;
+  /** Read when storage work starts, after the body has arrived. */
+  now: () => number;
+  /** Reads the request body, or 'too-large' past `max` bytes. */
+  readBody: (max: number) => Promise<Uint8Array | 'too-large'>;
+  reply: (status: number, body?: unknown) => Response;
+}
+
+const DOC_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const B64URL = /^[A-Za-z0-9_-]+$/;
+const WRAPPED_MAX = 4096;
+
+/** A browser-made envelope: `{v: 1, iv, ct, ...}` with base64url fields; returned as compact JSON. */
+function envelope(value: unknown, maxChars: number): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.v !== 1 || typeof record.iv !== 'string' || typeof record.ct !== 'string' || !B64URL.test(record.iv) || !B64URL.test(record.ct)) return undefined;
+  const text = JSON.stringify(value);
+  return text.length <= maxChars ? text : undefined;
+}
+
+async function readJson(ctx: AccountContext, max: number): Promise<Record<string, unknown> | 'too-large' | undefined> {
+  const bytes = await ctx.readBody(max);
+  if (bytes === 'too-large') return 'too-large';
+  try {
+    const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The browser's random id for the user's master key. */
+const KEY_ID = /^[A-Za-z0-9_-]{16,64}$/;
+
+const revisionParam = (raw: string | null) => (raw !== null && /^(0|[1-9][0-9]{0,8})$/.test(raw) ? Number(raw) : undefined);
+
+export async function handleAccount(ctx: AccountContext, method: string, path: string[], url: URL): Promise<Response> {
+  const { store, userId } = ctx;
+  const [section, item, extra] = path;
+  if (extra !== undefined) return ctx.reply(404, { error: 'not_found' });
+
+  if (section === 'keys') {
+    if (item === undefined) {
+      if (method !== 'GET') return ctx.reply(405, { error: 'method_not_allowed' });
+      const keys = await store.keys(userId);
+      return ctx.reply(200, { keys: keys.map((key) => ({ method: key.method, keyId: key.key_id, version: key.version, wrapped: JSON.parse(key.wrapped) as unknown })) });
+    }
+    if (!(UNLOCK_METHODS as readonly string[]).includes(item)) return ctx.reply(404, { error: 'not_found' });
+    const unlock = item as UnlockMethod;
+    if (method === 'PUT') {
+      const base = revisionParam(url.searchParams.get('base'));
+      if (base === undefined) return ctx.reply(400, { error: 'bad_revision' });
+      const body = await readJson(ctx, WRAPPED_MAX + 256);
+      if (body === 'too-large') return ctx.reply(413, { error: 'too_large' });
+      const keyId = body && typeof body.keyId === 'string' && KEY_ID.test(body.keyId) ? body.keyId : undefined;
+      const wrapped = body && body.wrapped && typeof body.wrapped === 'object' && (body.wrapped as { method?: unknown }).method === unlock ? envelope(body.wrapped, WRAPPED_MAX) : undefined;
+      if (!wrapped || !keyId) return ctx.reply(400, { error: 'bad_key' });
+      const result = await store.putKey(userId, unlock, keyId, wrapped, base, ctx.now());
+      return result.ok ? ctx.reply(200, { version: result.version }) : ctx.reply(409, { error: 'conflict', version: result.version, keyId: result.keyId });
+    }
+    if (method === 'DELETE') {
+      const version = revisionParam(url.searchParams.get('version'));
+      if (version === undefined || version === 0) return ctx.reply(400, { error: 'bad_revision' });
+      const result = await store.deleteKey(userId, unlock, version);
+      if (result.ok) return ctx.reply(204);
+      if ('last' in result) return ctx.reply(409, { error: 'last_key' });
+      return result.version === null ? ctx.reply(404, { error: 'not_found' }) : ctx.reply(409, { error: 'conflict', version: result.version, keyId: result.keyId });
+    }
+    return ctx.reply(405, { error: 'method_not_allowed' });
+  }
+
+  if (section === 'docs') {
+    const unlimited = ctx.config.unlimitedUsers.includes(userId);
+    if (item === undefined) {
+      if (method !== 'GET') return ctx.reply(405, { error: 'method_not_allowed' });
+      const docs = await store.list(userId);
+      const usedBytes = docs.reduce((sum, doc) => sum + doc.size, 0);
+      return ctx.reply(200, {
+        docs: docs.map((doc) => ({ ...doc, wrappedKey: JSON.parse(doc.wrappedKey) as unknown, sealedTitle: JSON.parse(doc.sealedTitle) as unknown })),
+        usedBytes,
+        quotaBytes: unlimited ? null : ctx.config.quotaBytes,
+      });
+    }
+    if (!DOC_ID.test(item)) return ctx.reply(404, { error: 'not_found' });
+    if (method === 'GET') {
+      const found = await store.get(userId, item);
+      if (!found) return ctx.reply(404, { error: 'not_found' });
+      const { doc, content } = found;
+      return ctx.reply(200, {
+        id: doc.id,
+        revision: doc.revision,
+        updatedAt: doc.updatedAt,
+        wrappedKey: JSON.parse(doc.wrappedKey) as unknown,
+        sealedTitle: JSON.parse(doc.sealedTitle) as unknown,
+        content: JSON.parse(new TextDecoder().decode(content)) as unknown,
+      });
+    }
+    if (method === 'PUT') {
+      const base = revisionParam(url.searchParams.get('base'));
+      if (base === undefined) return ctx.reply(400, { error: 'bad_revision' });
+      const body = await readJson(ctx, ctx.config.maxDocBytes);
+      if (body === 'too-large') return ctx.reply(413, { error: 'too_large' });
+      const wrappedKey = body && envelope(body.wrappedKey, WRAPPED_MAX);
+      const sealedTitle = body && envelope(body.sealedTitle, WRAPPED_MAX);
+      const content = body && envelope(body.content, ctx.config.maxDocBytes);
+      if (!wrappedKey || !sealedTitle || !content) return ctx.reply(400, { error: 'bad_document' });
+      const bytes = new TextEncoder().encode(content);
+      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), unlimited ? null : ctx.config.quotaBytes);
+      // The upload outlived its claim (over an hour) and was cleaned up: nothing was saved.
+      if (!result.ok && result.expired) return ctx.reply(503, { error: 'try_again' });
+      if (!result.ok && result.quotaExceeded) return ctx.reply(413, { error: 'quota_exceeded', usedBytes: result.usedBytes, quotaBytes: ctx.config.quotaBytes });
+      return result.ok ? ctx.reply(200, { revision: result.revision }) : ctx.reply(409, { error: 'conflict', revision: result.revision, ...(result.deletedRevision ? { deletedRevision: result.deletedRevision } : {}) });
+    }
+    if (method === 'DELETE') {
+      const revision = revisionParam(url.searchParams.get('revision'));
+      if (revision === undefined || revision === 0) return ctx.reply(400, { error: 'bad_revision' });
+      const result = await store.delete(userId, item, revision, ctx.now());
+      if (result.ok) return ctx.reply(204);
+      return result.revision === null ? ctx.reply(404, { error: 'not_found' }) : ctx.reply(409, { error: 'conflict', revision: result.revision });
+    }
+    return ctx.reply(405, { error: 'method_not_allowed' });
+  }
+  return ctx.reply(404, { error: 'not_found' });
+}

@@ -1,0 +1,224 @@
+/**
+ * Storage for documents kept in an account (#435): D1 holds one row per document with its
+ * wrapped key and sealed title; R2 holds the sealed content. Writes are compare-and-set on the
+ * revision, so a stale write is refused instead of overwriting newer text.
+ */
+import type { D1Like, R2Like } from './store';
+
+export const UNLOCK_METHODS = ['recovery-code', 'passkey-prf', 'passphrase'] as const;
+export type UnlockMethod = (typeof UNLOCK_METHODS)[number];
+
+export interface AccountDoc {
+  id: string;
+  revision: number;
+  size: number;
+  wrappedKey: string;
+  sealedTitle: string;
+  updatedAt: number;
+}
+
+export interface KeyRow {
+  method: UnlockMethod;
+  key_id: string;
+  version: number;
+  wrapped: string;
+}
+
+/** On a conflict: the method's current version (null if absent) and the account's key id. */
+export type KeyResult = { ok: true; version: number } | { ok: false; version: number | null; keyId: string | null };
+
+export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; expired?: true };
+
+interface DocRow {
+  id: string;
+  revision: number;
+  size: number;
+  wrapped_key: string;
+  sealed_title: string;
+  object_key: string;
+  updated_at: number;
+}
+
+const toDoc = (row: DocRow): AccountDoc => ({
+  id: row.id,
+  revision: row.revision,
+  size: row.size,
+  wrappedKey: row.wrapped_key,
+  sealedTitle: row.sealed_title,
+  updatedAt: row.updated_at,
+});
+
+export class AccountStore {
+  constructor(
+    private readonly db: D1Like,
+    private readonly objects: R2Like,
+    private readonly randomSuffix: () => string,
+  ) {}
+
+  async keys(userId: string): Promise<KeyRow[]> {
+    const { results } = await this.db.prepare('SELECT method, key_id, version, wrapped FROM account_keys WHERE user_id = ? ORDER BY method').bind(userId).all<KeyRow>();
+    return results;
+  }
+
+  /**
+   * Stores the master key wrapped for one unlock method. `base` 0 adds the method (at version 1, or
+   * one past its last version if it was removed before); otherwise the stored version must still be `base`. Either way every wrapper must wrap the same key
+   * (`keyId`), so the first device to set up an account wins and a second gets a conflict.
+   */
+  async putKey(userId: string, method: UnlockMethod, keyId: string, wrapped: string, base: number, now: number): Promise<KeyResult> {
+    // The account's master key never changes here: every wrapper, the replaced one included, must
+    // wrap the same key. Switching keys would need every document key rewrapped first.
+    const sameKey = 'NOT EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id <> ?)';
+    const won =
+      base === 0
+        ? await this.db
+            // A method added again continues after its removed predecessor's last version.
+            .prepare(
+              `INSERT INTO account_keys (user_id, method, key_id, wrapped, version, updated_at) SELECT ?, ?, ?, ?, COALESCE((SELECT version FROM account_key_tombstones WHERE user_id = ? AND method = ?), 0) + 1, ? WHERE ${sameKey} ON CONFLICT (user_id, method) DO NOTHING RETURNING version`,
+            )
+            .bind(userId, method, keyId, wrapped, userId, method, now, userId, keyId)
+            .first<{ version: number }>()
+        : await this.db
+            .prepare(`UPDATE account_keys SET key_id = ?, wrapped = ?, version = version + 1, updated_at = ? WHERE user_id = ? AND method = ? AND version = ? AND ${sameKey} RETURNING version`)
+            .bind(keyId, wrapped, now, userId, method, base, userId, keyId)
+            .first<{ version: number }>();
+    if (won) return { ok: true, version: won.version };
+    return { ok: false, ...(await this.keyState(userId, method)) };
+  }
+
+  /** Removes one unlock method at `version`; refuses to remove the last one, which would lose every document. */
+  async deleteKey(userId: string, method: UnlockMethod, version: number): Promise<KeyResult | { ok: false; last: true }> {
+    const row = await this.db
+      .prepare('DELETE FROM account_keys WHERE user_id = ? AND method = ? AND version = ? AND (SELECT COUNT(*) FROM account_keys WHERE user_id = ?) > 1 RETURNING version')
+      .bind(userId, method, version, userId)
+      .first<{ version: number }>();
+    if (row) return { ok: true, version: row.version };
+    const state = await this.keyState(userId, method);
+    if (state.version === version) return { ok: false, last: true };
+    return { ok: false, ...state };
+  }
+
+  private async keyState(userId: string, method: UnlockMethod): Promise<{ version: number | null; keyId: string | null }> {
+    const rows = await this.keys(userId);
+    return { version: rows.find((row) => row.method === method)?.version ?? null, keyId: rows[0]?.key_id ?? null };
+  }
+
+  async list(userId: string): Promise<AccountDoc[]> {
+    const { results } = await this.db.prepare('SELECT * FROM account_docs WHERE owner_id = ? ORDER BY updated_at DESC').bind(userId).all<DocRow>();
+    return results.map(toDoc);
+  }
+
+  async usedBytes(userId: string): Promise<number> {
+    const row = await this.db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM account_docs WHERE owner_id = ?').bind(userId).first<{ used: number }>();
+    return row?.used ?? 0;
+  }
+
+  async get(userId: string, id: string): Promise<{ doc: AccountDoc; content: Uint8Array } | null> {
+    // A save that lands between the two reads replaces the object; read the row again then.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const row = await this.db.prepare('SELECT * FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<DocRow>();
+      if (!row) return null;
+      const object = await this.objects.get(row.object_key);
+      if (object) return { doc: toDoc(row), content: new Uint8Array(await object.arrayBuffer()) };
+    }
+    return null;
+  }
+
+  /**
+   * Writes revision `base + 1` only if the stored revision is still `base` and, when
+   * `quotaBytes` is set, the user's documents stay within it. Both checks are part of the one
+   * statement that switches the row, so concurrent saves cannot pass them together. The new
+   * content goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
+   * The new revision is always `base + 1`: `base` 0 creates a document that never existed, and a
+   * deleted one is created again from the revision it was deleted at (a conflict names it).
+   */
+  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, quotaBytes: number | null): Promise<PutResult> {
+    const revision = base + 1;
+    // Everything stored for the document counts: content, wrapped key and sealed title.
+    const size = content.length + new TextEncoder().encode(meta.wrappedKey + meta.sealedTitle).length;
+    const objectKey = `a/${userId}/${id}/${revision}-${this.randomSuffix()}`;
+    await this.db.prepare('INSERT INTO account_orphans (object_key, since) VALUES (?, ?)').bind(objectKey, now).run();
+    await this.objects.put(objectKey, content);
+    // The quota, and the upload's claim: if a cleanup has fenced or collected the claim (and so
+    // may be deleting the object), the row must not take the object.
+    const quota = '(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?) AND EXISTS (SELECT 1 FROM account_orphans WHERE object_key = ? AND since > 0)';
+    const quotaValues = [quotaBytes, userId, id, size, quotaBytes, objectKey];
+    // The new revision is always base + 1, which the browser sealed the content for. An existing
+    // document must be at `base`; an absent one must have been deleted at `base` (0 if never).
+    let won =
+      base === 0
+        ? null
+        : await this.db
+            .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota} RETURNING revision`)
+            .bind(revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
+            .first<{ revision: number }>();
+    won ??= await this.db
+      .prepare(
+        `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) = ? AND ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
+      )
+      .bind(userId, id, revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
+      .first<{ revision: number }>();
+    // Whatever happened, release what is no longer needed: the losing object, or the replaced one.
+    await this.sweep(now, 0, 10);
+    if (won) return { ok: true, revision: won.revision };
+    const state = await this.docState(userId, id);
+    const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ? AND since > 0').bind(objectKey).first();
+    await this.release(objectKey);
+    if (!claimed) return { ok: false, ...state, expired: true };
+    if ((state.revision ?? state.deletedRevision ?? 0) === base) return { ok: false, ...state, quotaExceeded: true, usedBytes: await this.usedBytes(userId) };
+    return { ok: false, ...state };
+  }
+
+  /** Deletes the document only at `revision`, so a delete never discards a newer save. */
+  async delete(userId: string, id: string, revision: number, now: number): Promise<PutResult> {
+    const row = await this.db.prepare('DELETE FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ? RETURNING object_key').bind(userId, id, revision).first<{ object_key: string }>();
+    if (!row) {
+      const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
+      return { ok: false, revision: current?.revision ?? null };
+    }
+    await this.sweep(now, 0, 10);
+    return { ok: true, revision };
+  }
+
+  /** The document's current revision, or, when it is absent, the revision it was deleted at. */
+  private async docState(userId: string, id: string): Promise<{ revision: number | null; deletedRevision?: number }> {
+    const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
+    if (current) return { revision: current.revision };
+    const tombstone = await this.db.prepare('SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
+    return tombstone ? { revision: null, deletedRevision: tombstone.revision } : { revision: null };
+  }
+
+  /**
+   * Removes claimed R2 objects that no row uses: those claimed before `now - minAgeMs`, which
+   * leaves in-flight uploads alone. A row is dropped only after R2 confirms the delete, so a
+   * failure is retried by the next sweep. Two D1 queries per call. Returns how many were removed.
+   */
+  async sweep(now: number, minAgeMs: number, limit: number): Promise<number> {
+    try {
+      // Selecting and fencing are one statement: a fenced claim (since = -1) can no longer be taken
+      // by a write, so nothing selected here can become a live document's object meanwhile.
+      const { results } = await this.db
+        .prepare(
+          'UPDATE account_orphans SET since = -1 WHERE object_key IN (SELECT object_key FROM account_orphans WHERE since <= ? AND object_key NOT IN (SELECT object_key FROM account_docs) LIMIT ?) RETURNING object_key',
+        )
+        .bind(minAgeMs === 0 ? 0 : now - minAgeMs, limit)
+        .all<{ object_key: string }>();
+      if (results.length === 0) return 0;
+      const keys = results.map((row) => row.object_key);
+      await this.objects.delete(keys);
+      await this.db.prepare('DELETE FROM account_orphans WHERE object_key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(keys)).run();
+      return keys.length;
+    } catch {
+      return 0; // Left for the scheduled cleanup.
+    }
+  }
+
+  private async release(objectKey: string): Promise<void> {
+    try {
+      await this.objects.delete(objectKey);
+      await this.db.prepare('DELETE FROM account_orphans WHERE object_key = ? AND object_key NOT IN (SELECT object_key FROM account_docs)').bind(objectKey).run();
+    } catch {
+      // Still claimed: the scheduled cleanup removes it once it is old enough.
+    }
+  }
+}

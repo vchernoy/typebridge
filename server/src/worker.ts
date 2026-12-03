@@ -2,6 +2,8 @@
 
 import { handle, parseConfig, type Limiter } from './api';
 import { jwksSource, parseAuthConfig, type KeySource } from './auth';
+import { parseAccountConfig } from './account-api';
+import { AccountStore } from './account-store';
 import { CloudflareStore, type D1Like, type R2Like } from './store';
 
 interface RateLimitBinding {
@@ -36,7 +38,12 @@ function keysFor(issuer: string): KeySource {
 
 /** R2 deletes up to 1,000 keys per call. */
 export const CLEANUP_BATCH = 500;
+/**
+ * A Free-plan Worker invocation may make 50 D1 queries. Short-link cleanup takes 3 per round and
+ * account cleanup 2, so 10 + 5 rounds stay within 40.
+ */
 export const CLEANUP_ROUNDS = 10;
+export const ACCOUNT_CLEANUP_ROUNDS = 5;
 
 const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 
@@ -54,7 +61,10 @@ export default {
     const config = parseConfig(env as unknown as Record<string, unknown>);
     const authConfig = parseAuthConfig(env as unknown as Record<string, unknown>);
     const auth = authConfig.issuer ? { config: authConfig, keys: keysFor(authConfig.issuer) } : undefined;
-    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth });
+    const account = auth
+      ? { store: new AccountStore(env.DB, env.BLOBS, () => Array.from(randomBytes(8), (b) => b.toString(16).padStart(2, '0')).join('')), config: parseAccountConfig(env as unknown as Record<string, unknown>) }
+      : undefined;
+    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth, account });
   },
 
   /**
@@ -66,6 +76,11 @@ export default {
     const store = new CloudflareStore(env.DB, env.BLOBS);
     for (let round = 0; round < CLEANUP_ROUNDS; round++) {
       if ((await store.deleteExpired(Date.now(), CLEANUP_BATCH)) < CLEANUP_BATCH) break;
+    }
+    // Account objects whose delete failed, or uploads abandoned for over an hour (#435).
+    const accounts = new AccountStore(env.DB, env.BLOBS, () => '');
+    for (let round = 0; round < ACCOUNT_CLEANUP_ROUNDS; round++) {
+      if ((await accounts.sweep(Date.now(), 3_600_000, CLEANUP_BATCH)) < CLEANUP_BATCH) break;
     }
   },
 };
