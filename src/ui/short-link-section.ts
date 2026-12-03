@@ -177,11 +177,17 @@ export function createShortLinkSection(deps: { longUrl: () => string; base: () =
     status.textContent = 'Uploading encrypted copy…';
     const expires: ShortExpiry = expiry.value === 'never' ? 'never' : Number(expiry.value);
     const outcome = await createShortLink({ payload, base: deps.base(), expires, ownerKey: readOwnerKey() || undefined });
-    if (current !== generation) return;
+    // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
+    // delete token first, and delete it outright if the token cannot be kept (#431 review).
+    const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
+    if (current !== generation) {
+      if (outcome.ok && !kept) void deleteShortLink(outcome.id, outcome.deleteToken);
+      renderMade();
+      return;
+    }
     create.disabled = false;
     if (!outcome.ok) { status.textContent = FAILURES[outcome.reason]; return; }
     made = { id: outcome.id, deleteToken: outcome.deleteToken };
-    const kept = rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
     link.value = outcome.url;
     result.hidden = false;
     status.textContent = `Short link ready. ${describeExpiry(outcome.expiresAt)}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;

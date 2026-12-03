@@ -156,6 +156,44 @@ test('the Share dialog still opens when the browser refuses site storage', async
   await expect(page.locator('#share-short-status')).toHaveText('Short link deleted. It no longer opens.');
 });
 
+test('an upload that finishes after an option change stays deletable', async ({ page, context }) => {
+  const api = await serveApi(context);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await context.route(`${API_HOST}/api/v1/s?**`, async (route) => { await held; await route.fallback(); });
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Uploading encrypted copy…');
+  await dialog(page).locator('#share-options-toggle').click();
+  await dialog(page).locator('#share-edit').uncheck();
+  release();
+  await expect(page.locator('#share-short-made-toggle')).toHaveText('Short links made in this browser (1)');
+  await expect(page.locator('#share-short-url')).toBeHidden();
+  expect(api.store.rows.size).toBe(1);
+});
+
+test('the /s/ page acts only on the link currently in the address bar', async ({ page, context }) => {
+  await serveApi(context);
+  await openShare(page, 'первый документ');
+  const first = await makeShortLink(page);
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-made-toggle')).toHaveText('Short links made in this browser (2)');
+  const reader = await context.newPage();
+  // Hold the first download until the second link has been opened in the same tab.
+  const firstId = new URL(first).hash.slice(1, 11);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await context.route(`${API_HOST}/api/v1/s/${firstId}`, async (route) => { await held; await route.fallback(); });
+  await reader.goto(first, { waitUntil: 'commit' });
+  await reader.evaluate(() => { location.hash = '#nonsense'; });
+  await expect(reader.locator('#short-message')).toContainText('incomplete or damaged');
+  release();
+  await reader.waitForTimeout(500);
+  await expect(reader).toHaveURL(/\/s\/#nonsense$/);
+  await expect(reader.locator('#short-message')).toContainText('incomplete or damaged');
+});
+
 test('a wrong owner key is reported, not silently ignored', async ({ page, context }) => {
   await serveApi(context);
   await page.addInitScript(() => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', 'wrong'));
