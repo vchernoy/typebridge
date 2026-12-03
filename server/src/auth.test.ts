@@ -89,6 +89,32 @@ describe('session tokens (#435)', () => {
     expect(fetched).toHaveLength(3);
   });
 
+  it('shares one JWKS fetch between concurrent requests and backs off after a failure', async () => {
+    let clock = NOW;
+    let calls = 0;
+    let fail = true;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { jwk } = await keyPair('k1');
+    const fetchImpl = (async () => {
+      calls += 1;
+      await gate;
+      return fail ? new Response('down', { status: 503 }) : new Response(JSON.stringify({ keys: [jwk] }));
+    }) as unknown as typeof fetch;
+    const source = jwksSource(ISSUER, fetchImpl, () => clock);
+    const burst = Array.from({ length: 20 }, () => source.keys(false).catch(() => 'failed'));
+    release();
+    expect(await Promise.all(burst)).toEqual(Array(20).fill('failed'));
+    expect(calls).toBe(1);
+    // While the issuer is down, requests fail without asking it again.
+    await expect(source.keys(false)).rejects.toThrow();
+    expect(calls).toBe(1);
+    clock += 10_001;
+    fail = false;
+    expect(await source.keys(false)).toEqual([jwk]);
+    expect(calls).toBe(2);
+  });
+
   it('reads bearer tokens and configuration', () => {
     expect(bearerToken(new Request('https://x.test', { headers: { Authorization: 'Bearer a.b.c' } }))).toBe('a.b.c');
     expect(bearerToken(new Request('https://x.test', { headers: { Authorization: 'Bearer owner-key' } }))).toBeUndefined();
@@ -96,6 +122,8 @@ describe('session tokens (#435)', () => {
       issuer: ISSUER, authorizedParties: ['https://typebridge.net'], allowedUsers: ['user_a', 'user_b'],
     });
     expect(parseAuthConfig({}).issuer).toBe('');
+    // Without any origin setting, tokens from the API's default origin are accepted.
+    expect(parseAuthConfig({}).authorizedParties).toEqual(['https://typebridge.net']);
   });
 });
 
