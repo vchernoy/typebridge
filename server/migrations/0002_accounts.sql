@@ -2,10 +2,15 @@
 -- the server cannot read a document, its title or any key.
 
 -- The user's master key, wrapped once per unlock method (recovery code, passkey, passphrase).
+-- key_id is a random id the browser gives the master key: every method of a user must wrap the
+-- same key, so two devices setting up an account at once cannot leave wrappers of two keys.
+-- version makes replacing a wrapper compare-and-set.
 CREATE TABLE account_keys (
   user_id TEXT NOT NULL,
   method TEXT NOT NULL,
+  key_id TEXT NOT NULL,
   wrapped TEXT NOT NULL,
+  version INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, method)
 );

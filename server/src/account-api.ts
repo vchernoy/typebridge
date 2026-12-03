@@ -67,6 +67,9 @@ async function readJson(ctx: AccountContext, max: number): Promise<Record<string
   }
 }
 
+/** The browser's random id for the user's master key. */
+const KEY_ID = /^[A-Za-z0-9_-]{16,64}$/;
+
 const revisionParam = (raw: string | null) => (raw !== null && /^(0|[1-9][0-9]{0,8})$/.test(raw) ? Number(raw) : undefined);
 
 export async function handleAccount(ctx: AccountContext, method: string, path: string[], url: URL): Promise<Response> {
@@ -78,22 +81,28 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
     if (item === undefined) {
       if (method !== 'GET') return ctx.reply(405, { error: 'method_not_allowed' });
       const keys = await store.keys(userId);
-      return ctx.reply(200, { keys: keys.map((key) => ({ method: key.method, wrapped: JSON.parse(key.wrapped) as unknown })) });
+      return ctx.reply(200, { keys: keys.map((key) => ({ method: key.method, keyId: key.key_id, version: key.version, wrapped: JSON.parse(key.wrapped) as unknown })) });
     }
     if (!(UNLOCK_METHODS as readonly string[]).includes(item)) return ctx.reply(404, { error: 'not_found' });
     const unlock = item as UnlockMethod;
     if (method === 'PUT') {
-      const body = await readJson(ctx, WRAPPED_MAX + 64);
+      const base = revisionParam(url.searchParams.get('base'));
+      if (base === undefined) return ctx.reply(400, { error: 'bad_revision' });
+      const body = await readJson(ctx, WRAPPED_MAX + 256);
       if (body === 'too-large') return ctx.reply(413, { error: 'too_large' });
+      const keyId = body && typeof body.keyId === 'string' && KEY_ID.test(body.keyId) ? body.keyId : undefined;
       const wrapped = body && body.wrapped && typeof body.wrapped === 'object' && (body.wrapped as { method?: unknown }).method === unlock ? envelope(body.wrapped, WRAPPED_MAX) : undefined;
-      if (!wrapped) return ctx.reply(400, { error: 'bad_key' });
-      await store.putKey(userId, unlock, wrapped, ctx.now());
-      return ctx.reply(204);
+      if (!wrapped || !keyId) return ctx.reply(400, { error: 'bad_key' });
+      const result = await store.putKey(userId, unlock, keyId, wrapped, base, ctx.now());
+      return result.ok ? ctx.reply(200, { version: result.version }) : ctx.reply(409, { error: 'conflict', version: result.version, keyId: result.keyId });
     }
     if (method === 'DELETE') {
-      const result = await store.deleteKey(userId, unlock);
-      if (result === 'last') return ctx.reply(409, { error: 'last_key' });
-      return result === 'deleted' ? ctx.reply(204) : ctx.reply(404, { error: 'not_found' });
+      const version = revisionParam(url.searchParams.get('version'));
+      if (version === undefined || version === 0) return ctx.reply(400, { error: 'bad_revision' });
+      const result = await store.deleteKey(userId, unlock, version);
+      if (result.ok) return ctx.reply(204);
+      if ('last' in result) return ctx.reply(409, { error: 'last_key' });
+      return result.version === null ? ctx.reply(404, { error: 'not_found' }) : ctx.reply(409, { error: 'conflict', version: result.version, keyId: result.keyId });
     }
     return ctx.reply(405, { error: 'method_not_allowed' });
   }

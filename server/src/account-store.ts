@@ -17,6 +17,16 @@ export interface AccountDoc {
   updatedAt: number;
 }
 
+export interface KeyRow {
+  method: UnlockMethod;
+  key_id: string;
+  version: number;
+  wrapped: string;
+}
+
+/** On a conflict: the method's current version (null if absent) and the account's key id. */
+export type KeyResult = { ok: true; version: number } | { ok: false; version: number | null; keyId: string | null };
+
 export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; quotaExceeded?: true; usedBytes?: number; expired?: true };
 
 interface DocRow {
@@ -45,27 +55,47 @@ export class AccountStore {
     private readonly randomSuffix: () => string,
   ) {}
 
-  async keys(userId: string): Promise<{ method: UnlockMethod; wrapped: string }[]> {
-    const { results } = await this.db.prepare('SELECT method, wrapped FROM account_keys WHERE user_id = ? ORDER BY method').bind(userId).all<{ method: UnlockMethod; wrapped: string }>();
+  async keys(userId: string): Promise<KeyRow[]> {
+    const { results } = await this.db.prepare('SELECT method, key_id, version, wrapped FROM account_keys WHERE user_id = ? ORDER BY method').bind(userId).all<KeyRow>();
     return results;
   }
 
-  async putKey(userId: string, method: UnlockMethod, wrapped: string, now: number): Promise<void> {
-    await this.db
-      .prepare('INSERT INTO account_keys (user_id, method, wrapped, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, method) DO UPDATE SET wrapped = excluded.wrapped, updated_at = excluded.updated_at')
-      .bind(userId, method, wrapped, now)
-      .run();
+  /**
+   * Stores the master key wrapped for one unlock method. `base` 0 adds the method; otherwise the
+   * stored version must still be `base`. Either way every other method must wrap the same key
+   * (`keyId`), so the first device to set up an account wins and a second gets a conflict.
+   */
+  async putKey(userId: string, method: UnlockMethod, keyId: string, wrapped: string, base: number, now: number): Promise<KeyResult> {
+    const sameKey = 'NOT EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND method <> ? AND key_id <> ?)';
+    const won =
+      base === 0
+        ? await this.db
+            .prepare(`INSERT INTO account_keys (user_id, method, key_id, wrapped, version, updated_at) SELECT ?, ?, ?, ?, 1, ? WHERE ${sameKey} ON CONFLICT (user_id, method) DO NOTHING RETURNING version`)
+            .bind(userId, method, keyId, wrapped, now, userId, method, keyId)
+            .first<{ version: number }>()
+        : await this.db
+            .prepare(`UPDATE account_keys SET key_id = ?, wrapped = ?, version = version + 1, updated_at = ? WHERE user_id = ? AND method = ? AND version = ? AND ${sameKey} RETURNING version`)
+            .bind(keyId, wrapped, now, userId, method, base, userId, method, keyId)
+            .first<{ version: number }>();
+    if (won) return { ok: true, version: won.version };
+    return { ok: false, ...(await this.keyState(userId, method)) };
   }
 
-  /** Removes one unlock method; refuses to remove the last one, which would lose every document. */
-  async deleteKey(userId: string, method: UnlockMethod): Promise<'deleted' | 'missing' | 'last'> {
+  /** Removes one unlock method at `version`; refuses to remove the last one, which would lose every document. */
+  async deleteKey(userId: string, method: UnlockMethod, version: number): Promise<KeyResult | { ok: false; last: true }> {
     const row = await this.db
-      .prepare('DELETE FROM account_keys WHERE user_id = ? AND method = ? AND (SELECT COUNT(*) FROM account_keys WHERE user_id = ?) > 1 RETURNING method')
-      .bind(userId, method, userId)
-      .first<{ method: string }>();
-    if (row) return 'deleted';
-    const exists = await this.db.prepare('SELECT 1 AS one FROM account_keys WHERE user_id = ? AND method = ?').bind(userId, method).first();
-    return exists ? 'last' : 'missing';
+      .prepare('DELETE FROM account_keys WHERE user_id = ? AND method = ? AND version = ? AND (SELECT COUNT(*) FROM account_keys WHERE user_id = ?) > 1 RETURNING version')
+      .bind(userId, method, version, userId)
+      .first<{ version: number }>();
+    if (row) return { ok: true, version: row.version };
+    const state = await this.keyState(userId, method);
+    if (state.version === version) return { ok: false, last: true };
+    return { ok: false, ...state };
+  }
+
+  private async keyState(userId: string, method: UnlockMethod): Promise<{ version: number | null; keyId: string | null }> {
+    const rows = await this.keys(userId);
+    return { version: rows.find((row) => row.method === method)?.version ?? null, keyId: rows[0]?.key_id ?? null };
   }
 
   async list(userId: string): Promise<AccountDoc[]> {
