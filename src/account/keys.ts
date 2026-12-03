@@ -1,0 +1,179 @@
+/**
+ * End-to-end keys for documents kept in an account (#435, slice 3). Nothing here talks to a
+ * server or touches the DOM: it makes, wraps and unwraps keys, and encrypts documents, so
+ * that the server only ever stores ciphertext and wrapped keys.
+ *
+ * - Every document has its own random document key (DK).
+ * - Every user has one random master key (MK) that wraps each DK.
+ * - MK is stored only wrapped, once per unlock method: a recovery code, a passkey PRF output,
+ *   or an optional passphrase. Losing every unlock method loses the documents, by design.
+ *
+ * Envelopes are versioned JSON-safe objects so the wire format can change later.
+ */
+
+const AES = { name: 'AES-GCM', length: 256 } as const;
+const IV_BYTES = 12;
+const SALT_BYTES = 16;
+/** PBKDF2-SHA256 iterations for passphrases (OWASP 2023 guidance); WebCrypto has no Argon2. */
+export const PASSPHRASE_ITERATIONS = 600_000;
+/** Recovery codes carry 160 random bits, written as 32 Crockford base32 characters. */
+const RECOVERY_BYTES = 20;
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+export type UnlockMethod = 'recovery-code' | 'passkey-prf' | 'passphrase';
+
+/** MK wrapped by one unlock method. `iterations` is present for passphrases only. */
+export interface WrappedMasterKey {
+  v: 1;
+  method: UnlockMethod;
+  salt: string;
+  iv: string;
+  ct: string;
+  iterations?: number;
+}
+
+/** A key or document encrypted with AES-256-GCM. */
+export interface Sealed {
+  v: 1;
+  iv: string;
+  ct: string;
+}
+
+/** Thrown when a code, passphrase, passkey or key does not open an envelope. */
+export class WrongKeyError extends Error {
+  constructor() {
+    super('This key does not open it');
+    this.name = 'WrongKeyError';
+  }
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
+  if (!/^[A-Za-z0-9_-]*$/.test(value)) throw new Error('Not base64url');
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '=='.slice(0, (4 - (value.length % 4)) % 4);
+  return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+}
+
+const random = (length: number): Uint8Array<ArrayBuffer> => crypto.getRandomValues(new Uint8Array(length));
+
+async function seal(key: CryptoKey, plain: Uint8Array<ArrayBuffer>, aad: string): Promise<{ iv: string; ct: string }> {
+  const iv = random(IV_BYTES);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(aad) }, key, plain);
+  return { iv: toBase64Url(iv), ct: toBase64Url(new Uint8Array(ct)) };
+}
+
+async function open(key: CryptoKey, iv: string, ct: string, aad: string): Promise<Uint8Array<ArrayBuffer>> {
+  try {
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64Url(iv), additionalData: new TextEncoder().encode(aad) }, key, fromBase64Url(ct));
+    return new Uint8Array(plain);
+  } catch {
+    throw new WrongKeyError();
+  }
+}
+
+/** A raw 256-bit key, extractable so it can be wrapped. */
+async function importRaw(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', raw, AES, true, ['encrypt', 'decrypt']);
+}
+
+/** A fresh random key: the master key or a document key. */
+export async function generateKey(): Promise<CryptoKey> {
+  return crypto.subtle.generateKey(AES, true, ['encrypt', 'decrypt']);
+}
+
+/** A recovery code to show once: 32 characters in groups of four, e.g. `7K2Q-…`. */
+export function generateRecoveryCode(): string {
+  const bytes = random(RECOVERY_BYTES);
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += CROCKFORD[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  return out.match(/.{4}/g)!.join('-');
+}
+
+/** Accepts what people type: any case, spaces or dashes, and O/I/L for 0/1/1. */
+export function normalizeRecoveryCode(code: string): string {
+  const cleaned = code.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  if (!/^[0-9A-HJKMNP-TV-Z]{32}$/.test(cleaned)) throw new WrongKeyError();
+  return cleaned;
+}
+
+/** The key that wraps MK for one unlock method. High-entropy secrets use HKDF; passphrases PBKDF2. */
+async function wrappingKey(method: UnlockMethod, secret: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>, iterations?: number): Promise<CryptoKey> {
+  const info = new TextEncoder().encode(`typebridge mk-wrap v1 ${method}`);
+  if (method === 'passphrase') {
+    const base = await crypto.subtle.importKey('raw', secret, 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iterations ?? PASSPHRASE_ITERATIONS }, base, AES, false, ['encrypt', 'decrypt']);
+  }
+  const base = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info }, base, AES, false, ['encrypt', 'decrypt']);
+}
+
+function secretBytes(method: UnlockMethod, secret: string | Uint8Array): Uint8Array<ArrayBuffer> {
+  if (method === 'recovery-code') {
+    if (typeof secret !== 'string') throw new TypeError('A recovery code is a string');
+    return new TextEncoder().encode(normalizeRecoveryCode(secret));
+  }
+  if (method === 'passphrase') {
+    if (typeof secret !== 'string') throw new TypeError('A passphrase is a string');
+    if (secret.normalize('NFC').length < 12) throw new RangeError('Use a passphrase of at least 12 characters');
+    return new TextEncoder().encode(secret.normalize('NFC'));
+  }
+  if (!(secret instanceof Uint8Array) || secret.length < 32) throw new TypeError('A passkey PRF output is at least 32 bytes');
+  return new Uint8Array(secret);
+}
+
+/** Wrap MK for one unlock method. The passkey method takes the WebAuthn PRF output bytes. */
+export async function wrapMasterKey(masterKey: CryptoKey, method: UnlockMethod, secret: string | Uint8Array): Promise<WrappedMasterKey> {
+  const salt = random(SALT_BYTES);
+  const iterations = method === 'passphrase' ? PASSPHRASE_ITERATIONS : undefined;
+  const key = await wrappingKey(method, secretBytes(method, secret), salt, iterations);
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', masterKey));
+  const sealed = await seal(key, raw, `mk:${method}`);
+  return { v: 1, method, salt: toBase64Url(salt), ...sealed, ...(iterations ? { iterations } : {}) };
+}
+
+/** Unwrap MK; throws WrongKeyError when the secret does not match. */
+export async function unwrapMasterKey(wrapped: WrappedMasterKey, secret: string | Uint8Array): Promise<CryptoKey> {
+  if (wrapped.v !== 1) throw new Error('Unsupported key version');
+  if (wrapped.method === 'passphrase' && (!wrapped.iterations || wrapped.iterations < 100_000)) throw new Error('Unsupported key parameters');
+  const key = await wrappingKey(wrapped.method, secretBytes(wrapped.method, secret), fromBase64Url(wrapped.salt), wrapped.iterations);
+  return importRaw(await open(key, wrapped.iv, wrapped.ct, `mk:${wrapped.method}`));
+}
+
+/** Wrap a document key with MK, bound to the document id so it cannot be moved to another one. */
+export async function wrapDocumentKey(masterKey: CryptoKey, documentKey: CryptoKey, documentId: string): Promise<Sealed> {
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', documentKey));
+  return { v: 1, ...(await seal(masterKey, raw, `dk:${documentId}`)) };
+}
+
+export async function unwrapDocumentKey(masterKey: CryptoKey, wrapped: Sealed, documentId: string): Promise<CryptoKey> {
+  if (wrapped.v !== 1) throw new Error('Unsupported key version');
+  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, `dk:${documentId}`));
+}
+
+/**
+ * Encrypt a document's fields with its DK. Bound to the document id and revision, so the server
+ * cannot swap one document or revision for another without the browser noticing.
+ */
+export async function sealDocument(documentKey: CryptoKey, documentId: string, revision: number, value: unknown): Promise<Sealed> {
+  const plain = new TextEncoder().encode(JSON.stringify(value));
+  return { v: 1, ...(await seal(documentKey, plain, `doc:${documentId}:${revision}`)) };
+}
+
+export async function openDocument<T = unknown>(documentKey: CryptoKey, documentId: string, revision: number, sealed: Sealed): Promise<T> {
+  if (sealed.v !== 1) throw new Error('Unsupported document version');
+  return JSON.parse(new TextDecoder().decode(await open(documentKey, sealed.iv, sealed.ct, `doc:${documentId}:${revision}`))) as T;
+}
