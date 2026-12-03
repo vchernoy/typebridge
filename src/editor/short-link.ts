@@ -1,0 +1,224 @@
+/**
+ * Very short share links (#425): an encrypted copy of a compact `3.` share payload is uploaded to
+ * the short-link API (server/), and the link `/s/#<id>.<key>` carries only its id and key.
+ * The key is made in the browser and stays in the fragment, which browsers never send to a
+ * server, so the server stores ciphertext it cannot read.
+ *
+ * Blob: version byte (1) ‖ 12-byte IV ‖ AES-GCM-128 ciphertext of the payload's bytes. The
+ * plaintext is exactly the base64url-decoded part of a `3.` payload, so opening a short link
+ * reuses every check of decodeSharePayload. Nothing here runs unless someone asks for a short
+ * link or opens one.
+ */
+
+export const SHORT_BLOB_VERSION = 1;
+const IV_BYTES = 12;
+const KEY_BYTES = 16;
+const TAG_BYTES = 16;
+const ID_PATTERN = /^[0-9A-Za-z]{10}$/;
+const KEY_PATTERN = /^[A-Za-z0-9_-]{22}$/;
+/** localStorage key for the site owner's key (the owner may make links that never expire). */
+export const OWNER_KEY_STORAGE = 'typebridge.shortLinkOwnerKey.v1';
+/** localStorage key for the delete tokens of short links made in this browser. */
+export const CREATED_SHORT_LINKS_STORAGE = 'typebridge.shortLinks.v1';
+
+/** Expiry choices for everyone, in days; must match FREE_EXPIRY_DAYS on the server. */
+export const FREE_EXPIRY_DAYS = [1, 3, 7] as const;
+export const DEFAULT_EXPIRY_DAYS = 3;
+export type ShortExpiry = number | 'never';
+
+/** The API base, e.g. https://api.typebridge.net/api/v1. Empty until the API is deployed: then no short-link UI is shown. */
+export const SHORT_LINK_API: string = (import.meta.env.VITE_SHORT_LINK_API as string | undefined) ?? '';
+
+export function shortLinksAvailable(api = SHORT_LINK_API): boolean {
+  return api !== '';
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(value: string): Uint8Array<ArrayBuffer> | undefined {
+  if (!/^[A-Za-z0-9_-]*$/.test(value) || value.length % 4 === 1) return undefined;
+  try {
+    const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4));
+    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  } catch {
+    return undefined;
+  }
+}
+
+async function importKey(raw: Uint8Array<ArrayBuffer>, usage: 'encrypt' | 'decrypt'): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, [usage]);
+}
+
+/** Encrypts with a fresh random key; returns the blob and the key for the link. */
+export async function encryptShort(plain: Uint8Array<ArrayBuffer>): Promise<{ blob: Uint8Array<ArrayBuffer>; key: string }> {
+  const raw = crypto.getRandomValues(new Uint8Array(KEY_BYTES));
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await importKey(raw, 'encrypt'), plain));
+  const blob = new Uint8Array(1 + IV_BYTES + sealed.length);
+  blob[0] = SHORT_BLOB_VERSION;
+  blob.set(iv, 1);
+  blob.set(sealed, 1 + IV_BYTES);
+  return { blob, key: toBase64Url(raw) };
+}
+
+export type DecryptFailure = 'version' | 'damaged';
+
+/** Decrypts a blob; a wrong key and a tampered blob both fail AES-GCM authentication ('damaged'). */
+export async function decryptShort(blob: Uint8Array<ArrayBuffer>, key: string): Promise<Uint8Array<ArrayBuffer> | DecryptFailure> {
+  if (blob.length < 1 + IV_BYTES + TAG_BYTES) return 'damaged';
+  if (blob[0] !== SHORT_BLOB_VERSION) return 'version';
+  const raw = KEY_PATTERN.test(key) ? fromBase64Url(key) : undefined;
+  if (!raw || raw.length !== KEY_BYTES) return 'damaged';
+  try {
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: blob.slice(1, 1 + IV_BYTES) }, await importKey(raw, 'decrypt'), blob.slice(1 + IV_BYTES));
+    return new Uint8Array(plain);
+  } catch {
+    return 'damaged';
+  }
+}
+
+/** `#<id>.<key>` → its parts, or undefined when the fragment is not a short link. */
+export function parseShortFragment(hash: string): { id: string; key: string } | undefined {
+  const fragment = hash.startsWith('#') ? hash.slice(1) : hash;
+  const dot = fragment.indexOf('.');
+  if (dot < 0) return undefined;
+  const id = fragment.slice(0, dot);
+  const key = fragment.slice(dot + 1);
+  return ID_PATTERN.test(id) && KEY_PATTERN.test(key) ? { id, key } : undefined;
+}
+
+/** The short link for the site root `base`. */
+export function shortUrl(base: string, id: string, key: string): string {
+  const url = new URL('s/', base);
+  url.hash = `${id}.${key}`;
+  return url.toString();
+}
+
+export type CreateFailure = 'not-compact' | 'too-large' | 'rate-limited' | 'owner-key' | 'expiry' | 'offline' | 'failed';
+export type CreatedShort = { ok: true; url: string; id: string; deleteToken: string; expiresAt: number | null };
+
+type Fetch = typeof fetch;
+
+/** Uploads an encrypted copy of a `3.` share payload. Only called on an explicit Short link action. */
+export async function createShortLink(
+  options: { payload: string; base: string; expires: ShortExpiry; ownerKey?: string; api?: string },
+  fetchImpl: Fetch = fetch,
+): Promise<CreatedShort | { ok: false; reason: CreateFailure }> {
+  const api = options.api ?? SHORT_LINK_API;
+  if (!options.payload.startsWith('3.')) return { ok: false, reason: 'not-compact' };
+  const plain = fromBase64Url(options.payload.slice(2));
+  if (!plain || plain.length === 0) return { ok: false, reason: 'not-compact' };
+  const { blob, key } = await encryptShort(plain);
+  const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
+  if (options.ownerKey) headers.Authorization = `Bearer ${options.ownerKey}`;
+  let response: Response;
+  try {
+    response = await fetchImpl(`${api}/s?expires=${encodeURIComponent(String(options.expires))}`, {
+      method: 'POST',
+      body: blob,
+      headers,
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    });
+  } catch {
+    return { ok: false, reason: 'offline' };
+  }
+  if (response.status === 413) return { ok: false, reason: 'too-large' };
+  if (response.status === 429) return { ok: false, reason: 'rate-limited' };
+  if (response.status === 401) return { ok: false, reason: 'owner-key' };
+  if (response.status === 400) {
+    const error = await response.json().then((body: { error?: string }) => body.error, () => undefined);
+    return { ok: false, reason: error === 'expiry_not_allowed' || error === 'bad_expiry' ? 'expiry' : 'failed' };
+  }
+  if (response.status !== 201) return { ok: false, reason: 'failed' };
+  const body = (await response.json().catch(() => undefined)) as { id?: unknown; deleteToken?: unknown; expiresAt?: unknown } | undefined;
+  if (!body || typeof body.id !== 'string' || !ID_PATTERN.test(body.id) || typeof body.deleteToken !== 'string') return { ok: false, reason: 'failed' };
+  const expiresAt = typeof body.expiresAt === 'number' ? body.expiresAt : null;
+  return { ok: true, url: shortUrl(options.base, body.id, key), id: body.id, deleteToken: body.deleteToken, expiresAt };
+}
+
+export type OpenFailure = 'missing' | 'expired' | 'offline' | 'version' | 'damaged' | 'failed';
+
+/** Fetches and decrypts a short link; resolves to the `3.` payload it carries. */
+export async function openShortLink(
+  link: { id: string; key: string },
+  options: { api?: string } = {},
+  fetchImpl: Fetch = fetch,
+): Promise<{ ok: true; payload: string } | { ok: false; reason: OpenFailure }> {
+  const api = options.api ?? SHORT_LINK_API;
+  if (!api) return { ok: false, reason: 'failed' };
+  let response: Response;
+  try {
+    response = await fetchImpl(`${api}/s/${link.id}`, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+  } catch {
+    return { ok: false, reason: 'offline' };
+  }
+  if (response.status === 404) return { ok: false, reason: 'missing' };
+  if (response.status === 410) return { ok: false, reason: 'expired' };
+  if (response.status !== 200) return { ok: false, reason: 'failed' };
+  const plain = await decryptShort(new Uint8Array(await response.arrayBuffer()), link.key);
+  if (typeof plain === 'string') return { ok: false, reason: plain };
+  return { ok: true, payload: `3.${toBase64Url(plain)}` };
+}
+
+/** Deletes a short link made in this browser. */
+export async function deleteShortLink(id: string, deleteToken: string, options: { api?: string } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
+  try {
+    const response = await fetchImpl(`${options.api ?? SHORT_LINK_API}/s/${id}`, {
+      method: 'DELETE',
+      headers: { 'X-Delete-Token': deleteToken },
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    });
+    return response.status === 204;
+  } catch {
+    return false;
+  }
+}
+
+export function readOwnerKey(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): string {
+  try {
+    return storage?.getItem(OWNER_KEY_STORAGE) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function writeOwnerKey(value: string, storage: Pick<Storage, 'setItem' | 'removeItem'> | undefined = globalThis.localStorage): boolean {
+  try {
+    if (value === '') storage?.removeItem(OWNER_KEY_STORAGE);
+    else storage?.setItem(OWNER_KEY_STORAGE, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+type CreatedRecord = { id: string; deleteToken: string; expiresAt: number | null; createdAt: number };
+
+/** Keeps the delete token of a link made here, so it can be deleted later. No text or key is stored. */
+export function rememberCreatedShortLink(record: CreatedRecord, storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = globalThis.localStorage): void {
+  try {
+    const raw = storage?.getItem(CREATED_SHORT_LINKS_STORAGE);
+    const list = raw ? (JSON.parse(raw) as CreatedRecord[]) : [];
+    const kept = (Array.isArray(list) ? list : []).filter((item) => item && item.id !== record.id && (item.expiresAt === null || item.expiresAt > record.createdAt));
+    storage?.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify([...kept, record]));
+  } catch {
+    /* Deleting later is a convenience; the link works without it. */
+  }
+}
+
+export function forgetCreatedShortLink(id: string, storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = globalThis.localStorage): void {
+  try {
+    const raw = storage?.getItem(CREATED_SHORT_LINKS_STORAGE);
+    const list = raw ? (JSON.parse(raw) as CreatedRecord[]) : [];
+    if (Array.isArray(list)) storage?.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify(list.filter((item) => item?.id !== id)));
+  } catch {
+    /* Nothing to forget. */
+  }
+}

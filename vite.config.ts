@@ -128,6 +128,9 @@ self.addEventListener('fetch', event => {
       if (path.endsWith('/read.html') || path.endsWith('/read')) {
         return (await cache.match(HOME + 'read.html')) || Response.error();
       }
+      if (path === HOME + 's/' || path === HOME + 's/index.html') {
+        return (await cache.match(HOME + 's/index.html')) || Response.error();
+      }
       return (await cache.match(HOME + 'index.html')) || Response.error();
     }));
     return;
@@ -164,6 +167,8 @@ export default defineConfig({
         embed: 'embed.html',
         // Moving documents from the old address (#426).
         migrate: 'migrate.html',
+        // Short links (#425): /s/#<id>.<key>.
+        short: 's/index.html',
       },
     },
   },

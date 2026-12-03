@@ -1,0 +1,144 @@
+import { describe, expect, it } from 'vitest';
+import { handle, parseConfig, sha256Hex, type Deps } from '../../server/src/api';
+import { MemoryStore } from '../../server/src/store';
+import { decodeSharePayload, encodeSharePayload } from './share-link';
+import {
+  createShortLink, decryptShort, deleteShortLink, encryptShort, openShortLink, parseShortFragment, readOwnerKey,
+  rememberCreatedShortLink, forgetCreatedShortLink, shortLinksAvailable, shortUrl, writeOwnerKey, CREATED_SHORT_LINKS_STORAGE,
+} from './short-link';
+
+const API = 'https://api.typebridge.test/api/v1';
+const BASE = 'https://typebridge.net/';
+const OWNER_KEY = 'owner-key-for-tests-only';
+const DAY = 86_400_000;
+
+/** The real API handler behind a fetch, so client and server are tested together. */
+async function server() {
+  const store = new MemoryStore();
+  let now = Date.UTC(2026, 11, 3);
+  const deps: Deps = {
+    store,
+    config: parseConfig({ OWNER_KEY_SHA256: await sha256Hex(OWNER_KEY) }),
+    now: () => now,
+    randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
+  };
+  const requests: Request[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    requests.push(request.clone());
+    return handle(new Request(request, { headers: { ...Object.fromEntries(request.headers), Origin: 'https://typebridge.net' } }), deps);
+  }) as typeof fetch;
+  return { store, fetchImpl, requests, advance: (ms: number) => (now += ms) };
+}
+
+async function compactPayload(text: string): Promise<string> {
+  const encoded = await encodeSharePayload({ title: 'Заметка', text, format: 'markdown', view: 'rendered', edit: true }, { compact: true, inputSnapshots: true });
+  if (!encoded.ok) throw new Error('encode failed');
+  return encoded.payload;
+}
+
+describe('short links', () => {
+  it('round-trips a document through the API with a link of about 60 characters', async () => {
+    const { fetchImpl, requests, store } = await server();
+    const payload = await compactPayload('Привет, мир! '.repeat(500));
+    expect(payload.startsWith('3.')).toBe(true);
+    const made = await createShortLink({ payload, base: BASE, expires: 3, api: API }, fetchImpl);
+    if (!made.ok) throw new Error(made.reason);
+    expect(made.url.length).toBeLessThanOrEqual(60);
+    expect(made.url).toMatch(/^https:\/\/typebridge\.net\/s\/#[0-9A-Za-z]{10}\.[A-Za-z0-9_-]{22}$/);
+
+    const key = made.url.split('.').pop()!;
+    for (const request of requests) {
+      expect(request.url).not.toContain(key);
+      expect([...request.headers.values()].join(' ')).not.toContain(key);
+    }
+    // The server holds ciphertext only: neither the text nor the compressed payload is in it.
+    const stored = [...store.rows.values()][0].bytes;
+    const plain = Uint8Array.from(atob(payload.slice(2).replace(/-/g, '+').replace(/_/g, '/') + '=='.slice(0, (4 - ((payload.length - 2) % 4)) % 4)), (c) => c.charCodeAt(0));
+    expect(stored.length).toBe(1 + 12 + plain.length + 16);
+    expect(new TextDecoder().decode(stored)).not.toContain('Привет');
+
+    const link = parseShortFragment(new URL(made.url).hash)!;
+    const opened = await openShortLink(link, { api: API }, fetchImpl);
+    expect(opened).toEqual({ ok: true, payload });
+    const decoded = await decodeSharePayload(opened.ok ? opened.payload : undefined, { inputSnapshots: true });
+    expect(decoded.ok && decoded.document.title).toBe('Заметка');
+  });
+
+  it('explains missing, expired, deleted and wrongly keyed links', async () => {
+    const { fetchImpl, advance } = await server();
+    const made = await createShortLink({ payload: await compactPayload('text'), base: BASE, expires: 1, api: API }, fetchImpl);
+    if (!made.ok) throw new Error(made.reason);
+    const link = parseShortFragment(new URL(made.url).hash)!;
+    const otherKey = (await encryptShort(new Uint8Array([1]))).key;
+    expect(await openShortLink({ id: link.id, key: otherKey }, { api: API }, fetchImpl)).toEqual({ ok: false, reason: 'damaged' });
+    expect(await openShortLink({ id: 'AAAAAAAAAA', key: link.key }, { api: API }, fetchImpl)).toEqual({ ok: false, reason: 'missing' });
+    advance(DAY);
+    expect(await openShortLink(link, { api: API }, fetchImpl)).toEqual({ ok: false, reason: 'expired' });
+
+    const second = await createShortLink({ payload: await compactPayload('text'), base: BASE, expires: 7, api: API }, fetchImpl);
+    if (!second.ok) throw new Error(second.reason);
+    expect(await deleteShortLink(second.id, 'wrong', { api: API }, fetchImpl)).toBe(false);
+    expect(await deleteShortLink(second.id, second.deleteToken, { api: API }, fetchImpl)).toBe(true);
+    expect(await openShortLink(parseShortFragment(new URL(second.url).hash)!, { api: API }, fetchImpl)).toEqual({ ok: false, reason: 'missing' });
+    const offline = (async () => { throw new TypeError('offline'); }) as typeof fetch;
+    expect(await openShortLink(link, { api: API }, offline)).toEqual({ ok: false, reason: 'offline' });
+  });
+
+  it('allows never only with the owner key', async () => {
+    const { fetchImpl } = await server();
+    const payload = await compactPayload('text');
+    expect(await createShortLink({ payload, base: BASE, expires: 'never', api: API }, fetchImpl)).toEqual({ ok: false, reason: 'expiry' });
+    expect(await createShortLink({ payload, base: BASE, expires: 'never', ownerKey: 'wrong', api: API }, fetchImpl)).toEqual({ ok: false, reason: 'owner-key' });
+    const made = await createShortLink({ payload, base: BASE, expires: 'never', ownerKey: OWNER_KEY, api: API }, fetchImpl);
+    expect(made.ok && made.expiresAt).toBeNull();
+  });
+
+  it('refuses payloads that are not compact links, and too-large documents', async () => {
+    const { fetchImpl } = await server();
+    expect(await createShortLink({ payload: '1.abc', base: BASE, expires: 3, api: API }, fetchImpl)).toEqual({ ok: false, reason: 'not-compact' });
+    const huge = `3.${'A'.repeat(48_100)}`;
+    expect(await createShortLink({ payload: huge, base: BASE, expires: 3, api: API }, fetchImpl)).toEqual({ ok: false, reason: 'too-large' });
+  });
+
+  it('detects a tampered blob', async () => {
+    const { blob, key } = await encryptShort(new TextEncoder().encode('secret'));
+    expect(new TextDecoder().decode((await decryptShort(blob, key)) as Uint8Array)).toBe('secret');
+    const tampered = blob.slice();
+    tampered[tampered.length - 1] ^= 1;
+    expect(await decryptShort(tampered, key)).toBe('damaged');
+    const newer = blob.slice();
+    newer[0] = 2;
+    expect(await decryptShort(newer, key)).toBe('version');
+  });
+
+  it('is unavailable until an API is configured', () => {
+    expect(shortLinksAvailable('')).toBe(false);
+    expect(shortLinksAvailable(API)).toBe(true);
+  });
+
+  it('parses only well-formed fragments', () => {
+    const key = 'A'.repeat(22);
+    expect(parseShortFragment(`#k3Jd9QxP2a.${key}`)).toEqual({ id: 'k3Jd9QxP2a', key });
+    expect(shortUrl(BASE, 'k3Jd9QxP2a', key)).toBe(`https://typebridge.net/s/#k3Jd9QxP2a.${key}`);
+    for (const bad of ['', '#', '#doc=1.abc', `#short.${key}`, '#k3Jd9QxP2a.short', `#k3Jd9QxP2a.${key}x`]) {
+      expect(parseShortFragment(bad)).toBeUndefined();
+    }
+  });
+
+  it('keeps the owner key and delete tokens in local storage only', () => {
+    const map = new Map<string, string>();
+    const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v), removeItem: (k: string) => void map.delete(k) };
+    expect(readOwnerKey(storage)).toBe('');
+    expect(writeOwnerKey('abc', storage)).toBe(true);
+    expect(readOwnerKey(storage)).toBe('abc');
+    writeOwnerKey('', storage);
+    expect(readOwnerKey(storage)).toBe('');
+    rememberCreatedShortLink({ id: 'a', deleteToken: 't', expiresAt: 10, createdAt: 0 }, storage);
+    rememberCreatedShortLink({ id: 'b', deleteToken: 'u', expiresAt: null, createdAt: 20 }, storage);
+    // The expired record for "a" is dropped when "b" is added.
+    expect(JSON.parse(map.get(CREATED_SHORT_LINKS_STORAGE)!)).toEqual([{ id: 'b', deleteToken: 'u', expiresAt: null, createdAt: 20 }]);
+    forgetCreatedShortLink('b', storage);
+    expect(JSON.parse(map.get(CREATED_SHORT_LINKS_STORAGE)!)).toEqual([]);
+  });
+});

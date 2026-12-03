@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- The shared text is in the link's #fragment, which never reaches a server; links are not indexed. -->
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="no-referrer" />
+    <script>
+      (() => {
+        let choice = 'system';
+        try {
+          const saved = localStorage.getItem('typebridge.appearance.v1');
+          if (saved === 'light' || saved === 'dark') choice = saved;
+        } catch {
+          /* System remains usable when storage is blocked. */
+        }
+        document.documentElement.dataset.colorScheme =
+          choice === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : choice;
+        try {
+          const style = localStorage.getItem('typebridge.style.v1') ?? (localStorage.getItem('typebridge.sketch.v1') === 'on' ? 'sketch' : null);
+          if (['sketch', 'brutal', 'notebook', 'chalkboard'].includes(style)) document.documentElement.dataset.activeStyle = style;
+        } catch {
+          /* The plain look remains when storage is blocked. */
+        }
+      })();
+    </script>
+    <title>Short link · TypeBridge</title>
+    <meta name="theme-color" content="#3153e9" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  </head>
+  <body class="read-page">
+    <!-- Short links (#425): /s/#<id>.<key>. The key never leaves this page; only the id is fetched. -->
+    <main class="read-main">
+      <h1 id="short-title" class="read-title">Opening shared document…</h1>
+      <p id="short-message" class="read-text read-text--message" role="status" aria-live="polite"></p>
+    </main>
+    <footer class="read-footer">Written with <a href="/">TypeBridge</a></footer>
+    <script type="module" src="/src/read/short.ts"></script>
+  </body>
+</html>

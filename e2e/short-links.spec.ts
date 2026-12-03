@@ -1,0 +1,138 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { handle, parseConfig, sha256Hex, type Deps } from '../server/src/api';
+import { MemoryStore } from '../server/src/store';
+import { documentAction } from './settings-helpers';
+
+// Short links (#425): the dialog uploads an encrypted copy; /s/#<id>.<key> opens it. The real API
+// handler answers the test API host, so the browser talks to the same code that is deployed.
+const API_HOST = 'https://api.typebridge.test';
+const OWNER_KEY = 'owner-key-for-e2e-only';
+const DAY = 86_400_000;
+const dialog = (page: Page) => page.getByRole('dialog', { name: 'Share link', exact: true });
+
+async function serveApi(context: BrowserContext) {
+  const store = new MemoryStore();
+  let now = Date.now();
+  const deps: Deps = {
+    store,
+    config: parseConfig({ ALLOWED_ORIGIN: 'http://127.0.0.1:4173', OWNER_KEY_SHA256: await sha256Hex(OWNER_KEY) }),
+    now: () => now,
+    randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
+  };
+  const seen: { method: string; url: string; body: Buffer | null; headers: Record<string, string> }[] = [];
+  await context.route(`${API_HOST}/**`, async (route) => {
+    const request = route.request();
+    const body = request.postDataBuffer();
+    seen.push({ method: request.method(), url: request.url(), body, headers: await request.allHeaders() });
+    const response = await handle(new Request(request.url(), {
+      method: request.method(),
+      headers: await request.allHeaders(),
+      body: body && request.method() !== 'GET' ? new Uint8Array(body) : undefined,
+    }), deps);
+    await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+  });
+  return { store, seen, advance: (ms: number) => (now += ms) };
+}
+
+async function openShare(page: Page, text: string): Promise<void> {
+  await page.goto('/editor.html');
+  const field = page.locator('#editor');
+  await expect(field).toBeEnabled();
+  await page.locator('#draft-title').fill('Короткая ссылка');
+  await field.fill(text);
+  await documentAction(page, '#share-link');
+  await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
+}
+
+async function makeShortLink(page: Page, expiry?: string): Promise<string> {
+  await page.locator('#share-short-toggle').click();
+  if (expiry) await page.locator('#share-short-expiry').selectOption(expiry);
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready');
+  return page.locator('#share-short-url').inputValue();
+}
+
+test('a short link uploads only ciphertext and opens on another page', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await openShare(page, 'Привет из короткой ссылки');
+  // Opening the dialog sends nothing; only the explicit action does.
+  expect(api.seen).toEqual([]);
+  await expect(page.locator('#share-short-toggle')).toHaveText('Short link (uploads an encrypted copy)');
+  const link = await makeShortLink(page);
+  expect(link).toMatch(/^http:\/\/127\.0\.0\.1:4173\/s\/#[0-9A-Za-z]{10}\.[A-Za-z0-9_-]{22}$/);
+  await expect(page.locator('#share-short-status')).toContainText('Expires');
+
+  const key = link.split('.').pop()!;
+  expect(api.seen.map((request) => request.method)).toEqual(['POST']);
+  expect(api.seen[0].url).toBe(`${API_HOST}/api/v1/s?expires=3`);
+  expect(JSON.stringify(api.seen[0].headers)).not.toContain(key);
+  expect(api.seen[0].body!.toString('latin1')).not.toContain('Привет');
+  expect(api.store.rows.size).toBe(1);
+
+  const reader = await context.newPage();
+  await reader.goto(link);
+  await expect(reader).toHaveURL(/\/read\.html#doc=3\./);
+  await expect(reader.locator('#read-title')).toHaveText('Короткая ссылка');
+  await expect(reader.locator('#read-text')).toContainText('Привет из короткой ссылки');
+  const get = api.seen.find((request) => request.method === 'GET')!;
+  expect(get.url).not.toContain(key);
+});
+
+test('expired, deleted and damaged short links explain themselves', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await openShare(page, 'text');
+  const kept = await makeShortLink(page, '1');
+  const reader = await context.newPage();
+
+  const id = new URL(kept).hash.slice(1, 11);
+  await reader.goto(`/s/#${id}.${'A'.repeat(22)}`);
+  await expect(reader.locator('#short-message')).toContainText('could not be decrypted');
+  await reader.goto('/s/#nonsense');
+  await expect(reader.locator('#short-message')).toContainText('incomplete or damaged');
+
+  api.advance(DAY);
+  await reader.goto('about:blank');
+  await reader.goto(kept);
+  await expect(reader.locator('#short-message')).toContainText('has expired');
+
+  // Delete from the dialog: the link stops opening.
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready');
+  const deleted = await page.locator('#share-short-url').inputValue();
+  await page.locator('#share-short-delete').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Short link deleted. It no longer opens.');
+  await reader.goto('about:blank');
+  await reader.goto(deleted);
+  await expect(reader.locator('#short-message')).toContainText('does not exist');
+});
+
+test('Never appears only with an owner key, and changing options voids a made link', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days']);
+  await page.locator('#share-short-owner-toggle').click();
+  await page.locator('#share-short-owner-key').fill(OWNER_KEY);
+  await page.locator('#share-short-owner-save').click();
+  await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days', 'Never']);
+  await page.locator('#share-short-expiry').selectOption('never');
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Never expires.');
+  expect([...api.store.rows.values()][0].meta.expiresAt).toBeNull();
+  expect(api.seen[0].headers.authorization).toBe(`Bearer ${OWNER_KEY}`);
+  expect(await page.evaluate(() => localStorage.getItem('typebridge.shortLinkOwnerKey.v1'))).toBe(OWNER_KEY);
+
+  // A reader option changes the long link, so the short link made from the old one is withdrawn.
+  await dialog(page).locator('#share-options-toggle').click();
+  await dialog(page).locator('#share-edit').uncheck();
+  await expect(page.locator('#share-short-url')).toBeHidden();
+});
+
+test('a wrong owner key is reported, not silently ignored', async ({ page, context }) => {
+  await serveApi(context);
+  await page.addInitScript(() => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', 'wrong'));
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('owner key was not accepted');
+});

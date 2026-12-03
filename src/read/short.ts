@@ -1,0 +1,37 @@
+/**
+ * Short-link page (#425): `/s/#<id>.<key>` fetches the encrypted copy by id, decrypts it here
+ * with the key from the fragment, and opens the result on the reading page as the `#doc=` link
+ * it was made from, so every check and feature of the reading page applies unchanged.
+ */
+import '../style.css';
+import '../styles/read.css';
+import { openShortLink, parseShortFragment, type OpenFailure } from '../editor/short-link';
+
+const title = document.querySelector<HTMLElement>('#short-title')!;
+const message = document.querySelector<HTMLElement>('#short-message')!;
+
+const FAILURES: Record<OpenFailure | 'malformed', string> = {
+  malformed: 'This link is incomplete or damaged. Ask the sender to share it again.',
+  missing: 'This short link does not exist. It may have been deleted by its author.',
+  expired: 'This short link has expired. Ask the sender for a new link.',
+  offline: 'The document could not be downloaded. Check your connection and reload this page.',
+  version: 'This link was made by a newer version of TypeBridge. Reload this page to update, then open the link again.',
+  damaged: 'This link is incomplete or damaged: the document could not be decrypted. Ask the sender to share it again.',
+  failed: 'The document could not be downloaded right now. Try again later.',
+};
+
+function fail(reason: keyof typeof FAILURES): void {
+  title.textContent = 'This shared document cannot be opened';
+  message.textContent = FAILURES[reason];
+}
+
+async function open(): Promise<void> {
+  const link = parseShortFragment(location.hash);
+  if (!link) return fail('malformed');
+  const opened = await openShortLink(link);
+  if (!opened.ok) return fail(opened.reason);
+  location.replace(new URL(`/read.html#doc=${opened.payload}`, location.href).toString());
+}
+
+window.addEventListener('hashchange', () => { void open(); });
+void open();
