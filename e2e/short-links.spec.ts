@@ -188,6 +188,30 @@ test('an upload that finishes after an option change stays deletable', async ({ 
   expect(api.store.rows.size).toBe(1);
 });
 
+test('an upload that finishes after Close is deleted when it cannot be kept', async ({ page, context }) => {
+  const api = await serveApi(context);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await context.route(`${API_HOST}/api/v1/s?**`, async (route) => { await held; await route.fallback(); });
+  await openShare(page, 'text');
+  // The made-links list cannot be saved, so the delete token would live only in the closed dialog.
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key === 'typebridge.shortLinks.v1') throw new DOMException('full', 'QuotaExceededError');
+      setItem.call(this, key, value);
+    };
+  });
+  await page.locator('#share-short-toggle').click();
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Uploading encrypted copy…');
+  await dialog(page).getByRole('button', { name: 'Close' }).click();
+  await expect(dialog(page)).toBeHidden();
+  release();
+  await expect.poll(() => api.seen.some((request) => request.method === 'DELETE')).toBe(true);
+  await expect.poll(() => api.store.rows.size).toBe(0);
+});
+
 test('the /s/ page acts only on the link currently in the address bar', async ({ page, context }) => {
   await serveApi(context);
   await openShare(page, 'первый документ');

@@ -291,6 +291,9 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   } finally {
     ++generation;
     ++previewGeneration;
+    // An upload still in flight finishes for a dialog nobody can reach: treat it as stale, so it is
+    // kept in the made-links list or deleted outright (#431 review).
+    short?.invalidate();
     live?.destroy();
   }
 }
