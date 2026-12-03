@@ -138,7 +138,8 @@ export class CloudflareStore implements Store {
   }
 
   async getMeta(id: string): Promise<BlobMeta | null> {
-    const row = await this.db.prepare('SELECT * FROM blobs WHERE id = ?').bind(id).first<Row>();
+    // A row claimed for deletion is already gone as far as readers and the owner are concerned.
+    const row = await this.db.prepare('SELECT * FROM blobs WHERE id = ? AND deleting = 0').bind(id).first<Row>();
     return row ? fromRow(row) : null;
   }
 
@@ -150,32 +151,50 @@ export class CloudflareStore implements Store {
     return { meta, bytes: new Uint8Array(await object.arrayBuffer()) };
   }
 
-  async delete(id: string): Promise<void> {
+  /**
+   * Deletion is claim → R2 → row. The claimed row hides the blob at once, refuses expiry
+   * changes, and stays until the ciphertext is gone, so a failed R2 delete is retried by cleanup.
+   */
+  private async finishDeletion(id: string): Promise<void> {
     await this.blobs.delete(this.key(id));
-    await this.db.prepare('DELETE FROM blobs WHERE id = ?').bind(id).run();
+    await this.db.prepare('DELETE FROM blobs WHERE id = ? AND deleting = 1').bind(id).run();
+  }
+
+  async delete(id: string): Promise<void> {
+    await this.db.prepare('UPDATE blobs SET deleting = 1 WHERE id = ?').bind(id).run();
+    await this.finishDeletion(id);
   }
 
   async setExpiry(id: string, expiresAt: number | null): Promise<boolean> {
-    const row = await this.db.prepare('UPDATE blobs SET expires_at = ? WHERE id = ? RETURNING id').bind(expiresAt, id).first<{ id: string }>();
+    const row = await this.db
+      .prepare('UPDATE blobs SET expires_at = ? WHERE id = ? AND deleting = 0 RETURNING id')
+      .bind(expiresAt, id)
+      .first<{ id: string }>();
     return row !== null;
   }
 
   async deleteExpired(now: number, limit: number): Promise<number> {
     const { results } = await this.db
-      .prepare('SELECT id FROM blobs WHERE expires_at IS NOT NULL AND expires_at <= ? LIMIT ?')
+      .prepare('SELECT id, deleting FROM blobs WHERE deleting = 1 OR (expires_at IS NOT NULL AND expires_at <= ?) LIMIT ?')
       .bind(now, limit)
-      .all<{ id: string }>();
+      .all<{ id: string; deleting: number }>();
     let removed = 0;
-    for (const { id } of results) {
-      // Re-check expiry in the same statement that deletes the row: a concurrent PATCH that
-      // extended the blob makes this a no-op, and its ciphertext is kept.
-      const claimed = await this.db
-        .prepare('DELETE FROM blobs WHERE id = ? AND expires_at IS NOT NULL AND expires_at <= ? RETURNING id')
-        .bind(id, now)
-        .first<{ id: string }>();
-      if (!claimed) continue;
-      await this.blobs.delete(this.key(id));
-      removed++;
+    for (const { id, deleting } of results) {
+      if (!deleting) {
+        // Re-check expiry in the statement that claims the row: a concurrent PATCH that
+        // extended the blob makes this a no-op, and its ciphertext is kept.
+        const claimed = await this.db
+          .prepare('UPDATE blobs SET deleting = 1 WHERE id = ? AND deleting = 0 AND expires_at IS NOT NULL AND expires_at <= ? RETURNING id')
+          .bind(id, now)
+          .first<{ id: string }>();
+        if (!claimed) continue;
+      }
+      try {
+        await this.finishDeletion(id);
+        removed++;
+      } catch {
+        // The claim stays; the next run retries this blob.
+      }
     }
     return removed;
   }

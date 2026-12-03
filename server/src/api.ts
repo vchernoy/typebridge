@@ -137,6 +137,31 @@ function resolveExpiry(deps: Deps, raw: string | null, owner: boolean): { expire
   return { expiresAt: deps.now() + days * DAY_MS };
 }
 
+/** Reads the body, stopping as soon as it exceeds `max` bytes (a chunked upload has no Content-Length). */
+async function readLimited(request: Request, max: number): Promise<Uint8Array | 'too-large'> {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      return 'too-large';
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 const clientKey = (request: Request) => request.headers.get('CF-Connecting-IP') ?? 'unknown';
 
 async function create(deps: Deps, request: Request, url: URL): Promise<Response> {
@@ -150,8 +175,8 @@ async function create(deps: Deps, request: Request, url: URL): Promise<Response>
   if (!owner && deps.limiter && !(await deps.limiter.allow('upload', clientKey(request)))) {
     return fail(config, request, 429, 'rate_limited');
   }
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.length > config.maxBlobBytes) return fail(config, request, 413, 'too_large');
+  const bytes = await readLimited(request, config.maxBlobBytes);
+  if (bytes === 'too-large') return fail(config, request, 413, 'too_large');
   if (bytes.length < MIN_BLOB_BYTES || bytes[0] !== BLOB_VERSION) return fail(config, request, 400, 'bad_blob');
 
   const deleteToken = base64url(deps.randomBytes(24));
