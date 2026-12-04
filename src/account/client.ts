@@ -136,12 +136,17 @@ export class AccountClient {
     }
   }
 
-  /** Writes revision `base + 1`; throws ConflictError when the stored revision is not `base`. */
-  async put(id: string, base: number, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }): Promise<number> {
-    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}`, body)).revision;
+  /**
+   * Writes revision `base + 1`, sealed under master key `keyId`; throws ConflictError when the
+   * stored revision is not `base`, and AccountError `wrong_key` when `keyId` is not the signed-in
+   * account's key (say, the person switched accounts meanwhile).
+   */
+  async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }): Promise<number> {
+    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}`, body)).revision;
   }
 
-  async delete(id: string, revision: number): Promise<void> {
-    await this.request('DELETE', `account/docs/${encodeURIComponent(id)}?revision=${revision}`);
+  /** Deletes revision `revision`, only from the account whose master key is `keyId`. */
+  async delete(id: string, revision: number, keyId: string): Promise<void> {
+    await this.request('DELETE', `account/docs/${encodeURIComponent(id)}?revision=${revision}&key=${encodeURIComponent(keyId)}`);
   }
 }

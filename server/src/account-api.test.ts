@@ -12,7 +12,14 @@ const docBody = (n = 1, ctLength = 40) => ({ wrappedKey: sealed(n), sealedTitle:
 async function setup(env: Record<string, string> = {}) {
   const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '600', ACCOUNT_UNLIMITED_USERS: 'user_owner', ...env } });
   const tokens = { a: await testToken('user_a', NOW), b: await testToken('user_b', NOW), owner: await testToken('user_owner', NOW), stranger: await testToken('user_x', NOW) };
+  const users = { a: 'user_a', b: 'user_b', owner: 'user_owner', stranger: 'user_x' };
   const call = async (who: keyof typeof tokens | null, method: string, path: string, body?: unknown) => {
+    // Document writes name the account's key; set one up for users who write documents.
+    if (who && who !== 'stranger' && path.startsWith('docs/') && (method === 'PUT' || method === 'DELETE') && !/[?&]key=/.test(path)) {
+      const userId = users[who];
+      if ((await server.store.keys(userId)).length === 0) await server.store.putKey(userId, 'recovery-code', `mk_${who}`, '{}', 0, NOW);
+      path += `${path.includes('?') ? '&' : '?'}key=mk_${who}`;
+    }
     const response = await server.fetch(`${TEST_API}/account/${path}`, {
       method,
       headers: { ...(who ? { Authorization: `Bearer ${tokens[who]}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
@@ -25,6 +32,18 @@ async function setup(env: Record<string, string> = {}) {
 }
 
 describe('account API (#435)', () => {
+  it('takes document writes only with the account\'s own key', async () => {
+    const { call, store } = await setup();
+    // No key set up yet: nothing can be written.
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0&key=mk_any', docBody(1))).body).toEqual({ error: 'wrong_key', keyId: null });
+    await store.putKey('user_a', 'recovery-code', 'mk_a', '{}', 0, NOW);
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0&key=mk_b', docBody(1))).body).toEqual({ error: 'wrong_key', keyId: 'mk_a' });
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0&key=', docBody(1))).body).toEqual({ error: 'wrong_key', keyId: 'mk_a' });
+    expect((await call('a', 'PUT', 'docs/doc-1?base=0&key=mk_a', docBody(1))).body).toEqual({ revision: 1 });
+    expect((await call('a', 'DELETE', 'docs/doc-1?revision=1&key=mk_b')).body).toEqual({ error: 'wrong_key', keyId: 'mk_a' });
+    expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 1 });
+  });
+
   it('needs an invited, signed-in user', async () => {
     const { call } = await setup();
     expect((await call(null, 'GET', 'docs')).status).toBe(401);

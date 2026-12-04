@@ -5,6 +5,8 @@ import { WrongKeyError } from './keys';
 import {
   accountState,
   AlreadySetUpError,
+  commitSetUp,
+  prepareSetUp,
   deleteStoredDocument,
   listDocuments,
   NoSuchMethodError,
@@ -54,6 +56,49 @@ describe('account client and session (#435)', () => {
     // What one device saves, the other opens.
     expect(await saveDocument(laptop, created, 'doc-1', 0, { title: 'Заметки', content: { text: 'privet', format: 'markdown' } })).toBe(1);
     expect(await openStoredDocument(phone, unlocked, 'doc-1')).toEqual({ revision: 1, title: 'Заметки', content: { text: 'privet', format: 'markdown' } });
+  });
+
+  it('keeps the set-up secrets when the answer to the write is lost, and retries safely', async () => {
+    const { server } = await devices();
+    const token = await testToken('user_a', NOW);
+    let dropNextPut = true;
+    // The server stores the key, but the browser never hears back.
+    const flaky = new AccountClient(TEST_API, async () => token, async (input, init) => {
+      const response = await server.fetch(input, init);
+      if (init?.method === 'PUT' && dropNextPut) {
+        dropNextPut = false;
+        throw new TypeError('Failed to fetch');
+      }
+      return response;
+    });
+    const pending = await prepareSetUp();
+    expect(await flaky.keys()).toEqual([]);
+    await expect(commitSetUp(flaky, pending)).rejects.toBeInstanceOf(TypeError);
+    // The same pending set-up finishes on retry, and its recovery code opens the account.
+    expect((await commitSetUp(flaky, pending)).keyId).toBe(pending.keyId);
+    expect((await unlock(flaky, 'recovery-code', pending.recoveryCode)).keyId).toBe(pending.keyId);
+    // A different set-up still cannot take over the account.
+    await expect(commitSetUp(flaky, await prepareSetUp())).rejects.toBeInstanceOf(AlreadySetUpError);
+  });
+
+  it('refuses document writes made with another account\'s key', async () => {
+    const { server } = await devices();
+    let signedIn = 'user_a';
+    const tokens = { user_a: await testToken('user_a', NOW), user_b: await testToken('user_b', NOW) } as Record<string, string>;
+    // One page's client: whoever is signed in now supplies the token.
+    const switching = new AccountClient(TEST_API, async () => tokens[signedIn]!, server.fetch);
+    const keyA = await setUpAccount(switching);
+    signedIn = 'user_b';
+    // B has no key yet: A's key cannot create documents there.
+    await expect(saveDocument(switching, keyA, 'doc-1', 0, { title: 'A', content: 'from A' })).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    const keyB = await setUpAccount(switching);
+    expect(await saveDocument(switching, keyB, 'doc-1', 0, { title: 'B', content: 'from B' })).toBe(1);
+    // Neither a new document nor B's existing revision can be written or deleted with A's key.
+    await expect(saveDocument(switching, keyA, 'doc-2', 0, { title: 'A', content: 'from A' })).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    await expect(saveDocument(switching, keyA, 'doc-1', 1, { title: 'A', content: 'from A' })).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    await expect(deleteStoredDocument(switching, keyA, 'doc-1', 1)).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    expect(await openStoredDocument(switching, keyB, 'doc-1')).toEqual({ revision: 1, title: 'B', content: 'from B' });
+    expect((await listDocuments(switching, keyB)).docs.map((doc) => doc.id)).toEqual(['doc-1']);
   });
 
   it('lets only one of two devices set up the account', async () => {
@@ -115,8 +160,8 @@ describe('account client and session (#435)', () => {
     expect(listed.quotaBytes).toBe(4000);
     expect(listed.usedBytes).toBeGreaterThan(0);
 
-    await expect(deleteStoredDocument(device, 'doc-1', 1)).rejects.toBeInstanceOf(ConflictError);
-    await deleteStoredDocument(device, 'doc-1', 2);
+    await expect(deleteStoredDocument(device, unlocked, 'doc-1', 1)).rejects.toBeInstanceOf(ConflictError);
+    await deleteStoredDocument(device, unlocked, 'doc-1', 2);
     expect(await openStoredDocument(device, unlocked, 'doc-1')).toBeNull();
     // Saving the id again as a new document continues after the deleted revision.
     expect(await saveDocument(device, unlocked, 'doc-1', 0, { title: 'One again', content: 'third' })).toBe(3);

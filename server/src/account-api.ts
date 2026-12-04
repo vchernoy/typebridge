@@ -7,9 +7,13 @@
  *   DELETE /api/v1/account/keys/<method>           → 204; 409 last_key
  *   GET    /api/v1/account/docs                    → 200 {docs, usedBytes, quotaBytes}
  *   GET    /api/v1/account/docs/<id>               → 200 {id, revision, wrappedKey, sealedTitle, content}
- *   PUT    /api/v1/account/docs/<id>?base=<rev>  {wrappedKey, sealedTitle, content}
+ *   PUT    /api/v1/account/docs/<id>?base=<rev>&key=<keyId>  {wrappedKey, sealedTitle, content}
  *                                                  → 200 {revision}; 409 {error: conflict, revision}
- *   DELETE /api/v1/account/docs/<id>?revision=<rev> → 204; 409 {error: conflict, revision}
+ *   DELETE /api/v1/account/docs/<id>?revision=<rev>&key=<keyId> → 204; 409 {error: conflict, revision}
+ *
+ * Document writes name the master key they were made with (`key`). It must be the account's:
+ * otherwise 409 {error: wrong_key, keyId}. A browser that changed accounts while a write was
+ * pending then cannot store, or delete, another account's documents with the wrong key.
  */
 import { UNLOCK_METHODS, type AccountStore, type UnlockMethod } from './account-store';
 
@@ -132,6 +136,12 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
         sealedTitle: JSON.parse(doc.sealedTitle) as unknown,
         content: JSON.parse(new TextDecoder().decode(content)) as unknown,
       });
+    }
+    // An account's key id never changes once set, and its last key cannot be removed, so this
+    // check holds until the write below.
+    if (method === 'PUT' || method === 'DELETE') {
+      const accountKey = (await store.keys(userId))[0]?.key_id ?? null;
+      if (accountKey === null || url.searchParams.get('key') !== accountKey) return ctx.reply(409, { error: 'wrong_key', keyId: accountKey });
     }
     if (method === 'PUT') {
       const base = revisionParam(url.searchParams.get('base'));
