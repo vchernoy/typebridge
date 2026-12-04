@@ -25,8 +25,8 @@ ACCOUNT_UNLIMITED_USERS = ""
 [[d1_databases]]
 binding = "DB"
 database_name = "typebridge-short-links"
-# Replace with the id printed by `wrangler d1 create typebridge-short-links`.
-database_id = "00000000-0000-0000-0000-000000000000"
+# Created by `wrangler d1 create typebridge-short-links` (#425). Not a secret.
+database_id = "777ad90f-89f9-4672-b1f2-f17fcc61a1bb"
 migrations_dir = "migrations"
 
 [[r2_buckets]]
