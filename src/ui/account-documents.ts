@@ -143,7 +143,7 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, after: Element
         returnFocus: opener,
       });
       if (!replace) return deps.announce('Not saved to your account.');
-      result = await api.save(shown.localId, shown.content, result.current ?? result.deletedRevision ?? 0);
+      result = await api.save(shown.localId, shown.content, { revision: result.current ?? result.deletedRevision ?? 0, keyId: result.keyId });
     }
     deps.announce(result.ok ? 'Saved to your account, encrypted.' : saveProblem(result));
   });
@@ -175,7 +175,7 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, after: Element
     }
     if (!created) return deps.announce('Could not open the account document here.');
     // The copy is saved in Documents either way, so it is linked either way.
-    api.link(created.id, opened.id, opened.revision);
+    api.link(created.id, opened.id, opened.revision, opened.keyId);
     deps.announce(
       created.opened ? `Opened a copy of “${opened.content.title}” from your account.` : `A copy of “${opened.content.title}” from your account was saved in Documents; current text was kept.`,
       { keepConflict: created.conflict },

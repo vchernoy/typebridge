@@ -24,8 +24,11 @@ export interface AccountDocumentContent {
 export type SaveResult =
   | { ok: true; revision: number }
   | { ok: false; reason: 'locked' }
-  /** The account copy moved on (`current`) or was deleted (`current` null) since this device's last save. */
-  | { ok: false; reason: 'conflict'; current: number | null; deletedRevision?: number }
+  /**
+   * The account copy moved on (`current`) or was deleted (`current` null) since this device's
+   * last save. `keyId` names the account it happened in, for a deliberate replace.
+   */
+  | { ok: false; reason: 'conflict'; current: number | null; deletedRevision?: number; keyId: string }
   | { ok: false; reason: 'quota'; usedBytes: number | null; quotaBytes: number | null }
   | { ok: false; reason: 'too_large' }
   | { ok: false; reason: 'failed'; status: number | null };
@@ -34,7 +37,9 @@ export type ListResult =
   | { ok: true; docs: { id: string; title: string; revision: number; updatedAt: number; size: number }[]; usedBytes: number; quotaBytes: number | null }
   | { ok: false; reason: 'locked' | 'failed' };
 
-export type OpenResult = { ok: true; id: string; revision: number; content: AccountDocumentContent } | { ok: false; reason: 'locked' | 'missing' | 'unreadable' | 'failed' };
+/** `keyId` names the account the document came from; pass it back to `link`. */
+export type OpenResult =
+  | { ok: true; id: string; revision: number; keyId: string; content: AccountDocumentContent } | { ok: false; reason: 'locked' | 'missing' | 'unreadable' | 'failed' };
 
 /** What editor windows call. Every method resolves; none throws. */
 export interface AccountDocumentsApi {
@@ -42,12 +47,15 @@ export interface AccountDocumentsApi {
   ready(): boolean;
   /** The revision this browser last saved or opened for `localId`, or null if never. */
   linked(localId: string): { accountId: string; revision: number } | null;
-  /** Saves on top of the linked revision, or on top of `base` when the person chose to replace. */
-  save(localId: string, content: AccountDocumentContent, base?: number): Promise<SaveResult>;
+  /**
+   * Saves on top of the linked revision, or on top of `base` when the person chose to replace
+   * after a conflict. A `base` from another account (the page switched since) is refused as locked.
+   */
+  save(localId: string, content: AccountDocumentContent, base?: { revision: number; keyId: string }): Promise<SaveResult>;
   list(): Promise<ListResult>;
   open(accountId: string): Promise<OpenResult>;
-  /** Remembers that `localId` is a local copy of `accountId` at `revision`. */
-  link(localId: string, accountId: string, revision: number): void;
+  /** Remembers that `localId` is a local copy of `accountId` at `revision`, in the account `keyId`. */
+  link(localId: string, accountId: string, revision: number, keyId: string): void;
 }
 
 type Links = Record<string, { accountId: string; revision: number }>;
@@ -93,9 +101,8 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
     const link = key ? (unstored[key]?.[localId] ?? readLinks(storage)[key]?.[localId]) : undefined;
     return link && typeof link.accountId === 'string' && typeof link.revision === 'number' ? link : null;
   };
-  const setLink = (localId: string, accountId: string, revision: number) => {
-    const key = keyId();
-    if (!key) return;
+  // Always under the key that made the request: the page may have switched accounts since.
+  const setLink = (localId: string, accountId: string, revision: number, key: string) => {
     const links = readLinks(storage);
     links[key] = { ...links[key], [localId]: { accountId, revision } };
     if (writeLinks(storage, links)) delete unstored[key]?.[localId];
@@ -109,18 +116,19 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
 
     async save(localId, content, base) {
       const unlocked = account.unlocked;
-      if (!unlocked) return { ok: false, reason: 'locked' };
+      if (!unlocked || (base && base.keyId !== unlocked.keyId)) return { ok: false, reason: 'locked' };
+      const key = unlocked.keyId;
       const link = getLink(localId);
       const accountId = link?.accountId ?? localId;
       try {
-        const revision = await saveDocument(account.client, unlocked, accountId, base ?? link?.revision ?? 0, {
+        const revision = await saveDocument(account.client, unlocked, accountId, base?.revision ?? link?.revision ?? 0, {
           title: content.title,
           content: { text: content.text, format: content.format },
         });
-        setLink(localId, accountId, revision);
+        setLink(localId, accountId, revision, key);
         return { ok: true, revision };
       } catch (error) {
-        if (error instanceof ConflictError) return { ok: false, reason: 'conflict', current: error.current, ...(error.deletedRevision !== undefined ? { deletedRevision: error.deletedRevision } : {}) };
+        if (error instanceof ConflictError) return { ok: false, reason: 'conflict', current: error.current, keyId: key, ...(error.deletedRevision !== undefined ? { deletedRevision: error.deletedRevision } : {}) };
         if (error instanceof AccountError && error.code === 'quota_exceeded') {
           const used = error.body.usedBytes;
           const quota = error.body.quotaBytes;
@@ -150,7 +158,7 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
         const stored = await openStoredDocument(account.client, unlocked, accountId);
         if (!stored) return { ok: false, reason: 'missing' };
         if (typeof stored.title !== 'string' || !isContent(stored.content)) return { ok: false, reason: 'unreadable' };
-        return { ok: true, id: accountId, revision: stored.revision, content: { title: stored.title, text: stored.content.text, format: stored.content.format } };
+        return { ok: true, id: accountId, revision: stored.revision, keyId: unlocked.keyId, content: { title: stored.title, text: stored.content.text, format: stored.content.format } };
       } catch (error) {
         if (error instanceof AccountError) return { ok: false, reason: error.status === 401 ? 'locked' : 'failed' };
         // Opening failed in the browser: a key or envelope that does not decrypt.
