@@ -1254,7 +1254,7 @@ if (import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN && 
       const localId = state.loadingDraft || field.disabled || state.viewMissing || state.storageCleared ? undefined : state.active.id;
       return localId ? { localId, content: { title: draftTitle.value.trim() || UNTITLED_TITLE, text: field.value, format: state.active.format === 'markdown' ? 'markdown' : 'plain' } } : undefined;
     },
-    createDocument: async content => (await createDocumentFrom(content)).id,
+    createDocument: createDocumentFrom,
     openAccountSettings: opener => {
       if (embedded) hostPageApi()?.__typebridgeOpenSettings?.({ focus: 'settings-account-title' });
       else {

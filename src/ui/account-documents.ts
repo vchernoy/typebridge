@@ -16,11 +16,14 @@ export interface AccountDocumentsDeps {
   api: () => AccountDocumentsApi | null;
   /** The document shown here, or undefined when there is none to save (loading, read-only). */
   current: () => { localId: string; content: AccountDocumentContent } | undefined;
-  /** Saves the content as a new local document, opens it here, and returns its id. */
-  createDocument: (content: AccountDocumentContent) => Promise<string | undefined>;
+  /**
+   * Saves the content as a new local document and tries to open it here. `opened` is false when
+   * the person kept editing the shown document; `conflict` when switching left a conflict notice.
+   */
+  createDocument: (content: AccountDocumentContent) => Promise<{ id: string; opened: boolean; conflict: boolean } | undefined>;
   /** Shows Settings → Account, where the person signs in and unlocks. */
   openAccountSettings: (returnFocus: HTMLElement) => void;
-  announce: (text: string) => void;
+  announce: (text: string, options?: { keepConflict?: boolean }) => void;
   returnFocus: () => HTMLElement;
 }
 
@@ -164,14 +167,18 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, after: Element
       };
       return deps.announce(problems[opened.reason]);
     }
-    let localId: string | undefined;
+    let created: Awaited<ReturnType<AccountDocumentsDeps['createDocument']>>;
     try {
-      localId = await deps.createDocument(opened.content);
+      created = await deps.createDocument(opened.content);
     } catch {
       return deps.announce('Could not open the account document here: browser storage cannot be used.');
     }
-    if (!localId) return deps.announce('Could not open the account document here.');
-    api.link(localId, opened.id, opened.revision);
-    deps.announce(`Opened a copy of “${opened.content.title}” from your account.`);
+    if (!created) return deps.announce('Could not open the account document here.');
+    // The copy is saved in Documents either way, so it is linked either way.
+    api.link(created.id, opened.id, opened.revision);
+    deps.announce(
+      created.opened ? `Opened a copy of “${opened.content.title}” from your account.` : `A copy of “${opened.content.title}” from your account was saved in Documents; current text was kept.`,
+      { keepConflict: created.conflict },
+    );
   });
 }

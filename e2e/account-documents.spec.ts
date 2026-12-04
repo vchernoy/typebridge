@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { dialog, ORIGIN, serveAccount, setUp, signIn, unlockWithCode } from './account-helpers';
 import { accountTestServer } from '../server/src/test-account-server';
-import { closeSettings, documentAction, fillHostEditor, openSettings } from './settings-helpers';
+import { closeSettings, documentAction, fillHostEditor, openSettings, setAutosave } from './settings-helpers';
 
 // Documents → Save to account / Open from account… (#435): one document at a time, encrypted in
 // the browser, with a conflict choice when another device saved first.
@@ -65,6 +65,24 @@ test('saves to the account, opens on another device, and asks before replacing a
   await expect(phone.locator('#editor')).toHaveValue('Изменено на ноутбуке');
   await laptopContext.close();
   await phoneContext.close();
+});
+
+test('keeping unsaved private text says the account copy was only saved in Documents', async ({ page, context }) => {
+  await serveAccount(context);
+  await signIn(page);
+  await setUp(page);
+  await closeSettings(page);
+  await write(page, 'Account note', 'From the account');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+
+  await setAutosave(page, false);
+  await page.locator('#editor').fill('Private unsaved text');
+  await documentAction(page, '#account-open');
+  await dialog(page, 'Open from account').getByRole('button', { name: /Account note/ }).click();
+  await page.getByRole('dialog', { name: 'Discard unsaved changes?' }).getByRole('button', { name: 'Keep editing' }).click();
+  await expect(status(page)).toContainText('A copy of “Account note” from your account was saved in Documents; current text was kept.');
+  await expect(page.locator('#editor')).toHaveValue('Private unsaved text');
 });
 
 test('asks to sign in and unlock first', async ({ page, context }) => {
