@@ -312,3 +312,38 @@
 .template-actions button {
   min-height: 44px;
 }
+
+/* Settings → Account and its dialogs (#435). */
+.account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.account-actions button {
+  min-height: 44px;
+}
+#account-status:empty {
+  display: none;
+}
+.account-dialog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.account-dialog p {
+  margin: 0;
+}
+.account-dialog > input {
+  min-height: 44px;
+  font: inherit;
+}
+#account-recovery-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.04em;
+}
+.account-error {
+  font-weight: 600;
+}
+.account-error[hidden] {
+  display: none;
+}

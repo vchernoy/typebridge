@@ -42,6 +42,8 @@ export function installHostSettings(deps: {
   exitHostFocus?: () => void;
 }): HostSettingsApi {
   setupSettings();
+  // Loaded only in builds with accounts switched on; other builds leave it out entirely (#435).
+  if (import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN) void import('../ui/account-settings').then((module) => module.installAccountSettings());
   setupClearLocalData();
   setupRememberSharedPreference();
 
