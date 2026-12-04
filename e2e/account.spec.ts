@@ -124,6 +124,10 @@ test('adds, uses and removes a passphrase, and replaces the recovery code', asyn
 
   await group(page).getByRole('button', { name: 'Lock' }).click();
   await group(page).getByRole('button', { name: 'Unlock with passphrase…' }).click();
+  // A too-short passphrase is answered in the dialog, like a wrong one.
+  await dialog(page, 'Unlock with passphrase').getByLabel('Passphrase').fill('short');
+  await dialog(page, 'Unlock with passphrase').getByRole('button', { name: 'Unlock' }).click();
+  await expect(dialog(page, 'Unlock with passphrase').getByRole('alert')).toHaveText('That passphrase does not unlock this account.');
   await dialog(page, 'Unlock with passphrase').getByLabel('Passphrase').fill('correct horse battery staple');
   await dialog(page, 'Unlock with passphrase').getByRole('button', { name: 'Unlock' }).click();
   await expect(group(page).locator('#account-summary')).toContainText('Unlocked on this page.');

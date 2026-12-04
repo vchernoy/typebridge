@@ -162,6 +162,11 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
         const content = el('div', { className: 'account-dialog' }, ...nodes, errorLine(problem));
         setTimeout(() => input.focus(), 0); // After the dialog opens; it first focuses Cancel.
         if (!(await askConfirmChoice({ title: `Unlock with ${METHOD_LABELS[method].toLowerCase()}`, message: content, confirmLabel: 'Unlock', cancelLabel: 'Cancel', returnFocus: opener }))) return;
+        // Every passphrase is at least this long, so a shorter one cannot match.
+        if (method === 'passphrase' && input.value.normalize('NFC').length < PASSPHRASE_MIN) {
+          problem = 'That passphrase does not unlock this account.';
+          continue;
+        }
         try {
           await account.unlock(method, input.value);
           return 'Unlocked on this page until you lock it or close the page.';

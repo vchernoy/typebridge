@@ -41,6 +41,15 @@ describe('page account (#435)', () => {
     expect(account.unlocked).toBeNull();
     await expect(account.unlock('passphrase', 'not the passphrase')).rejects.toBeInstanceOf(WrongKeyError);
     expect(account.state.kind).toBe('locked');
+    // If the refresh after unlocking fails, the methods known before are kept.
+    const methodsBefore = account.state.kind === 'locked' ? account.state.methods : [];
+    const keysCall = account.client.keys.bind(account.client);
+    let calls = 0;
+    account.client.keys = async () => (++calls === 2 ? Promise.reject(new TypeError('Failed to fetch')) : keysCall());
+    await expect(account.unlock('passphrase', 'correct horse battery staple')).rejects.toBeInstanceOf(TypeError);
+    expect(account.state).toEqual({ kind: 'unlocked', methods: methodsBefore });
+    account.client.keys = keysCall;
+    account.lock();
     await account.unlock('passphrase', 'correct horse battery staple');
     expect(account.unlocked?.keyId).toBe(pending.keyId);
 

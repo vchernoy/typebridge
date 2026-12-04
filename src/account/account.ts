@@ -124,8 +124,10 @@ export class Account {
 
   /** Throws WrongKeyError when the secret does not match. */
   async unlock(method: UnlockMethod, secret: string | Uint8Array): Promise<void> {
+    const known = this.current.kind === 'locked' ? this.current.methods : [];
     this.key = await unlock(this.client, method, secret);
-    this.current = { kind: 'unlocked', methods: [] };
+    // Keep the methods already known in case the refresh below fails.
+    this.current = { kind: 'unlocked', methods: known };
     await this.refresh();
   }
 
