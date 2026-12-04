@@ -6,6 +6,7 @@
  */
 import { ACCOUNT_API, AccountClient, AccountError } from './client';
 import { createSignIn, type SignInProvider } from './sign-in';
+import { browserPasskeys, type PasskeyProvider } from './passkey';
 import type { UnlockMethod } from './keys';
 import {
   AlreadySetUpError,
@@ -13,8 +14,10 @@ import {
   prepareSetUp,
   removeUnlockMethod,
   replaceRecoveryCode,
+  setPasskey,
   setUnlockMethod,
   unlock,
+  unlockWithPasskey,
   type PendingSetUp,
   type Unlocked,
 } from './session';
@@ -40,6 +43,7 @@ export class Account {
     private readonly signIn: SignInProvider,
     api: string,
     fetchImpl?: typeof fetch,
+    readonly passkeys: PasskeyProvider = browserPasskeys,
   ) {
     this.client = new AccountClient(api, signIn.token, fetchImpl);
   }
@@ -124,10 +128,25 @@ export class Account {
 
   /** Throws WrongKeyError when the secret does not match. */
   async unlock(method: UnlockMethod, secret: string | Uint8Array): Promise<void> {
+    await this.unlockWith(() => unlock(this.client, method, secret));
+  }
+
+  /** Asks the passkey; throws PasskeyCancelledError, PasskeyUnsupportedError or WrongKeyError. */
+  async unlockWithPasskey(): Promise<void> {
+    await this.unlockWith(() => unlockWithPasskey(this.client, this.passkeys));
+  }
+
+  private async unlockWith(open: () => Promise<Unlocked>): Promise<void> {
     const known = this.current.kind === 'locked' ? this.current.methods : [];
-    this.key = await unlock(this.client, method, secret);
+    this.key = await open();
     // Keep the methods already known in case the refresh below fails.
     this.current = { kind: 'unlocked', methods: known };
+    await this.refresh();
+  }
+
+  /** Adds a passkey, or replaces the account's passkey with a new one. */
+  async setPasskey(): Promise<void> {
+    await setPasskey(this.client, this.need(), this.passkeys);
     await this.refresh();
   }
 

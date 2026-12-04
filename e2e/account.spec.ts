@@ -10,8 +10,8 @@ const API_HOST = 'https://api.typebridge.test';
 const SIGN_IN = 'https://signin.typebridge.test/token';
 test.use({ serviceWorkers: 'block' });
 
-async function serveAccount(context: BrowserContext, user = 'user_a') {
-  const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN });
+async function serveAccount(context: BrowserContext, user = 'user_a', origin = ORIGIN) {
+  const server = accountTestServer({ now: () => Date.now(), origin });
   const requests: { method: string; url: string; body: string }[] = [];
   await context.route(`${API_HOST}/**`, async (route) => {
     const request = route.request();
@@ -28,8 +28,8 @@ async function serveAccount(context: BrowserContext, user = 'user_a') {
   await context.route(SIGN_IN, async (route) => {
     await route.fulfill({
       status: 200,
-      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': ORIGIN },
-      body: JSON.stringify({ token: await testToken(user, Date.now(), { seconds: 3600, origin: ORIGIN }) }),
+      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': origin },
+      body: JSON.stringify({ token: await testToken(user, Date.now(), { seconds: 3600, origin }) }),
     });
   });
   return { server, requests };
@@ -38,8 +38,8 @@ async function serveAccount(context: BrowserContext, user = 'user_a') {
 const group = (page: Page) => page.locator('#settings-account');
 const dialog = (page: Page, name: string | RegExp) => page.getByRole('dialog', { name });
 
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/editor.html');
+async function signIn(page: Page, url = '/editor.html'): Promise<void> {
+  await page.goto(url);
   await expect(page.locator('#editor')).toBeEnabled();
   await openSettings(page);
   await expect(group(page).locator('#account-summary')).toHaveText('Not signed in.');
@@ -153,4 +153,49 @@ test('the host page offers the account in its Settings', async ({ page, context 
   await expect(group(page).getByRole('button', { name: 'Sign in' })).toBeVisible();
   await group(page).getByRole('button', { name: 'Sign in' }).click();
   await expect(group(page).getByRole('button', { name: 'Set up encryption…' })).toBeVisible();
+});
+
+test('adds a passkey and unlocks with it', async ({ page, context, browserName }) => {
+  // A virtual authenticator with PRF exists only in Chromium's DevTools protocol. WebAuthn needs a
+  // domain, not an IP address, so this test uses localhost.
+  test.skip(browserName !== 'chromium', 'Virtual WebAuthn authenticators with PRF are Chromium-only');
+  const origin = 'http://localhost:4173';
+  const { requests } = await serveAccount(context, 'user_a', origin);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
+  });
+  await signIn(page, `${origin}/editor.html`);
+  await setUp(page);
+
+  await group(page).getByRole('button', { name: 'Add a passkey' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText('Passkey added. It can unlock this account wherever the passkey is available.');
+  await expect(group(page).locator('#account-summary')).toContainText('Passkey');
+  const stored = requests.find((request) => request.method === 'PUT' && request.url.includes('/account/keys/passkey-prf'));
+  expect(JSON.parse(stored!.body).wrapped).toMatchObject({ method: 'passkey-prf', credential: expect.any(String), prfSalt: expect.any(String) });
+
+  await group(page).getByRole('button', { name: 'Lock' }).click();
+  await group(page).getByRole('button', { name: 'Unlock with passkey' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it or close the page.');
+
+  await group(page).getByRole('button', { name: 'Remove passkey…' }).click();
+  await dialog(page, 'Remove passkey?').getByRole('button', { name: 'Remove' }).click();
+  await expect(group(page).locator('#account-summary')).toHaveText('Unlocked on this page. Unlock methods: Recovery code.');
+});
+
+test('a passkey without PRF is refused and nothing is stored', async ({ page, context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Virtual WebAuthn authenticators are Chromium-only');
+  const origin = 'http://localhost:4173';
+  const { server } = await serveAccount(context, 'user_a', origin);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: false },
+  });
+  await signIn(page, `${origin}/editor.html`);
+  await setUp(page);
+  await group(page).getByRole('button', { name: 'Add a passkey' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText('This passkey or browser cannot unlock encryption. Use the recovery code or a passphrase instead. No passkey was added.');
+  expect((await server.store.keys('user_a')).map((key) => key.method)).toEqual(['recovery-code']);
 });

@@ -13,8 +13,10 @@ import {
   unwrapMasterKey,
   wrapDocumentKey,
   wrapMasterKey,
+  WrongKeyError,
   type UnlockMethod,
 } from './keys';
+import type { PasskeyProvider } from './passkey';
 
 /** The unlocked master key and its id, which every unlock method of the account shares. */
 export interface Unlocked {
@@ -127,6 +129,26 @@ export async function setUnlockMethod(client: AccountClient, unlocked: Unlocked,
   const wrapped = await wrapMasterKey(unlocked.masterKey, method, secret);
   const current = (await client.keys()).find((key) => key.method === method);
   await client.putKey(wrapped, unlocked.keyId, current?.version ?? 0);
+}
+
+/**
+ * Adds a passkey as an unlock method, or replaces the one there. Its credential id and PRF salt
+ * are stored beside the wrapped key so any device the passkey reaches can unlock.
+ */
+export async function setPasskey(client: AccountClient, unlocked: Unlocked, passkeys: PasskeyProvider): Promise<void> {
+  const created = await passkeys.create();
+  const wrapped = { ...(await wrapMasterKey(unlocked.masterKey, 'passkey-prf', created.secret)), credential: created.credential, prfSalt: created.prfSalt };
+  const current = (await client.keys()).find((key) => key.method === 'passkey-prf');
+  await client.putKey(wrapped, unlocked.keyId, current?.version ?? 0);
+}
+
+/** Unlocks with the account's passkey; throws WrongKeyError when it does not match. */
+export async function unlockWithPasskey(client: AccountClient, passkeys: PasskeyProvider): Promise<Unlocked> {
+  const stored = (await client.keys()).find((key) => key.method === 'passkey-prf');
+  if (!stored) throw new NoSuchMethodError('passkey-prf');
+  if (!stored.wrapped.credential || !stored.wrapped.prfSalt) throw new WrongKeyError();
+  const secret = await passkeys.secret(stored.wrapped.credential, stored.wrapped.prfSalt);
+  return { masterKey: await unwrapMasterKey(stored.wrapped, secret), keyId: stored.keyId };
 }
 
 /**

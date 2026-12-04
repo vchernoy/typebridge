@@ -22,7 +22,11 @@ const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 export type UnlockMethod = 'recovery-code' | 'passkey-prf' | 'passphrase';
 
-/** MK wrapped by one unlock method. `iterations` is present for passphrases only. */
+/**
+ * MK wrapped by one unlock method. `iterations` is present for passphrases only; `credential`
+ * (the passkey's credential id) and `prfSalt` (what the passkey's PRF is evaluated on) for
+ * passkeys only. Neither is secret: the PRF output never leaves the browser.
+ */
 export interface WrappedMasterKey {
   v: 1;
   method: UnlockMethod;
@@ -30,6 +34,8 @@ export interface WrappedMasterKey {
   iv: string;
   ct: string;
   iterations?: number;
+  credential?: string;
+  prfSalt?: string;
 }
 
 /** A key or document encrypted with AES-256-GCM. */
@@ -47,13 +53,13 @@ export class WrongKeyError extends Error {
   }
 }
 
-function toBase64Url(bytes: Uint8Array): string {
+export function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
+export function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
   if (!/^[A-Za-z0-9_-]*$/.test(value)) throw new Error('Not base64url');
   const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '=='.slice(0, (4 - (value.length % 4)) % 4);
   return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
