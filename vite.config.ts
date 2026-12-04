@@ -66,6 +66,8 @@ function offlineServiceWorker(): Plugin {
         // The brotli encoder for compact share links (#421) is about 1 MB of WebAssembly: cache
         // it when someone first creates a link, not at install. The decoder stays precached.
         if (chunk.facadeModuleId?.endsWith('/src/editor/share-brotli-encode.ts')) visit(chunk.fileName, renderer, true);
+        // The Clerk library (#435) is about 330 KB compressed and needed only by people who sign in.
+        if (chunk.facadeModuleId?.includes('/node_modules/@clerk/clerk-js/')) visit(chunk.fileName, renderer, true);
       }
       for (const file of Object.keys(bundle)) if (file.endsWith('.wasm')) renderer.add(file);
       // Shared shell dependencies stay eager; renderer-only modules and CSS load on demand.

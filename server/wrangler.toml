@@ -14,7 +14,7 @@ DEFAULT_EXPIRY_DAYS = "3"
 MAX_BLOB_BYTES = "36029"
 # Optional sign-in (#435), off while empty: the session-token issuer (the Clerk frontend API URL)
 # and the invited user ids, comma-separated.
-AUTH_ISSUER = ""
+AUTH_ISSUER = "https://open-squirrel-7375.clerk.accounts.dev"
 AUTH_ALLOWED_USERS = ""
 # Encrypted account storage (#435), on when sign-in is: the per-user quota, the largest document,
 # and the user ids with no quota (comma-separated).

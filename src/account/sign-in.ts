@@ -3,10 +3,13 @@
  * the sign-in service; this module hides which service that is. Until one is configured
  * (`VITE_ACCOUNT_SIGN_IN`), there is no provider and no account UI.
  *
+ * `clerk:<publishable key>` signs in with Clerk (see clerk-sign-in.ts).
+ *
  * `test:<url>` is for end-to-end tests only: signing in asks `<url>` for a token, which the
  * tests answer with tokens the test account server accepts. Production builds never set it.
  */
 import type { TokenSource } from './client';
+import { clerkSignIn } from './clerk-sign-in';
 
 export const ACCOUNT_SIGN_IN: string = (import.meta.env.VITE_ACCOUNT_SIGN_IN as string | undefined) ?? '';
 
@@ -21,6 +24,7 @@ export interface SignInProvider {
 
 export function createSignIn(spec = ACCOUNT_SIGN_IN, fetchImpl: typeof fetch = (input, init) => fetch(input, init)): SignInProvider | null {
   if (spec.startsWith('test:')) return testSignIn(spec.slice('test:'.length), fetchImpl);
+  if (/^clerk:pk_(test|live)_[A-Za-z0-9+/=_-]+$/.test(spec)) return clerkSignIn(spec.slice('clerk:'.length));
   return null;
 }
 

@@ -93,6 +93,16 @@ The Worker can also verify sign-in for the coming account features ([#435](https
 
 Tokens must be RS256 and are checked against the issuer's published keys, which are cached for an hour.
 
+### Clerk (the sign-in service)
+
+TypeBridge uses its own Clerk application, separate from other projects.
+
+- **In the Clerk dashboard:** turn on Email with a verification code. Set **Restrictions → Sign-up mode** to **Restricted**, so only people you add can sign in. Then add yourself under **Users**.
+- **In `server/wrangler.toml`:** `AUTH_ISSUER` is the application's Frontend API URL. Put your Clerk user id (`user_…`) in `AUTH_ALLOWED_USERS`, and in `ACCOUNT_UNLIMITED_USERS` to skip the quota, then run `npx wrangler@4 deploy`.
+- **In the app:** the Pages build sets `VITE_ACCOUNT_API` and `VITE_ACCOUNT_SIGN_IN=clerk:<publishable key>` in `.github/workflows/ci.yml`. The publishable key is public.
+- **What the page loads and sends:** the page loads the Clerk library only when someone chooses Settings → Account → Sign in. That copy comes from this site's own bundle, without Clerk's remotely hosted code, and with Clerk's telemetry off. Sign-in asks for an email address and then the emailed code, in TypeBridge's own dialogs. Only Clerk receives them.
+- **Development keys:** a development instance (`pk_test_…`, Frontend API on `*.clerk.accounts.dev`) works for trying it out. For production, add `typebridge.net` as the production domain in Clerk. Add its DNS records in Cloudflare as **DNS only**. Then change both `AUTH_ISSUER` and the publishable key to the production ones (`https://clerk.typebridge.net`, `pk_live_…`).
+
 ### Encrypted account storage
 
 With sign-in on, invited users can also keep encrypted documents under `/api/v1/account/`. The browser encrypts each document with its own key, wraps that key with the user's master key, and stores the master key only wrapped by the user's unlock methods (a recovery code, a passkey, or a passphrase). The server never sees any of these keys or the text.

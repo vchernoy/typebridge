@@ -30,10 +30,13 @@ jobs:
       - run: npm run typecheck
       - run: npm run test:unit
       # This build is the one Pages deploys. The short-link API (#425) runs at api.typebridge.net;
-      # the Share dialog offers Short link only in builds that set it.
+      # the Share dialog offers Short link only in builds that set it. Settings → Account (#435)
+      # appears only in builds that set both account variables; the Clerk publishable key is public.
       - run: npm run build
         env:
           VITE_SHORT_LINK_API: https://api.typebridge.net/api/v1
+          VITE_ACCOUNT_API: https://api.typebridge.net/api/v1
+          VITE_ACCOUNT_SIGN_IN: clerk:pk_test_b3Blbi1zcXVpcnJlbC03Mzc1LmNsZXJrLmFjY291bnRzLmRldiQ
       - if: inputs.upload-pages-artifact
         uses: actions/upload-pages-artifact@v3
         with:
