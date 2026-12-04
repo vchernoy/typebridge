@@ -164,16 +164,19 @@ export async function unwrapDocumentKey(masterKey: CryptoKey, wrapped: Sealed, d
   return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, `dk:${documentId}`));
 }
 
+/** Which field of a stored document a ciphertext holds. */
+export type DocumentField = 'title' | 'content';
+
 /**
- * Encrypt a document's fields with its DK. Bound to the document id and revision, so the server
- * cannot swap one document or revision for another without the browser noticing.
+ * Encrypt one field of a document with its DK. Bound to the document id, revision and field, so
+ * the server cannot swap documents, revisions or the title and content without the browser noticing.
  */
-export async function sealDocument(documentKey: CryptoKey, documentId: string, revision: number, value: unknown): Promise<Sealed> {
+export async function sealDocument(documentKey: CryptoKey, documentId: string, revision: number, field: DocumentField, value: unknown): Promise<Sealed> {
   const plain = new TextEncoder().encode(JSON.stringify(value));
-  return { v: 1, ...(await seal(documentKey, plain, `doc:${documentId}:${revision}`)) };
+  return { v: 1, ...(await seal(documentKey, plain, `doc:${documentId}:${revision}:${field}`)) };
 }
 
-export async function openDocument<T = unknown>(documentKey: CryptoKey, documentId: string, revision: number, sealed: Sealed): Promise<T> {
+export async function openDocument<T = unknown>(documentKey: CryptoKey, documentId: string, revision: number, field: DocumentField, sealed: Sealed): Promise<T> {
   if (sealed.v !== 1) throw new Error('Unsupported document version');
-  return JSON.parse(new TextDecoder().decode(await open(documentKey, sealed.iv, sealed.ct, `doc:${documentId}:${revision}`))) as T;
+  return JSON.parse(new TextDecoder().decode(await open(documentKey, sealed.iv, sealed.ct, `doc:${documentId}:${revision}:${field}`))) as T;
 }

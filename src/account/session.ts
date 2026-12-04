@@ -1,0 +1,198 @@
+/**
+ * Account operations on top of the API client and the key model (#435): set up the master key,
+ * unlock it, manage unlock methods, and save, open and list encrypted documents. The master key
+ * exists only in memory here; the server sees wrapped keys and ciphertext only.
+ */
+import { AccountClient, ConflictError } from './client';
+import {
+  generateKey,
+  generateRecoveryCode,
+  openDocument,
+  sealDocument,
+  unwrapDocumentKey,
+  unwrapMasterKey,
+  wrapDocumentKey,
+  wrapMasterKey,
+  type UnlockMethod,
+} from './keys';
+
+/** The unlocked master key and its id, which every unlock method of the account shares. */
+export interface Unlocked {
+  masterKey: CryptoKey;
+  keyId: string;
+}
+
+/** The account already has a master key (perhaps set up on another device): unlock it instead. */
+export class AlreadySetUpError extends Error {
+  constructor() {
+    super('This account is already set up; unlock it instead');
+    this.name = 'AlreadySetUpError';
+  }
+}
+
+/** The account has no such unlock method. */
+export class NoSuchMethodError extends Error {
+  constructor(readonly method: UnlockMethod) {
+    super(`This account has no ${method} unlock`);
+    this.name = 'NoSuchMethodError';
+  }
+}
+
+export interface AccountState {
+  setUp: boolean;
+  methods: UnlockMethod[];
+}
+
+/** A decrypted document: its title and whatever content the editor stores. */
+export interface AccountDocument<T = unknown> {
+  title: string;
+  content: T;
+}
+
+export interface DocumentEntry {
+  id: string;
+  revision: number;
+  title: string;
+  size: number;
+  updatedAt: number;
+}
+
+function newKeyId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return `mk_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+}
+
+export async function accountState(client: AccountClient): Promise<AccountState> {
+  const keys = await client.keys();
+  return { setUp: keys.length > 0, methods: keys.map((key) => key.method) };
+}
+
+/** A master key and recovery code made in the browser but not stored yet. */
+export interface PendingSetUp extends Unlocked {
+  recoveryCode: string;
+}
+
+/**
+ * Makes the master key and its recovery code without storing anything. Show the code, keep the
+ * result until `commitSetUp` succeeds, and retry with the same result if it fails: a write whose
+ * answer was lost may have stored this key, and only this code opens it.
+ */
+export async function prepareSetUp(): Promise<PendingSetUp> {
+  return { masterKey: await generateKey(), keyId: newKeyId(), recoveryCode: generateRecoveryCode() };
+}
+
+/**
+ * Stores a prepared master key wrapped by its recovery code. Safe to retry: if this key is
+ * already stored (an earlier attempt landed), it succeeds. If another device set the account up
+ * with a different key first, throws AlreadySetUpError and stores nothing.
+ */
+export async function commitSetUp(client: AccountClient, pending: PendingSetUp): Promise<Unlocked> {
+  const unlocked = { masterKey: pending.masterKey, keyId: pending.keyId };
+  const existing = await client.keys();
+  if (existing.length > 0) {
+    if (existing.every((key) => key.keyId === pending.keyId)) return unlocked;
+    throw new AlreadySetUpError();
+  }
+  try {
+    await client.putKey(await wrapMasterKey(pending.masterKey, 'recovery-code', pending.recoveryCode), pending.keyId, 0);
+  } catch (error) {
+    if (error instanceof ConflictError) {
+      if (error.keyId === pending.keyId) return unlocked;
+      throw new AlreadySetUpError();
+    }
+    throw error;
+  }
+  return unlocked;
+}
+
+/**
+ * First set-up in one step, for callers that can show the code only afterwards. Prefer
+ * prepareSetUp and commitSetUp, which keep the code if the write fails.
+ */
+export async function setUpAccount(client: AccountClient): Promise<PendingSetUp> {
+  const pending = await prepareSetUp();
+  await commitSetUp(client, pending);
+  return pending;
+}
+
+/** Unlocks with a recovery code, passphrase or passkey PRF output; throws WrongKeyError when it does not match. */
+export async function unlock(client: AccountClient, method: UnlockMethod, secret: string | Uint8Array): Promise<Unlocked> {
+  const stored = (await client.keys()).find((key) => key.method === method);
+  if (!stored) throw new NoSuchMethodError(method);
+  return { masterKey: await unwrapMasterKey(stored.wrapped, secret), keyId: stored.keyId };
+}
+
+/** Adds an unlock method, or replaces the one already there (a new passphrase or passkey). */
+export async function setUnlockMethod(client: AccountClient, unlocked: Unlocked, method: UnlockMethod, secret: string | Uint8Array): Promise<void> {
+  const wrapped = await wrapMasterKey(unlocked.masterKey, method, secret);
+  const current = (await client.keys()).find((key) => key.method === method);
+  await client.putKey(wrapped, unlocked.keyId, current?.version ?? 0);
+}
+
+/**
+ * Replaces the recovery code with `recoveryCode`; the old one stops working. Make it with
+ * generateRecoveryCode and show it before calling, and keep it if this fails: a write whose
+ * answer was lost may already have replaced the old code.
+ */
+export async function replaceRecoveryCode(client: AccountClient, unlocked: Unlocked, recoveryCode: string): Promise<string> {
+  await setUnlockMethod(client, unlocked, 'recovery-code', recoveryCode);
+  return recoveryCode;
+}
+
+/** Removes an unlock method; the server refuses to remove the last one. */
+export async function removeUnlockMethod(client: AccountClient, method: UnlockMethod): Promise<void> {
+  const current = (await client.keys()).find((key) => key.method === method);
+  if (!current) throw new NoSuchMethodError(method);
+  await client.deleteKey(method, current.version, current.keyId);
+}
+
+/**
+ * Encrypts and saves a document as revision `base + 1` (0 for a new one). A ConflictError means
+ * the stored revision moved on; its `current` names it. Creating an id that was deleted earlier
+ * continues from the deleted revision, since nothing is there to overwrite.
+ */
+export async function saveDocument(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument): Promise<number> {
+  const seal = async (from: number) => {
+    const documentKey = await generateKey();
+    return client.put(id, from, unlocked.keyId, {
+      wrappedKey: await wrapDocumentKey(unlocked.masterKey, documentKey, id),
+      sealedTitle: await sealDocument(documentKey, id, from + 1, 'title', document.title),
+      content: await sealDocument(documentKey, id, from + 1, 'content', document.content),
+    });
+  };
+  try {
+    return await seal(base);
+  } catch (error) {
+    if (base === 0 && error instanceof ConflictError && error.current === null && error.deletedRevision !== undefined) return seal(error.deletedRevision);
+    throw error;
+  }
+}
+
+/** Opens a stored document, or returns null when there is none. Throws WrongKeyError if it was tampered with. */
+export async function openStoredDocument<T = unknown>(client: AccountClient, unlocked: Unlocked, id: string): Promise<(AccountDocument<T> & { revision: number }) | null> {
+  const stored = await client.get(id);
+  if (!stored) return null;
+  const documentKey = await unwrapDocumentKey(unlocked.masterKey, stored.wrappedKey, id);
+  return {
+    revision: stored.revision,
+    title: await openDocument<string>(documentKey, id, stored.revision, 'title', stored.sealedTitle),
+    content: await openDocument<T>(documentKey, id, stored.revision, 'content', stored.content),
+  };
+}
+
+/** Lists the account's documents with their titles decrypted. */
+export async function listDocuments(client: AccountClient, unlocked: Unlocked): Promise<{ docs: DocumentEntry[]; usedBytes: number; quotaBytes: number | null }> {
+  const { docs, usedBytes, quotaBytes } = await client.list();
+  const entries = await Promise.all(
+    docs.map(async (doc) => {
+      const documentKey = await unwrapDocumentKey(unlocked.masterKey, doc.wrappedKey, doc.id);
+      return { id: doc.id, revision: doc.revision, size: doc.size, updatedAt: doc.updatedAt, title: await openDocument<string>(documentKey, doc.id, doc.revision, 'title', doc.sealedTitle) };
+    }),
+  );
+  return { docs: entries, usedBytes, quotaBytes };
+}
+
+/** Deletes a stored document at `revision`; a ConflictError means it changed since. */
+export async function deleteStoredDocument(client: AccountClient, unlocked: Unlocked, id: string, revision: number): Promise<void> {
+  await client.delete(id, revision, unlocked.keyId);
+}

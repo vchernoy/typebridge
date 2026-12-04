@@ -1,0 +1,153 @@
+/**
+ * The browser's client for the account API (#435, server/src/account-api.ts). It moves only
+ * ciphertext and wrapped keys; encryption lives in keys.ts and session.ts. Nothing here runs
+ * unless the account API is configured and someone uses an account feature.
+ */
+import type { Sealed, UnlockMethod, WrappedMasterKey } from './keys';
+
+/** The API base, e.g. https://api.typebridge.net/api/v1. Empty until accounts are switched on: then no account UI is shown. */
+export const ACCOUNT_API: string = (import.meta.env.VITE_ACCOUNT_API as string | undefined) ?? '';
+
+export function accountsAvailable(api = ACCOUNT_API): boolean {
+  return api !== '';
+}
+
+/** Supplies the session token of whoever is signed in, or null when nobody is. */
+export type TokenSource = () => Promise<string | null>;
+
+export interface StoredKey {
+  method: UnlockMethod;
+  keyId: string;
+  version: number;
+  wrapped: WrappedMasterKey;
+}
+
+export interface DocSummary {
+  id: string;
+  revision: number;
+  size: number;
+  updatedAt: number;
+  wrappedKey: Sealed;
+  sealedTitle: Sealed;
+}
+
+export interface StoredDoc extends DocSummary {
+  content: Sealed;
+}
+
+export interface DocList {
+  docs: DocSummary[];
+  usedBytes: number;
+  /** Null for accounts without a quota. */
+  quotaBytes: number | null;
+}
+
+/** What the server said when it refused a request. */
+export class AccountError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly body: Record<string, unknown>,
+  ) {
+    super(`Account request failed: ${code} (${status})`);
+    this.name = 'AccountError';
+  }
+}
+
+/** A compare-and-set write lost: someone else changed it first. */
+export class ConflictError extends AccountError {
+  constructor(body: Record<string, unknown>) {
+    super(409, 'conflict', body);
+    this.name = 'ConflictError';
+  }
+  /** The stored revision or version now, or null if it no longer exists. */
+  get current(): number | null {
+    const value = this.body.revision ?? this.body.version;
+    return typeof value === 'number' ? value : null;
+  }
+  /** For a document that was deleted: the revision to create it again from. */
+  get deletedRevision(): number | undefined {
+    return typeof this.body.deletedRevision === 'number' ? this.body.deletedRevision : undefined;
+  }
+  /** For a key: the id of the account's master key. */
+  get keyId(): string | null {
+    return typeof this.body.keyId === 'string' ? this.body.keyId : null;
+  }
+}
+
+export class AccountClient {
+  constructor(
+    private readonly api: string,
+    private readonly token: TokenSource,
+    private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init),
+  ) {}
+
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const token = await this.token();
+    if (!token) throw new AccountError(401, 'not_signed_in', {});
+    const response = await this.fetchImpl(`${this.api.replace(/\/$/, '')}/${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+    const text = await response.text();
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      parsed = {}; // Not JSON: a proxy or platform error page.
+    }
+    if (response.status === 409 && parsed.error === 'conflict') throw new ConflictError(parsed);
+    if (!response.ok) throw new AccountError(response.status, typeof parsed.error === 'string' ? parsed.error : 'http_error', parsed);
+    return parsed as T;
+  }
+
+  /** The signed-in user's id; also checks that sign-in works end to end. */
+  async me(): Promise<string> {
+    return (await this.request<{ userId: string }>('GET', 'me')).userId;
+  }
+
+  async keys(): Promise<StoredKey[]> {
+    return (await this.request<{ keys: StoredKey[] }>('GET', 'account/keys')).keys;
+  }
+
+  /** Adds a method (`base` 0) or replaces it at `base`; returns the new version. */
+  async putKey(wrapped: WrappedMasterKey, keyId: string, base: number): Promise<number> {
+    return (await this.request<{ version: number }>('PUT', `account/keys/${wrapped.method}?base=${base}`, { keyId, wrapped })).version;
+  }
+
+  /** Removes the method at `version`, only from the account whose master key is `keyId`. */
+  async deleteKey(method: UnlockMethod, version: number, keyId: string): Promise<void> {
+    await this.request('DELETE', `account/keys/${method}?version=${version}&key=${encodeURIComponent(keyId)}`);
+  }
+
+  async list(): Promise<DocList> {
+    return this.request<DocList>('GET', 'account/docs');
+  }
+
+  /** The stored document, or null if there is none. */
+  async get(id: string): Promise<StoredDoc | null> {
+    try {
+      return await this.request<StoredDoc>('GET', `account/docs/${encodeURIComponent(id)}`);
+    } catch (error) {
+      if (error instanceof AccountError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * Writes revision `base + 1`, sealed under master key `keyId`; throws ConflictError when the
+   * stored revision is not `base`, and AccountError `wrong_key` when `keyId` is not the signed-in
+   * account's key (say, the person switched accounts meanwhile).
+   */
+  async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }): Promise<number> {
+    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}`, body)).revision;
+  }
+
+  /** Deletes revision `revision`, only from the account whose master key is `keyId`. */
+  async delete(id: string, revision: number, keyId: string): Promise<void> {
+    await this.request('DELETE', `account/docs/${encodeURIComponent(id)}?revision=${revision}&key=${encodeURIComponent(keyId)}`);
+  }
+}

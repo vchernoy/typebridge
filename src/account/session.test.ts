@@ -1,0 +1,204 @@
+import { describe, expect, it } from 'vitest';
+import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
+import { AccountClient, AccountError, accountsAvailable, ConflictError } from './client';
+import { generateRecoveryCode, WrongKeyError } from './keys';
+import {
+  accountState,
+  AlreadySetUpError,
+  commitSetUp,
+  prepareSetUp,
+  deleteStoredDocument,
+  listDocuments,
+  NoSuchMethodError,
+  openStoredDocument,
+  removeUnlockMethod,
+  replaceRecoveryCode,
+  saveDocument,
+  setUnlockMethod,
+  setUpAccount,
+  unlock,
+} from './session';
+
+// The client runs against the real Worker handler (SQLite + in-memory R2), not a mock.
+const NOW = Date.UTC(2026, 11, 4, 12);
+
+async function devices(env: Record<string, string> = {}) {
+  const server = accountTestServer({ now: NOW, env });
+  const client = async (user: string) => {
+    const token = await testToken(user, NOW);
+    return new AccountClient(`${TEST_API}/`, async () => token, server.fetch);
+  };
+  return { server, client };
+}
+
+describe('account client and session (#435)', () => {
+  it('is off until an API is configured', () => {
+    expect(accountsAvailable('')).toBe(false);
+    expect(accountsAvailable('https://api.typebridge.net/api/v1')).toBe(true);
+  });
+
+  it('sets up an account once and unlocks it on another device with the recovery code', async () => {
+    const { client } = await devices();
+    const laptop = await client('user_a');
+    expect(await laptop.me()).toBe('user_a');
+    expect(await accountState(laptop)).toEqual({ setUp: false, methods: [] });
+    const created = await setUpAccount(laptop);
+    expect(created.recoveryCode).toMatch(/^([0-9A-Z]{4}-){7}[0-9A-Z]{4}$/);
+    expect(await accountState(laptop)).toEqual({ setUp: true, methods: ['recovery-code'] });
+    await expect(setUpAccount(laptop)).rejects.toBeInstanceOf(AlreadySetUpError);
+
+    const phone = await client('user_a');
+    await expect(unlock(phone, 'recovery-code', '0000-0000-0000-0000-0000-0000-0000-0000')).rejects.toBeInstanceOf(WrongKeyError);
+    await expect(unlock(phone, 'passphrase', 'correct horse battery')).rejects.toBeInstanceOf(NoSuchMethodError);
+    const unlocked = await unlock(phone, 'recovery-code', created.recoveryCode.toLowerCase());
+    expect(unlocked.keyId).toBe(created.keyId);
+
+    // What one device saves, the other opens.
+    expect(await saveDocument(laptop, created, 'doc-1', 0, { title: 'Заметки', content: { text: 'privet', format: 'markdown' } })).toBe(1);
+    expect(await openStoredDocument(phone, unlocked, 'doc-1')).toEqual({ revision: 1, title: 'Заметки', content: { text: 'privet', format: 'markdown' } });
+  });
+
+  it('keeps the set-up secrets when the answer to the write is lost, and retries safely', async () => {
+    const { server } = await devices();
+    const token = await testToken('user_a', NOW);
+    let dropNextPut = true;
+    // The server stores the key, but the browser never hears back.
+    const flaky = new AccountClient(TEST_API, async () => token, async (input, init) => {
+      const response = await server.fetch(input, init);
+      if (init?.method === 'PUT' && dropNextPut) {
+        dropNextPut = false;
+        throw new TypeError('Failed to fetch');
+      }
+      return response;
+    });
+    const pending = await prepareSetUp();
+    expect(await flaky.keys()).toEqual([]);
+    await expect(commitSetUp(flaky, pending)).rejects.toBeInstanceOf(TypeError);
+    // The same pending set-up finishes on retry, and its recovery code opens the account.
+    expect((await commitSetUp(flaky, pending)).keyId).toBe(pending.keyId);
+    expect((await unlock(flaky, 'recovery-code', pending.recoveryCode)).keyId).toBe(pending.keyId);
+    // A different set-up still cannot take over the account.
+    await expect(commitSetUp(flaky, await prepareSetUp())).rejects.toBeInstanceOf(AlreadySetUpError);
+  });
+
+  it('refuses document writes made with another account\'s key', async () => {
+    const { server } = await devices();
+    let signedIn = 'user_a';
+    const tokens = { user_a: await testToken('user_a', NOW), user_b: await testToken('user_b', NOW) } as Record<string, string>;
+    // One page's client: whoever is signed in now supplies the token.
+    const switching = new AccountClient(TEST_API, async () => tokens[signedIn]!, server.fetch);
+    const keyA = await setUpAccount(switching);
+    signedIn = 'user_b';
+    // B has no key yet: A's key cannot create documents there.
+    await expect(saveDocument(switching, keyA, 'doc-1', 0, { title: 'A', content: 'from A' })).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    const keyB = await setUpAccount(switching);
+    expect(await saveDocument(switching, keyB, 'doc-1', 0, { title: 'B', content: 'from B' })).toBe(1);
+    // Neither a new document nor B's existing revision can be written or deleted with A's key.
+    await expect(saveDocument(switching, keyA, 'doc-2', 0, { title: 'A', content: 'from A' })).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    await expect(saveDocument(switching, keyA, 'doc-1', 1, { title: 'A', content: 'from A' })).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    await expect(deleteStoredDocument(switching, keyA, 'doc-1', 1)).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    expect(await openStoredDocument(switching, keyB, 'doc-1')).toEqual({ revision: 1, title: 'B', content: 'from B' });
+    expect((await listDocuments(switching, keyB)).docs.map((doc) => doc.id)).toEqual(['doc-1']);
+    // Nor can an unlock method read from A be removed from B, though both are at version 1.
+    signedIn = 'user_a';
+    await setUnlockMethod(switching, keyA, 'passphrase', 'passphrase of account A');
+    const aPassphrase = (await switching.keys()).find((key) => key.method === 'passphrase')!;
+    signedIn = 'user_b';
+    await setUnlockMethod(switching, keyB, 'passphrase', 'passphrase of account B');
+    await expect(switching.deleteKey('passphrase', aPassphrase.version, aPassphrase.keyId)).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    expect((await accountState(switching)).methods.sort()).toEqual(['passphrase', 'recovery-code']);
+  });
+
+  it('lets only one of two devices set up the account', async () => {
+    const { client } = await devices();
+    const [a, b] = [await client('user_a'), await client('user_a')];
+    const results = await Promise.allSettled([setUpAccount(a), setUpAccount(b)]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    const refused = results.find((result) => result.status === 'rejected') as PromiseRejectedResult;
+    expect(refused.reason).toBeInstanceOf(AlreadySetUpError);
+  });
+
+  it('adds, replaces and removes unlock methods', async () => {
+    const { client } = await devices();
+    const device = await client('user_a');
+    const created = await setUpAccount(device);
+    await setUnlockMethod(device, created, 'passphrase', 'correct horse battery staple');
+    expect((await accountState(device)).methods.sort()).toEqual(['passphrase', 'recovery-code']);
+    expect((await unlock(device, 'passphrase', 'correct horse battery staple')).keyId).toBe(created.keyId);
+
+    // A new passphrase replaces the old one.
+    await setUnlockMethod(device, created, 'passphrase', 'another long passphrase');
+    await expect(unlock(device, 'passphrase', 'correct horse battery staple')).rejects.toBeInstanceOf(WrongKeyError);
+
+    // A new recovery code retires the old one.
+    const code = await replaceRecoveryCode(device, created, generateRecoveryCode());
+    await expect(unlock(device, 'recovery-code', created.recoveryCode)).rejects.toBeInstanceOf(WrongKeyError);
+    expect((await unlock(device, 'recovery-code', code)).keyId).toBe(created.keyId);
+
+    // A passkey's PRF output is a 32-byte secret.
+    const prf = crypto.getRandomValues(new Uint8Array(32));
+    await setUnlockMethod(device, created, 'passkey-prf', prf);
+    expect((await unlock(device, 'passkey-prf', prf)).keyId).toBe(created.keyId);
+
+    await removeUnlockMethod(device, 'passphrase');
+    await removeUnlockMethod(device, 'passkey-prf');
+    await expect(removeUnlockMethod(device, 'recovery-code')).rejects.toMatchObject({ status: 409, code: 'last_key' });
+    await expect(removeUnlockMethod(device, 'passphrase')).rejects.toBeInstanceOf(NoSuchMethodError);
+  });
+
+  it('saves with revisions, reports conflicts, lists and deletes', async () => {
+    const { client } = await devices({ ACCOUNT_QUOTA_BYTES: '4000' });
+    const device = await client('user_a');
+    const unlocked = await setUpAccount(device);
+    expect(await saveDocument(device, unlocked, 'doc-1', 0, { title: 'One', content: 'first' })).toBe(1);
+    expect(await saveDocument(device, unlocked, 'doc-1', 1, { title: 'One', content: 'second' })).toBe(2);
+    expect(await saveDocument(device, unlocked, 'doc-2', 0, { title: 'Two', content: 'other' })).toBe(1);
+
+    // A save from a stale revision is refused and names the current one.
+    const stale = await saveDocument(device, unlocked, 'doc-1', 1, { title: 'One', content: 'lost?' }).catch((error: unknown) => error);
+    expect(stale).toBeInstanceOf(ConflictError);
+    expect((stale as ConflictError).current).toBe(2);
+    expect((await openStoredDocument(device, unlocked, 'doc-1'))?.content).toBe('second');
+
+    const listed = await listDocuments(device, unlocked);
+    expect(listed.docs.map((doc) => [doc.id, doc.revision, doc.title]).sort()).toEqual([
+      ['doc-1', 2, 'One'],
+      ['doc-2', 1, 'Two'],
+    ]);
+    expect(listed.quotaBytes).toBe(4000);
+    expect(listed.usedBytes).toBeGreaterThan(0);
+
+    await expect(deleteStoredDocument(device, unlocked, 'doc-1', 1)).rejects.toBeInstanceOf(ConflictError);
+    await deleteStoredDocument(device, unlocked, 'doc-1', 2);
+    expect(await openStoredDocument(device, unlocked, 'doc-1')).toBeNull();
+    // Saving the id again as a new document continues after the deleted revision.
+    expect(await saveDocument(device, unlocked, 'doc-1', 0, { title: 'One again', content: 'third' })).toBe(3);
+    expect(await openStoredDocument(device, unlocked, 'doc-1')).toEqual({ revision: 3, title: 'One again', content: 'third' });
+
+    // The quota is the server's to enforce.
+    await expect(saveDocument(device, unlocked, 'big', 0, { title: 'Big', content: 'x'.repeat(5000) })).rejects.toMatchObject({ status: 413, code: 'quota_exceeded' });
+  });
+
+  it('cannot open documents with another account key, and needs sign-in', async () => {
+    const { client, server } = await devices();
+    const device = await client('user_a');
+    const mine = await setUpAccount(device);
+    await saveDocument(device, mine, 'doc-1', 0, { title: 'Mine', content: 'secret' });
+    const other = await setUpAccount(await client('user_b'));
+    await expect(openStoredDocument(device, other, 'doc-1')).rejects.toBeInstanceOf(WrongKeyError);
+
+    // A server that swaps the title and content of one revision is caught.
+    const swapping = new AccountClient(TEST_API, async () => testToken('user_a', NOW), async (input, init) => {
+      const response = await server.fetch(input, init);
+      const doc = (await response.json()) as Record<string, unknown>;
+      return new Response(JSON.stringify({ ...doc, sealedTitle: doc.content, content: doc.sealedTitle }), { status: response.status });
+    });
+    await expect(openStoredDocument(swapping, mine, 'doc-1')).rejects.toBeInstanceOf(WrongKeyError);
+
+    const signedOut = new AccountClient(TEST_API, async () => null, server.fetch);
+    await expect(signedOut.keys()).rejects.toMatchObject({ status: 401, code: 'not_signed_in' });
+    const stranger = await client('user_x');
+    await expect(stranger.keys()).rejects.toBeInstanceOf(AccountError);
+    await expect(stranger.keys()).rejects.toMatchObject({ status: 403, code: 'not_invited' });
+  });
+});

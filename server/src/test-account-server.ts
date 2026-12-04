@@ -1,0 +1,51 @@
+/**
+ * An in-process account API for tests (#435): the real Worker handler on SQLite and in-memory R2,
+ * with session tokens signed by a test issuer. Server tests call it directly; browser-side tests
+ * use its `fetch` so the client is checked against the real routes, not a mock.
+ */
+import { handle, parseConfig, type Deps } from './api';
+import { parseAccountConfig } from './account-api';
+import { AccountStore } from './account-store';
+import type { AuthConfig, KeySource } from './auth';
+import { MemoryStore } from './store';
+import { MemoryR2, SqliteD1 } from './test-helpers';
+
+export const TEST_ISSUER = 'https://clerk.example.test';
+export const TEST_ORIGIN = 'https://typebridge.net';
+export const TEST_API = 'https://api.typebridge.net/api/v1';
+
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const json = (value: unknown) => b64url(new TextEncoder().encode(JSON.stringify(value)));
+
+const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+const publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+const keys: KeySource = { keys: async () => [{ kty: 'RSA', n: publicJwk.n, e: publicJwk.e, kid: 'k1', alg: 'RS256' }] };
+
+/** A session token for `sub`, valid for a minute around `now`. */
+export async function testToken(sub: string, now: number): Promise<string> {
+  const s = Math.floor(now / 1000);
+  const head = `${json({ alg: 'RS256', kid: 'k1' })}.${json({ iss: TEST_ISSUER, sub, exp: s + 60, azp: TEST_ORIGIN })}`;
+  return `${head}.${b64url(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(head))))}`;
+}
+
+export function accountTestServer(options: { now: number; users?: string[]; env?: Record<string, string> }) {
+  const auth: AuthConfig = { issuer: TEST_ISSUER, authorizedParties: [TEST_ORIGIN], allowedUsers: options.users ?? ['user_a', 'user_b', 'user_owner'] };
+  const r2 = new MemoryR2();
+  let suffix = 0;
+  const deps: Deps = {
+    store: new MemoryStore(),
+    config: parseConfig({}),
+    now: () => options.now,
+    randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
+    auth: { config: auth, keys },
+    account: { store: new AccountStore(new SqliteD1(), r2, () => String(++suffix)), config: parseAccountConfig(options.env ?? {}) },
+  };
+  /** Like fetch, against this server; requests carry the app's Origin as a browser would. */
+  const fetchImpl = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const request = new Request(input, init);
+    const headers = new Headers(request.headers);
+    headers.set('Origin', TEST_ORIGIN);
+    return handle(new Request(request, { headers }), deps);
+  };
+  return { deps, r2, store: deps.account!.store, fetch: fetchImpl as typeof fetch };
+}
