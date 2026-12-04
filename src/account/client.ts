@@ -118,8 +118,9 @@ export class AccountClient {
     return (await this.request<{ version: number }>('PUT', `account/keys/${wrapped.method}?base=${base}`, { keyId, wrapped })).version;
   }
 
-  async deleteKey(method: UnlockMethod, version: number): Promise<void> {
-    await this.request('DELETE', `account/keys/${method}?version=${version}`);
+  /** Removes the method at `version`, only from the account whose master key is `keyId`. */
+  async deleteKey(method: UnlockMethod, version: number, keyId: string): Promise<void> {
+    await this.request('DELETE', `account/keys/${method}?version=${version}&key=${encodeURIComponent(keyId)}`);
   }
 
   async list(): Promise<DocList> {

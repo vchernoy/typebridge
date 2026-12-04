@@ -20,6 +20,11 @@ async function setup(env: Record<string, string> = {}) {
       if ((await server.store.keys(userId)).length === 0) await server.store.putKey(userId, 'recovery-code', `mk_${who}`, '{}', 0, NOW);
       path += `${path.includes('?') ? '&' : '?'}key=mk_${who}`;
     }
+    // Unlock-method deletes name the account's key too.
+    if (who && who !== 'stranger' && path.startsWith('keys/') && method === 'DELETE' && !/[?&]key=/.test(path)) {
+      const keyId = (await server.store.keys(users[who]))[0]?.key_id;
+      if (keyId) path += `${path.includes('?') ? '&' : '?'}key=${keyId}`;
+    }
     const response = await server.fetch(`${TEST_API}/account/${path}`, {
       method,
       headers: { ...(who ? { Authorization: `Bearer ${tokens[who]}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
@@ -74,6 +79,7 @@ describe('account API (#435)', () => {
     // Replacing a wrapper is compare-and-set on its version.
     expect((await call('a', 'PUT', 'keys/recovery-code?base=1', { keyId, wrapped: { ...wrapped, ct: 'bmV3' } })).body).toEqual({ version: 2 });
     expect((await call('a', 'PUT', 'keys/recovery-code?base=1', { keyId, wrapped })).body).toEqual({ error: 'conflict', version: 2, keyId });
+    expect((await call('a', 'DELETE', `keys/passkey-prf?version=1&key=mk_other`)).body).toEqual({ error: 'wrong_key', keyId });
     expect((await call('a', 'DELETE', 'keys/passkey-prf?version=2')).body).toEqual({ error: 'conflict', version: 1, keyId });
     expect((await call('a', 'DELETE', 'keys/passkey-prf')).status).toBe(400);
     expect((await call('a', 'DELETE', 'keys/passkey-prf?version=1')).status).toBe(204);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
 import { AccountClient, AccountError, accountsAvailable, ConflictError } from './client';
-import { WrongKeyError } from './keys';
+import { generateRecoveryCode, WrongKeyError } from './keys';
 import {
   accountState,
   AlreadySetUpError,
@@ -99,6 +99,14 @@ describe('account client and session (#435)', () => {
     await expect(deleteStoredDocument(switching, keyA, 'doc-1', 1)).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
     expect(await openStoredDocument(switching, keyB, 'doc-1')).toEqual({ revision: 1, title: 'B', content: 'from B' });
     expect((await listDocuments(switching, keyB)).docs.map((doc) => doc.id)).toEqual(['doc-1']);
+    // Nor can an unlock method read from A be removed from B, though both are at version 1.
+    signedIn = 'user_a';
+    await setUnlockMethod(switching, keyA, 'passphrase', 'passphrase of account A');
+    const aPassphrase = (await switching.keys()).find((key) => key.method === 'passphrase')!;
+    signedIn = 'user_b';
+    await setUnlockMethod(switching, keyB, 'passphrase', 'passphrase of account B');
+    await expect(switching.deleteKey('passphrase', aPassphrase.version, aPassphrase.keyId)).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
+    expect((await accountState(switching)).methods.sort()).toEqual(['passphrase', 'recovery-code']);
   });
 
   it('lets only one of two devices set up the account', async () => {
@@ -123,7 +131,7 @@ describe('account client and session (#435)', () => {
     await expect(unlock(device, 'passphrase', 'correct horse battery staple')).rejects.toBeInstanceOf(WrongKeyError);
 
     // A new recovery code retires the old one.
-    const code = await replaceRecoveryCode(device, created);
+    const code = await replaceRecoveryCode(device, created, generateRecoveryCode());
     await expect(unlock(device, 'recovery-code', created.recoveryCode)).rejects.toBeInstanceOf(WrongKeyError);
     expect((await unlock(device, 'recovery-code', code)).keyId).toBe(created.keyId);
 
