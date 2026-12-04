@@ -14,9 +14,11 @@ import {
   removeUnlockMethod,
   replaceRecoveryCode,
   saveDocument,
+  setPasskey,
   setUnlockMethod,
   setUpAccount,
   unlock,
+  unlockWithPasskey,
 } from './session';
 
 // The client runs against the real Worker handler (SQLite + in-memory R2), not a mock.
@@ -200,5 +202,51 @@ describe('account client and session (#435)', () => {
     const stranger = await client('user_x');
     await expect(stranger.keys()).rejects.toBeInstanceOf(AccountError);
     await expect(stranger.keys()).rejects.toMatchObject({ status: 403, code: 'not_invited' });
+  });
+});
+
+describe('passkey unlock (#435)', () => {
+  /** A stand-in authenticator: each credential has its own PRF secret per salt. */
+  function fakePasskeys() {
+    const credentials = new Map<string, Uint8Array>();
+    let next = 0;
+    const prf = async (credential: string, salt: string) => {
+      const seed = credentials.get(credential);
+      if (!seed) throw new Error('unknown credential');
+      return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${Array.from(seed).join(',')}|${salt}`)));
+    };
+    return {
+      credentials,
+      supported: () => true,
+      async create() {
+        const credential = `cred-${++next}`;
+        credentials.set(credential, crypto.getRandomValues(new Uint8Array(32)));
+        const prfSalt = `salt-${next}`;
+        return { credential, prfSalt, secret: await prf(credential, prfSalt) };
+      },
+      secret: prf,
+    };
+  }
+
+  it('adds a passkey, unlocks with it on another device, and replaces it', async () => {
+    const { client } = await devices();
+    const laptop = await client('user_a');
+    const unlocked = await setUpAccount(laptop);
+    const passkeys = fakePasskeys();
+    await setPasskey(laptop, unlocked, passkeys);
+    const stored = (await laptop.keys()).find((key) => key.method === 'passkey-prf')!;
+    expect(stored.wrapped).toMatchObject({ credential: 'cred-1', prfSalt: 'salt-1' });
+
+    const phone = await client('user_a');
+    expect((await unlockWithPasskey(phone, passkeys)).keyId).toBe(unlocked.keyId);
+
+    // Replacing makes the old passkey's secret useless.
+    await setPasskey(laptop, unlocked, passkeys);
+    const oldSecret = await passkeys.secret('cred-1', 'salt-1');
+    await expect(unlock(phone, 'passkey-prf', oldSecret)).rejects.toBeInstanceOf(WrongKeyError);
+    expect((await unlockWithPasskey(phone, passkeys)).keyId).toBe(unlocked.keyId);
+
+    await removeUnlockMethod(laptop, 'passkey-prf');
+    await expect(unlockWithPasskey(phone, passkeys)).rejects.toBeInstanceOf(NoSuchMethodError);
   });
 });

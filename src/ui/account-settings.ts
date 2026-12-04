@@ -9,6 +9,7 @@
 import { pageAccountOrNull, type Account, type AccountState } from '../account/account';
 import { generateRecoveryCode, WrongKeyError, type UnlockMethod } from '../account/keys';
 import { AlreadySetUpError } from '../account/session';
+import { PasskeyCancelledError, PasskeyUnsupportedError } from '../account/passkey';
 import { askConfirmChoice } from './confirm-dialog';
 
 export const ACCOUNT_ABOUT_TEXT =
@@ -195,6 +196,42 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
       }
     });
 
+  const passkeyProblem = (error: unknown): string | undefined => {
+    if (error instanceof PasskeyCancelledError) return 'The passkey request was cancelled or timed out.';
+    if (error instanceof PasskeyUnsupportedError) return 'This passkey or browser cannot unlock encryption. Use the recovery code or a passphrase instead.';
+    if (error instanceof WrongKeyError) return 'That passkey does not unlock this account.';
+    return undefined;
+  };
+
+  const unlockPasskey = (opener: HTMLElement) =>
+    run(opener, async () => {
+      try {
+        await account.unlockWithPasskey();
+      } catch (error) {
+        const problem = passkeyProblem(error);
+        if (problem) return problem;
+        throw error;
+      }
+      return 'Unlocked on this page until you lock it or close the page.';
+    });
+
+  const setPasskey = (opener: HTMLElement, replacing: boolean) =>
+    run(opener, async () => {
+      if (
+        replacing &&
+        !(await askConfirmChoice({ title: 'Replace passkey?', message: 'The new passkey will unlock this account; the old one will no longer unlock it on any device.', confirmLabel: 'Replace passkey', cancelLabel: 'Keep', returnFocus: opener }))
+      )
+        return;
+      try {
+        await account.setPasskey();
+      } catch (error) {
+        const problem = passkeyProblem(error);
+        if (problem) return `${problem} No passkey was ${replacing ? 'changed' : 'added'}.`;
+        throw error;
+      }
+      return replacing ? 'Passkey replaced.' : 'Passkey added. It can unlock this account wherever the passkey is available.';
+    });
+
   const newRecoveryCode = (opener: HTMLElement) =>
     run(opener, async () => {
       const code = generateRecoveryCode();
@@ -236,6 +273,7 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
         summary.textContent = 'Signed in. Encryption is locked on this page.';
         add('account-unlock-recovery', 'Unlock with recovery code…', (opener) => unlockWith(opener, 'recovery-code'));
         if (state.methods.includes('passphrase')) add('account-unlock-passphrase', 'Unlock with passphrase…', (opener) => unlockWith(opener, 'passphrase'));
+        if (state.methods.includes('passkey-prf') && account.passkeys.supported()) add('account-unlock-passkey', 'Unlock with passkey', unlockPasskey);
         add('account-sign-out', 'Sign out', signOut);
         break;
       case 'unlocked': {
@@ -244,6 +282,11 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
         const hasPassphrase = state.methods.includes('passphrase');
         add('account-passphrase', hasPassphrase ? 'Change passphrase…' : 'Add a passphrase…', (opener) => setPassphrase(opener, hasPassphrase));
         if (hasPassphrase) add('account-remove-passphrase', 'Remove passphrase…', (opener) => remove(opener, 'passphrase'));
+        if (account.passkeys.supported()) {
+          const hasPasskey = state.methods.includes('passkey-prf');
+          add('account-passkey', hasPasskey ? 'Replace passkey…' : 'Add a passkey', (opener) => setPasskey(opener, hasPasskey));
+          if (hasPasskey) add('account-remove-passkey', 'Remove passkey…', (opener) => remove(opener, 'passkey-prf'));
+        }
         add('account-new-recovery', 'New recovery code…', newRecoveryCode);
         add('account-sign-out', 'Sign out', signOut);
         break;
