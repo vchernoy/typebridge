@@ -26,7 +26,12 @@ export default defineConfig({
     url: 'http://127.0.0.1:4173/',
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
-    // Short links (#425): e2e builds point at a test API that specs answer with page routes.
-    env: { VITE_SHORT_LINK_API: 'https://api.typebridge.test/api/v1' },
+    // Short links (#425) and accounts (#435): e2e builds point at a test API and a test sign-in
+    // endpoint that specs answer with page routes. The Pages artifact is built without them.
+    env: {
+      VITE_SHORT_LINK_API: 'https://api.typebridge.test/api/v1',
+      VITE_ACCOUNT_API: 'https://api.typebridge.test/api/v1',
+      VITE_ACCOUNT_SIGN_IN: 'test:https://signin.typebridge.test/token',
+    },
   },
 });

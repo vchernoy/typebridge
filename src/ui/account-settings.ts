@@ -1,0 +1,263 @@
+/**
+ * Settings → Account (#435): sign in to the optional, invite-only account, set up its
+ * encryption, and unlock it on this page. Shown only in builds with an account API and a
+ * sign-in service. Every request to the server follows something the person did here.
+ *
+ * Set-up shows the recovery code before anything is stored, so a person who closes the dialog
+ * has stored nothing they cannot open. The master key stays in this page's memory.
+ */
+import { pageAccountOrNull, type Account, type AccountState } from '../account/account';
+import { generateRecoveryCode, WrongKeyError, type UnlockMethod } from '../account/keys';
+import { AlreadySetUpError } from '../account/session';
+import { askConfirmChoice } from './confirm-dialog';
+
+export const ACCOUNT_ABOUT_TEXT =
+  'Optional. Keep encrypted copies of documents in your account to open them on your other devices. Documents are encrypted in this browser with a key only you hold; the server stores only what it cannot read. Accounts are invite-only for now.';
+const RECOVERY_TEXT =
+  'This recovery code unlocks your account’s encrypted documents. Save it somewhere safe, such as a password manager. It is shown only now, and nobody, including TypeBridge, can recover your documents without it or another unlock method you add.';
+const PASSPHRASE_MIN = 12;
+const METHOD_LABELS: Record<UnlockMethod, string> = {
+  'recovery-code': 'Recovery code',
+  passphrase: 'Passphrase',
+  'passkey-prf': 'Passkey',
+};
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
+  const element = Object.assign(document.createElement(tag), props);
+  element.append(...children);
+  return element;
+}
+
+function button(id: string, label: string, onClick: () => void): HTMLButtonElement {
+  const element = el('button', { id, type: 'button', textContent: label });
+  element.addEventListener('click', onClick);
+  return element;
+}
+
+/** Enter in a dialog field chooses the dialog's confirm action. */
+function submitOnEnter(input: HTMLInputElement): void {
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const confirm = input.closest('.confirm-dialog')?.querySelector<HTMLButtonElement>('.confirm-dialog-actions button:last-child');
+    if (!confirm) return;
+    event.preventDefault();
+    confirm.click();
+  });
+}
+
+function field(id: string, label: string, type: 'text' | 'password', hint?: string): { input: HTMLInputElement; nodes: Node[] } {
+  const input = el('input', { id, type, autocomplete: type === 'password' ? 'new-password' : 'off', spellcheck: false });
+  submitOnEnter(input);
+  const nodes: Node[] = [el('label', { htmlFor: id, textContent: label }), input];
+  if (hint) {
+    const note = el('p', { id: `${id}-hint`, className: 'setting-note', textContent: hint });
+    input.setAttribute('aria-describedby', note.id);
+    nodes.push(note);
+  }
+  return { input, nodes };
+}
+
+function errorLine(text: string): HTMLElement {
+  const line = el('p', { className: 'account-error', textContent: text });
+  line.setAttribute('role', 'alert');
+  line.hidden = text === '';
+  return line;
+}
+
+/** Shows a recovery code with a Copy button; resolves true once the person says they saved it. */
+async function showRecoveryCode(code: string, title: string, returnFocus: HTMLElement): Promise<boolean> {
+  const output = el('input', { id: 'account-recovery-code', type: 'text', readOnly: true, value: code, spellcheck: false });
+  output.setAttribute('aria-label', 'Recovery code');
+  const status = el('p');
+  status.setAttribute('role', 'status');
+  const copy = button('account-recovery-copy', 'Copy code', () => {
+    void navigator.clipboard.writeText(code).then(
+      () => (status.textContent = 'Recovery code copied.'),
+      () => {
+        output.focus();
+        output.select();
+        status.textContent = 'Copy unavailable. The code is selected; use your device’s copy command.';
+      },
+    );
+  });
+  const row = el('div', { className: 'share-link-row' }, output, copy);
+  const content = el('div', { className: 'account-dialog' }, el('p', { textContent: RECOVERY_TEXT }), row, status);
+  return askConfirmChoice({ title, message: content, confirmLabel: 'I saved this code', cancelLabel: 'Cancel', returnFocus });
+}
+
+/** Adds Settings → Account for this page's account. */
+export function installAccountSettings(): void {
+  setupAccountSettings(pageAccountOrNull());
+}
+
+export function setupAccountSettings(account: Account | null, panel: HTMLElement | null = document.querySelector('#settings-panel')): void {
+  if (!account || !panel) return;
+  const heading = el('h3', { id: 'settings-account-title', textContent: 'Account' });
+  const group = el('div', { id: 'settings-account', className: 'settings-group' });
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-labelledby', heading.id);
+  const about = el('p', { className: 'setting-note', textContent: ACCOUNT_ABOUT_TEXT });
+  const summary = el('p', { id: 'account-summary' });
+  const actions = el('div', { className: 'account-actions' });
+  const status = el('p', { id: 'account-status' });
+  status.setAttribute('role', 'status');
+  group.append(heading, about, summary, actions, status);
+  // First in the panel after its header: it holds the account's sign-in, not a preference.
+  const head = panel.querySelector('.settings-head');
+  if (head) head.after(group);
+  else panel.prepend(group);
+
+  let busy = false;
+  /** Runs one action at a time; reports failures in the status line, never the entered text. */
+  const run = (opener: HTMLElement, action: () => Promise<string | void>) => {
+    if (busy) return;
+    busy = true;
+    for (const control of actions.querySelectorAll('button')) control.disabled = true;
+    status.textContent = '';
+    void action()
+      .then((message) => {
+        if (message) status.textContent = message;
+      })
+      .catch(async (error: unknown) => {
+        status.textContent = describeError(error);
+        if ((error as { status?: unknown }).status === 401) await account.signOut();
+      })
+      .finally(() => {
+        busy = false;
+        render(account.state);
+        const again = opener.id ? group.querySelector<HTMLElement>(`#${opener.id}`) : null;
+        if (document.activeElement === document.body || !document.activeElement) (again ?? group.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
+      });
+  };
+
+  const signIn = (opener: HTMLElement) =>
+    run(opener, async () => ((await account.signInAndLoad()) ? undefined : 'Sign-in did not finish. Try again.'));
+  const signOut = (opener: HTMLElement) => run(opener, async () => account.signOut());
+
+  const setUp = (opener: HTMLElement) =>
+    run(opener, async () => {
+      const pending = await account.startSetUp();
+      if (!(await showRecoveryCode(pending.recoveryCode, 'Set up encryption', opener))) return 'Encryption was not set up. Nothing was stored.';
+      try {
+        await account.finishSetUp(pending);
+      } catch (error) {
+        if (error instanceof AlreadySetUpError) {
+          await account.refresh();
+          return 'This account was already set up on another device. Unlock it with its recovery code.';
+        }
+        throw error;
+      }
+      return 'Encryption is set up and unlocked on this page.';
+    });
+
+  const unlockWith = (opener: HTMLElement, method: 'recovery-code' | 'passphrase') =>
+    run(opener, async () => {
+      let problem = '';
+      for (;;) {
+        const { input, nodes } =
+          method === 'recovery-code'
+            ? field('account-code-field', 'Recovery code', 'text', 'Letters and digits; dashes and spaces are ignored.')
+            : field('account-passphrase-field', 'Passphrase', 'password');
+        if (method === 'passphrase') input.autocomplete = 'current-password';
+        const content = el('div', { className: 'account-dialog' }, ...nodes, errorLine(problem));
+        setTimeout(() => input.focus(), 0); // After the dialog opens; it first focuses Cancel.
+        if (!(await askConfirmChoice({ title: `Unlock with ${METHOD_LABELS[method].toLowerCase()}`, message: content, confirmLabel: 'Unlock', cancelLabel: 'Cancel', returnFocus: opener }))) return;
+        try {
+          await account.unlock(method, input.value);
+          return 'Unlocked on this page until you lock it or close the page.';
+        } catch (error) {
+          if (!(error instanceof WrongKeyError)) throw error;
+          problem = method === 'recovery-code' ? 'That recovery code does not unlock this account.' : 'That passphrase does not unlock this account.';
+        }
+      }
+    });
+
+  const setPassphrase = (opener: HTMLElement, replacing: boolean) =>
+    run(opener, async () => {
+      let problem = '';
+      for (;;) {
+        const first = field('account-new-passphrase', 'New passphrase', 'password', `At least ${PASSPHRASE_MIN} characters. Anyone who knows it can open your account’s documents.`);
+        const second = field('account-repeat-passphrase', 'Repeat passphrase', 'password');
+        const content = el('div', { className: 'account-dialog' }, ...first.nodes, ...second.nodes, errorLine(problem));
+        setTimeout(() => first.input.focus(), 0);
+        if (!(await askConfirmChoice({ title: replacing ? 'Change passphrase' : 'Add a passphrase', message: content, confirmLabel: 'Save passphrase', cancelLabel: 'Cancel', returnFocus: opener }))) return;
+        if (first.input.value.normalize('NFC').length < PASSPHRASE_MIN) problem = `Use at least ${PASSPHRASE_MIN} characters.`;
+        else if (first.input.value !== second.input.value) problem = 'The passphrases do not match.';
+        else {
+          await account.setPassphrase(first.input.value);
+          return replacing ? 'Passphrase changed.' : 'Passphrase added.';
+        }
+      }
+    });
+
+  const newRecoveryCode = (opener: HTMLElement) =>
+    run(opener, async () => {
+      const code = generateRecoveryCode();
+      if (!(await showRecoveryCode(code, 'New recovery code', opener))) return 'The recovery code was not changed.';
+      await account.replaceRecoveryCode(code);
+      return 'New recovery code saved. The old one no longer works.';
+    });
+
+  const remove = (opener: HTMLElement, method: UnlockMethod) =>
+    run(opener, async () => {
+      const label = METHOD_LABELS[method];
+      if (!(await askConfirmChoice({ title: `Remove ${label.toLowerCase()}?`, message: `${label} will no longer unlock this account on any device.`, confirmLabel: 'Remove', cancelLabel: 'Keep', returnFocus: opener }))) return;
+      await account.removeMethod(method);
+      return `${label} removed.`;
+    });
+
+  const render = (state: AccountState): void => {
+    const buttons: HTMLButtonElement[] = [];
+    const add = (id: string, label: string, onClick: (opener: HTMLElement) => void) => {
+      const control = button(id, label, () => onClick(control));
+      control.disabled = busy;
+      buttons.push(control);
+    };
+    switch (state.kind) {
+      case 'signed-out':
+        summary.textContent = 'Not signed in.';
+        add('account-sign-in', 'Sign in', signIn);
+        break;
+      case 'not-invited':
+        summary.textContent = 'Signed in, but this account is not invited yet.';
+        add('account-sign-out', 'Sign out', signOut);
+        break;
+      case 'needs-setup':
+        summary.textContent = 'Signed in. Set up encryption before saving documents to your account.';
+        add('account-set-up', 'Set up encryption…', setUp);
+        add('account-sign-out', 'Sign out', signOut);
+        break;
+      case 'locked':
+        summary.textContent = 'Signed in. Encryption is locked on this page.';
+        add('account-unlock-recovery', 'Unlock with recovery code…', (opener) => unlockWith(opener, 'recovery-code'));
+        if (state.methods.includes('passphrase')) add('account-unlock-passphrase', 'Unlock with passphrase…', (opener) => unlockWith(opener, 'passphrase'));
+        add('account-sign-out', 'Sign out', signOut);
+        break;
+      case 'unlocked': {
+        summary.textContent = `Unlocked on this page. Unlock methods: ${state.methods.map((method) => METHOD_LABELS[method]).join(', ')}.`;
+        add('account-lock', 'Lock', (opener) => run(opener, async () => account.lock()));
+        const hasPassphrase = state.methods.includes('passphrase');
+        add('account-passphrase', hasPassphrase ? 'Change passphrase…' : 'Add a passphrase…', (opener) => setPassphrase(opener, hasPassphrase));
+        if (hasPassphrase) add('account-remove-passphrase', 'Remove passphrase…', (opener) => remove(opener, 'passphrase'));
+        add('account-new-recovery', 'New recovery code…', newRecoveryCode);
+        add('account-sign-out', 'Sign out', signOut);
+        break;
+      }
+    }
+    actions.replaceChildren(...buttons);
+  };
+
+  account.onChange(render);
+  render(account.state);
+}
+
+function describeError(error: unknown): string {
+  const status = (error as { status?: unknown }).status;
+  if (typeof status === 'number') {
+    if (status === 401) return 'Your sign-in expired. Sign in again.';
+    if (status === 409) return 'The account changed on another device. Try again.';
+    if (status === 429) return 'Too many requests. Wait a minute and try again.';
+    return 'The account service could not complete this. Try again later.';
+  }
+  return 'The account service could not be reached. Check your connection and try again.';
+}

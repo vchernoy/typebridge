@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
+import { Account } from './account';
+import { WrongKeyError } from './keys';
+import { AlreadySetUpError } from './session';
+import { createSignIn, type SignInProvider } from './sign-in';
+
+const NOW = Date.UTC(2026, 11, 4, 12);
+
+function signInAs(user: string): SignInProvider {
+  let token: string | null = null;
+  return {
+    token: async () => token,
+    signedIn: () => token !== null,
+    signIn: async () => ((token = await testToken(user, NOW)), true),
+    signOut: async () => void (token = null),
+  };
+}
+
+describe('page account (#435)', () => {
+  it('walks from sign-in through set-up, lock and unlock', async () => {
+    const server = accountTestServer({ now: NOW });
+    const account = new Account(signInAs('user_a'), TEST_API, server.fetch);
+    const seen: string[] = [];
+    account.onChange((state) => seen.push(state.kind));
+    expect(account.state.kind).toBe('signed-out');
+    expect(await account.signInAndLoad()).toBe(true);
+    expect(account.state.kind).toBe('needs-setup');
+
+    // Nothing is stored until the person confirms they saved the code.
+    const pending = await account.startSetUp();
+    expect(await account.client.keys()).toEqual([]);
+    await account.finishSetUp(pending);
+    expect(account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
+    expect(account.unlocked?.keyId).toBe(pending.keyId);
+
+    await account.setPassphrase('correct horse battery staple');
+    expect(account.state.kind === 'unlocked' && account.state.methods.sort()).toEqual(['passphrase', 'recovery-code']);
+    account.lock();
+    expect(account.state.kind).toBe('locked');
+    expect(account.unlocked).toBeNull();
+    await expect(account.unlock('passphrase', 'not the passphrase')).rejects.toBeInstanceOf(WrongKeyError);
+    expect(account.state.kind).toBe('locked');
+    await account.unlock('passphrase', 'correct horse battery staple');
+    expect(account.unlocked?.keyId).toBe(pending.keyId);
+
+    await account.replaceRecoveryCode('0000-0000-0000-0000-0000-0000-0000-0000');
+    await account.removeMethod('passphrase');
+    expect(account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
+    await account.signOut();
+    expect(account.state.kind).toBe('signed-out');
+    expect(account.unlocked).toBeNull();
+    expect(seen).toContain('needs-setup');
+
+    // Another device signs in to a set-up, locked account and unlocks with the new code.
+    const other = new Account(signInAs('user_a'), TEST_API, server.fetch);
+    await other.signInAndLoad();
+    expect(other.state).toEqual({ kind: 'locked', methods: ['recovery-code'] });
+    await other.unlock('recovery-code', '0000-0000-0000-0000-0000-0000-0000-0000');
+    expect(other.state.kind).toBe('unlocked');
+  });
+
+  it('retries a set-up whose answer was lost with the same code', async () => {
+    const server = accountTestServer({ now: NOW });
+    let drop = true;
+    const account = new Account(signInAs('user_a'), TEST_API, async (input, init) => {
+      const response = await server.fetch(input, init);
+      if (init?.method === 'PUT' && drop) {
+        drop = false;
+        throw new TypeError('Failed to fetch');
+      }
+      return response;
+    });
+    await account.signInAndLoad();
+    const pending = await account.startSetUp();
+    await expect(account.finishSetUp(pending)).rejects.toBeInstanceOf(TypeError);
+    // Asking again gives the same code, and finishing again succeeds.
+    expect((await account.startSetUp()).recoveryCode).toBe(pending.recoveryCode);
+    await account.finishSetUp(pending);
+    expect(account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
+    expect(account.unlocked?.keyId).toBe(pending.keyId);
+
+    // A refresh after a lost answer also recognises this page's set-up.
+    const other = new Account(signInAs('user_b'), TEST_API, async (input, init) => {
+      const response = await server.fetch(input, init);
+      if (init?.method === 'PUT') throw new TypeError('Failed to fetch');
+      return response;
+    });
+    await other.signInAndLoad();
+    await expect(other.finishSetUp(await other.startSetUp())).rejects.toBeInstanceOf(TypeError);
+    await other.refresh();
+    expect(other.state.kind).toBe('unlocked');
+  });
+
+  it('refuses a second set-up and reports uninvited users', async () => {
+    const server = accountTestServer({ now: NOW });
+    const first = new Account(signInAs('user_a'), TEST_API, server.fetch);
+    const second = new Account(signInAs('user_a'), TEST_API, server.fetch);
+    await first.signInAndLoad();
+    await second.signInAndLoad();
+    const late = await second.startSetUp();
+    await first.finishSetUp(await first.startSetUp());
+    await expect(second.finishSetUp(late)).rejects.toBeInstanceOf(AlreadySetUpError);
+
+    const stranger = new Account(signInAs('user_x'), TEST_API, server.fetch);
+    await stranger.signInAndLoad();
+    expect(stranger.state.kind).toBe('not-invited');
+  });
+
+  it('has no sign-in provider unless one is configured', async () => {
+    expect(createSignIn('')).toBeNull();
+    expect(createSignIn('clerk:pk_unknown')).toBeNull();
+    const provider = createSignIn('test:https://signin.test/token', async () => new Response(JSON.stringify({ token: 't1' })))!;
+    expect(provider.signedIn()).toBe(false);
+    expect(await provider.signIn()).toBe(true);
+    expect(await provider.token()).toBe('t1');
+    await provider.signOut();
+    expect(await provider.token()).toBeNull();
+    const failing = createSignIn('test:https://signin.test/token', async () => new Response('', { status: 500 }))!;
+    expect(await failing.signIn()).toBe(false);
+  });
+});
