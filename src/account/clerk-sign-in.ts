@@ -45,10 +45,10 @@ async function loadBrowserClerk(publishableKey: string): Promise<ClerkLike> {
   return clerk as unknown as ClerkLike;
 }
 
-const browserDeps: ClerkSignInDeps = {
-  loadClerk: loadBrowserClerk,
-  loadPrompts: async () => (await import('../ui/clerk-sign-in-prompts')).clerkSignInPrompts,
-};
+/** TypeBridge's own Sign in dialogs. */
+export const loadBrowserPrompts = async (): Promise<ClerkSignInPrompts> => (await import('../ui/clerk-sign-in-prompts')).clerkSignInPrompts;
+
+const browserDeps: ClerkSignInDeps = { loadClerk: loadBrowserClerk, loadPrompts: loadBrowserPrompts };
 
 /** The first Clerk error code in a failed request, e.g. `form_identifier_not_found`. */
 function clerkErrorCode(error: unknown): string {
