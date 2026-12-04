@@ -92,6 +92,11 @@ export type TestKnobs = {
   __typebridgeDelayDiscardMs: number;
   __typebridgeDelayRefreshMs: number;
   __typebridgeIgnoreHandoffRequests: boolean;
+  /**
+   * With the `test:` sign-in provider, sign in through the Clerk dialogs against a stand-in for
+   * Clerk that accepts this email and code (#435). The session token still comes from the test URL.
+   */
+  __typebridgeTestClerk: { email: string; code: string };
 };
 
 export type EditorWindow = Window & Partial<EditorWindowApi> & FocusHandoffHooks;

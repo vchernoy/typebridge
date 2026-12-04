@@ -31,6 +31,7 @@
   },
   "private": true,
   "dependencies": {
+    "@clerk/clerk-js": "6.46.1",
     "@vchernoy/active-runtime": "0.16.1",
     "@vchernoy/calc": "0.16.1",
     "@vchernoy/remark-active": "0.16.1",
