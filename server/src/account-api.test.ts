@@ -126,15 +126,15 @@ describe('account API (#435)', () => {
       const documentKey = await generateKey();
       const body = {
         wrappedKey: await wrapDocumentKey(masterKey, documentKey, 'doc-1'),
-        sealedTitle: await sealDocument(documentKey, 'doc-1', base + 1, 'Title'),
-        content: await sealDocument(documentKey, 'doc-1', base + 1, text),
+        sealedTitle: await sealDocument(documentKey, 'doc-1', base + 1, 'title', 'Title'),
+        content: await sealDocument(documentKey, 'doc-1', base + 1, 'content', text),
       };
       return call('a', 'PUT', `docs/doc-1?base=${base}`, body);
     };
     const read = async () => {
       const doc = (await call('a', 'GET', 'docs/doc-1')).body as { revision: number; wrappedKey: never; content: never };
       const documentKey = await unwrapDocumentKey(masterKey, doc.wrappedKey, 'doc-1');
-      return openDocument(documentKey, 'doc-1', doc.revision, doc.content);
+      return openDocument(documentKey, 'doc-1', doc.revision, 'content', doc.content);
     };
     expect((await save(0, 'first')).body).toEqual({ revision: 1 });
     expect(await read()).toBe('first');

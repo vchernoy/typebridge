@@ -134,6 +134,14 @@ describe('account client and session (#435)', () => {
     const other = await setUpAccount(await client('user_b'));
     await expect(openStoredDocument(device, other, 'doc-1')).rejects.toBeInstanceOf(WrongKeyError);
 
+    // A server that swaps the title and content of one revision is caught.
+    const swapping = new AccountClient(TEST_API, async () => testToken('user_a', NOW), async (input, init) => {
+      const response = await server.fetch(input, init);
+      const doc = (await response.json()) as Record<string, unknown>;
+      return new Response(JSON.stringify({ ...doc, sealedTitle: doc.content, content: doc.sealedTitle }), { status: response.status });
+    });
+    await expect(openStoredDocument(swapping, mine, 'doc-1')).rejects.toBeInstanceOf(WrongKeyError);
+
     const signedOut = new AccountClient(TEST_API, async () => null, server.fetch);
     await expect(signedOut.keys()).rejects.toMatchObject({ status: 401, code: 'not_signed_in' });
     const stranger = await client('user_x');

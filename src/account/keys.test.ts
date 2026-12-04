@@ -54,13 +54,15 @@ describe('account keys (#435)', () => {
     await expect(unwrapDocumentKey(await generateKey(), wrappedDk, 'doc-1')).rejects.toBeInstanceOf(WrongKeyError);
 
     const value = { title: 'Заметка', text: 'Секретный текст 🙂', format: 'markdown' };
-    const sealed = await sealDocument(dk, 'doc-1', 3, value);
+    const sealed = await sealDocument(dk, 'doc-1', 3, 'content', value);
     expect(JSON.stringify(sealed)).not.toContain('Заметка');
-    expect(await openDocument(reopened, 'doc-1', 3, sealed)).toEqual(value);
+    expect(await openDocument(reopened, 'doc-1', 3, 'content', sealed)).toEqual(value);
     // The server cannot replay an older revision or another document's ciphertext.
-    await expect(openDocument(reopened, 'doc-1', 2, sealed)).rejects.toBeInstanceOf(WrongKeyError);
-    await expect(openDocument(reopened, 'doc-2', 3, sealed)).rejects.toBeInstanceOf(WrongKeyError);
+    await expect(openDocument(reopened, 'doc-1', 2, 'content', sealed)).rejects.toBeInstanceOf(WrongKeyError);
+    await expect(openDocument(reopened, 'doc-2', 3, 'content', sealed)).rejects.toBeInstanceOf(WrongKeyError);
+    // Nor pass the content off as the title.
+    await expect(openDocument(reopened, 'doc-1', 3, 'title', sealed)).rejects.toBeInstanceOf(WrongKeyError);
     const tampered = { ...sealed, ct: sealed.ct.slice(0, -2) + (sealed.ct.endsWith('A') ? 'BB' : 'AA') };
-    await expect(openDocument(reopened, 'doc-1', 3, tampered)).rejects.toBeInstanceOf(WrongKeyError);
+    await expect(openDocument(reopened, 'doc-1', 3, 'content', tampered)).rejects.toBeInstanceOf(WrongKeyError);
   });
 });

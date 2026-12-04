@@ -124,8 +124,8 @@ export async function saveDocument(client: AccountClient, unlocked: Unlocked, id
     const documentKey = await generateKey();
     return client.put(id, from, {
       wrappedKey: await wrapDocumentKey(unlocked.masterKey, documentKey, id),
-      sealedTitle: await sealDocument(documentKey, id, from + 1, document.title),
-      content: await sealDocument(documentKey, id, from + 1, document.content),
+      sealedTitle: await sealDocument(documentKey, id, from + 1, 'title', document.title),
+      content: await sealDocument(documentKey, id, from + 1, 'content', document.content),
     });
   };
   try {
@@ -143,8 +143,8 @@ export async function openStoredDocument<T = unknown>(client: AccountClient, unl
   const documentKey = await unwrapDocumentKey(unlocked.masterKey, stored.wrappedKey, id);
   return {
     revision: stored.revision,
-    title: await openDocument<string>(documentKey, id, stored.revision, stored.sealedTitle),
-    content: await openDocument<T>(documentKey, id, stored.revision, stored.content),
+    title: await openDocument<string>(documentKey, id, stored.revision, 'title', stored.sealedTitle),
+    content: await openDocument<T>(documentKey, id, stored.revision, 'content', stored.content),
   };
 }
 
@@ -154,7 +154,7 @@ export async function listDocuments(client: AccountClient, unlocked: Unlocked): 
   const entries = await Promise.all(
     docs.map(async (doc) => {
       const documentKey = await unwrapDocumentKey(unlocked.masterKey, doc.wrappedKey, doc.id);
-      return { id: doc.id, revision: doc.revision, size: doc.size, updatedAt: doc.updatedAt, title: await openDocument<string>(documentKey, doc.id, doc.revision, doc.sealedTitle) };
+      return { id: doc.id, revision: doc.revision, size: doc.size, updatedAt: doc.updatedAt, title: await openDocument<string>(documentKey, doc.id, doc.revision, 'title', doc.sealedTitle) };
     }),
   );
   return { docs: entries, usedBytes, quotaBytes };
