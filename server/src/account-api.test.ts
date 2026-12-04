@@ -1,57 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { handle, parseConfig, type Deps } from './api';
-import { parseAccountConfig } from './account-api';
-import { AccountStore } from './account-store';
+import { handle, parseConfig } from './api';
 import { MemoryStore } from './store';
-import { MemoryR2, SqliteD1 } from './test-helpers';
-import type { AuthConfig, KeySource } from './auth';
+import { accountTestServer, TEST_API, testToken } from './test-account-server';
 import { generateKey, openDocument, sealDocument, unwrapDocumentKey, wrapDocumentKey } from '../../src/account/keys';
 
-// Session tokens are checked in auth.test.ts; here a stub key source accepts a fixed set of
-// signed tokens, so these tests focus on the account routes.
-const ISSUER = 'https://clerk.example.test';
 const NOW = Date.UTC(2026, 11, 3, 12);
-const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const json = (value: unknown) => b64url(new TextEncoder().encode(JSON.stringify(value)));
-
-const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
-const publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
-const keys: KeySource = { keys: async () => [{ kty: 'RSA', n: publicJwk.n, e: publicJwk.e, kid: 'k1', alg: 'RS256' }] };
-async function token(sub: string): Promise<string> {
-  const s = Math.floor(NOW / 1000);
-  const head = `${json({ alg: 'RS256', kid: 'k1' })}.${json({ iss: ISSUER, sub, exp: s + 60, azp: 'https://typebridge.net' })}`;
-  return `${head}.${b64url(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(head))))}`;
-}
 
 const sealed = (n = 1, ctLength = 40) => ({ v: 1, iv: 'A'.repeat(16), ct: String(n).repeat(ctLength) });
 const docBody = (n = 1, ctLength = 40) => ({ wrappedKey: sealed(n), sealedTitle: sealed(n), content: sealed(n, ctLength) });
 
 async function setup(env: Record<string, string> = {}) {
-  const auth: AuthConfig = { issuer: ISSUER, authorizedParties: ['https://typebridge.net'], allowedUsers: ['user_a', 'user_b', 'user_owner'] };
-  const r2 = new MemoryR2();
-  let suffix = 0;
-  const deps: Deps = {
-    store: new MemoryStore(),
-    config: parseConfig({}),
-    now: () => NOW,
-    randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
-    auth: { config: auth, keys },
-    account: { store: new AccountStore(new SqliteD1(), r2, () => String(++suffix)), config: parseAccountConfig({ ACCOUNT_QUOTA_BYTES: '600', ACCOUNT_UNLIMITED_USERS: 'user_owner', ...env }) },
-  };
-  const tokens = { a: await token('user_a'), b: await token('user_b'), owner: await token('user_owner'), stranger: await token('user_x') };
+  const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '600', ACCOUNT_UNLIMITED_USERS: 'user_owner', ...env } });
+  const tokens = { a: await testToken('user_a', NOW), b: await testToken('user_b', NOW), owner: await testToken('user_owner', NOW), stranger: await testToken('user_x', NOW) };
   const call = async (who: keyof typeof tokens | null, method: string, path: string, body?: unknown) => {
-    const response = await handle(
-      new Request(`https://api.typebridge.net/api/v1/account/${path}`, {
-        method,
-        headers: { Origin: 'https://typebridge.net', ...(who ? { Authorization: `Bearer ${tokens[who]}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
-        body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
-      }),
-      deps,
-    );
+    const response = await server.fetch(`${TEST_API}/account/${path}`, {
+      method,
+      headers: { ...(who ? { Authorization: `Bearer ${tokens[who]}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+    });
     const text = await response.text();
     return { status: response.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined };
   };
-  return { call, r2, store: deps.account!.store };
+  return { call, r2: server.r2, store: server.store };
 }
 
 describe('account API (#435)', () => {
