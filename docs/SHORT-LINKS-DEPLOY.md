@@ -40,7 +40,7 @@ You need a Cloudflare account and the ability to change `typebridge.net`'s names
    npx wrangler@4 r2 bucket create typebridge-short-links
    ```
 
-   Copy the `database_id` printed by `d1 create` into `server/wrangler.toml` in place of the zeros.
+   Copy the `database_id` printed by `d1 create` into `server/wrangler.toml` (already done for typebridge.net's database). Keep the binding named `DB`: the snippet `d1 create` prints uses a different name, which the Worker does not read.
 3. **Create the tables.**
 
    ```sh
