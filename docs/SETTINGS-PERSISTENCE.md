@@ -32,7 +32,7 @@ Only when accounts are configured: after Documents → Save to account or Open f
 local document is and the revision this browser last saved or opened. It holds ids and
 revision numbers, never titles or text. A save writes on top of that revision, so a newer
 save from another device is offered as a choice. Clear local data removes it; when it is
-missing or unreadable, the next save from an older revision is reported as a conflict.
+missing or unreadable, the next save from an older revision is reported as a conflict. If it cannot be written (storage full or blocked), links are kept for the page until it closes.
 
 ## Received links (#323)
 

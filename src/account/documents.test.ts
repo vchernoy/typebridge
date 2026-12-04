@@ -21,7 +21,7 @@ function memoryStorage() {
   return { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value) };
 }
 
-async function device(server: ReturnType<typeof accountTestServer>, code?: string) {
+async function device(server: ReturnType<typeof accountTestServer>, code?: string, storage: { getItem(key: string): string | null; setItem(key: string, value: string): void } = memoryStorage()) {
   const account = new Account(signInAs('user_a'), TEST_API, server.fetch);
   await account.signInAndLoad();
   let recoveryCode = code;
@@ -31,7 +31,7 @@ async function device(server: ReturnType<typeof accountTestServer>, code?: strin
     await account.finishSetUp(pending);
     recoveryCode = pending.recoveryCode;
   }
-  return { account, docs: accountDocuments(account, memoryStorage()), recoveryCode: recoveryCode! };
+  return { account, docs: accountDocuments(account, storage), recoveryCode: recoveryCode! };
 }
 
 const doc = (text: string, title = 'Заметки') => ({ title, text, format: 'markdown' as const });
@@ -72,5 +72,19 @@ describe('account documents (#435)', () => {
     expect(await docs.save('local-1', doc('text'))).toEqual({ ok: false, reason: 'locked' });
     expect(await docs.list()).toEqual({ ok: false, reason: 'locked' });
     expect(docs.linked('local-1')).toBeNull();
+  });
+
+  it('keeps links on this page when storage cannot be written', async () => {
+    const server = accountTestServer({ now: NOW });
+    const laptop = await device(server);
+    expect(await laptop.docs.save('local-1', doc('first'))).toEqual({ ok: true, revision: 1 });
+    const full = { getItem: () => null, setItem: () => { throw new DOMException('full', 'QuotaExceededError'); } };
+    const phone = await device(server, laptop.recoveryCode, full);
+    phone.docs.link('phone-copy', 'local-1', 1);
+    expect(phone.docs.linked('phone-copy')).toEqual({ accountId: 'local-1', revision: 1 });
+    // The save updates the opened account document instead of making a new one.
+    expect(await phone.docs.save('phone-copy', doc('edited'))).toEqual({ ok: true, revision: 2 });
+    const listed = await phone.docs.list();
+    expect(listed.ok && listed.docs.map((entry) => entry.id)).toEqual(['local-1']);
   });
 });

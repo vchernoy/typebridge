@@ -63,11 +63,12 @@ function readLinks(storage: () => LinkStorage): Record<string, Links> {
   }
 }
 
-function writeLinks(storage: () => LinkStorage, links: Record<string, Links>): void {
+function writeLinks(storage: () => LinkStorage, links: Record<string, Links>): boolean {
   try {
     storage().setItem(ACCOUNT_LINKS_STORAGE, JSON.stringify(links));
+    return true;
   } catch {
-    /* Storage unavailable: the next save starts from the account's revision via a conflict. */
+    return false;
   }
 }
 
@@ -84,9 +85,12 @@ function isContent(value: unknown): value is Omit<AccountDocumentContent, 'title
 export function accountDocuments(account: Account, given?: LinkStorage): AccountDocumentsApi {
   const storage = () => given ?? localStorage;
   const keyId = () => account.unlocked?.keyId ?? null;
+  // Links that could not be stored (storage full or blocked) are kept for this page, so saves
+  // still go to the account document that was opened or saved.
+  const unstored: Record<string, Links> = {};
   const getLink = (localId: string) => {
     const key = keyId();
-    const link = key ? readLinks(storage)[key]?.[localId] : undefined;
+    const link = key ? (unstored[key]?.[localId] ?? readLinks(storage)[key]?.[localId]) : undefined;
     return link && typeof link.accountId === 'string' && typeof link.revision === 'number' ? link : null;
   };
   const setLink = (localId: string, accountId: string, revision: number) => {
@@ -94,7 +98,8 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
     if (!key) return;
     const links = readLinks(storage);
     links[key] = { ...links[key], [localId]: { accountId, revision } };
-    writeLinks(storage, links);
+    if (writeLinks(storage, links)) delete unstored[key]?.[localId];
+    else unstored[key] = { ...unstored[key], [localId]: { accountId, revision } };
   };
 
   return {
