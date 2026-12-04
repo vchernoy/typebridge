@@ -19,6 +19,8 @@ export const ACCOUNT_ABOUT_TEXT =
   'Optional. Keep encrypted copies of documents in your account to open them on your other devices. Documents are encrypted in this browser with a key only you hold; the server stores only what it cannot read. Accounts are invite-only for now.';
 const RECOVERY_TEXT =
   'This recovery code unlocks your account’s encrypted documents. Save it somewhere safe, such as a password manager. It is shown only now, and nobody, including TypeBridge, can recover your documents without it or another unlock method you add.';
+const RECOVERY_REPLACEMENT_TEXT =
+  'The new code replaces the one used for unlocking through this server. Someone who kept the old code and a copy of your encrypted keys can still read your documents, including future saves. Replacing the code does not revoke that access.';
 const PASSPHRASE_MIN = 12;
 const METHOD_LABELS: Record<UnlockMethod, string> = {
   'recovery-code': 'Recovery code',
@@ -27,7 +29,7 @@ const METHOD_LABELS: Record<UnlockMethod, string> = {
 };
 
 /** Shows a recovery code with a Copy button; resolves true once the person says they saved it. */
-async function showRecoveryCode(code: string, title: string, returnFocus: HTMLElement): Promise<boolean> {
+async function showRecoveryCode(code: string, title: string, returnFocus: HTMLElement, warning?: string): Promise<boolean> {
   const output = el('input', { id: 'account-recovery-code', type: 'text', readOnly: true, value: code, spellcheck: false });
   output.setAttribute('aria-label', 'Recovery code');
   const status = el('p');
@@ -44,6 +46,7 @@ async function showRecoveryCode(code: string, title: string, returnFocus: HTMLEl
   });
   const row = el('div', { className: 'share-link-row' }, output, copy);
   const content = el('div', { className: 'account-dialog' }, el('p', { textContent: RECOVERY_TEXT }), row, status);
+  if (warning) content.prepend(el('p', { textContent: warning }));
   return askConfirmChoice({ title, message: content, confirmLabel: 'I saved this code', cancelLabel: 'Cancel', returnFocus });
 }
 
@@ -202,9 +205,9 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
   const newRecoveryCode = (opener: HTMLElement) =>
     run(opener, async () => {
       const code = generateRecoveryCode();
-      if (!(await showRecoveryCode(code, 'New recovery code', opener))) return 'The recovery code was not changed.';
+      if (!(await showRecoveryCode(code, 'New recovery code', opener, RECOVERY_REPLACEMENT_TEXT))) return 'The recovery code was not changed.';
       await account.replaceRecoveryCode(code);
-      return 'New recovery code saved. The old one no longer works.';
+      return 'New recovery code saved for future unlocks.';
     });
 
   const remove = (opener: HTMLElement, method: UnlockMethod) =>
