@@ -70,7 +70,7 @@ You need a Cloudflare account and the ability to change `typebridge.net`'s names
    curl -i https://api.typebridge.net/api/v1/s/AAAAAAAAAA      # 404 {"error":"not_found"}
    ```
 
-Once the API answers, the app's Short link action can be enabled; that change is a separate pull request.
+Once the API answers, the app's Short link action is enabled by building with `VITE_SHORT_LINK_API=https://api.typebridge.net/api/v1`; the Pages build in `.github/workflows/ci.yml` (the `quality` job) sets it. Without it, the Share dialog has no Short link section and the app never calls the API.
 
 ## Later changes
 
