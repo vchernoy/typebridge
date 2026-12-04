@@ -77,8 +77,9 @@ export class Account {
 
   async signOut(): Promise<void> {
     this.pending = null;
-    await this.signIn.signOut();
+    // Lock locally even if the provider is slow, offline, or rejects sign-out.
     this.set({ kind: 'signed-out' });
+    await this.signIn.signOut();
   }
 
   /** Re-reads which unlock methods exist. Keeps the key unlocked if the account still uses it. */

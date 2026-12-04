@@ -18,6 +18,40 @@ function signInAs(user: string): SignInProvider {
 }
 
 describe('page account (#435)', () => {
+  it('forgets encryption keys before a pending sign-out that fails (#448)', async () => {
+    const server = accountTestServer({ now: NOW });
+    const provider = signInAs('user_a');
+    let rejectSignOut!: (error: Error) => void;
+    provider.signOut = () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectSignOut = reject;
+      });
+    const account = new Account(provider, TEST_API, server.fetch);
+    await account.signInAndLoad();
+    await account.finishSetUp(await account.startSetUp());
+    expect(account.unlocked).not.toBeNull();
+    // A not-yet-committed setup must also be forgotten, not reused after failed sign-out.
+    const pending = await account.startSetUp();
+    const seen: string[] = [];
+    account.onChange((state) => seen.push(state.kind));
+
+    const signingOut = account.signOut();
+    expect(account.unlocked).toBeNull();
+    expect(account.state.kind).toBe('signed-out');
+    expect(seen).toEqual(['signed-out']);
+    const failure = new Error('provider unavailable');
+    const rejected = expect(signingOut).rejects.toBe(failure);
+    rejectSignOut(failure);
+    await rejected;
+    expect(account.unlocked).toBeNull();
+    expect(account.state.kind).toBe('signed-out');
+    expect(await account.startSetUp()).not.toBe(pending);
+    // The provider may still be signed in; refreshing must require an explicit unlock.
+    await account.refresh();
+    expect(account.state).toEqual({ kind: 'locked', methods: ['recovery-code'] });
+    expect(account.unlocked).toBeNull();
+  });
+
   it('walks from sign-in through set-up, lock and unlock', async () => {
     const server = accountTestServer({ now: NOW });
     const account = new Account(signInAs('user_a'), TEST_API, server.fetch);
