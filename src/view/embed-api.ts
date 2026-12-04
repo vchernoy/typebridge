@@ -5,6 +5,7 @@
  * whole contract in one place. Property names are part of the contract (e2e tests use some),
  * so keep them stable.
  */
+import type { AccountDocumentsApi } from '../account/documents';
 import type { FocusHandoffHooks } from './handoff';
 import type { PrefName } from './prefs-sync';
 
@@ -68,6 +69,8 @@ export type HostPageApi = {
   __typebridgeOpenSettings: (opts?: { focus?: string; returnFocus?: HTMLElement | null }) => void;
   /** Close the host Settings panel if open (Escape layering); true when it closed. */
   __typebridgeTryCloseSettings: () => boolean;
+  /** The account's documents (#435), once Settings → Account is set up on this page. */
+  __typebridgeAccountDocuments: () => AccountDocumentsApi | null;
   /** Read-only probes of the window layout (used by e2e). */
   __typebridgeHostWindows: () => unknown[];
   __typebridgeHostLayoutMode: () => string;

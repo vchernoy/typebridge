@@ -58,9 +58,16 @@ export function setupDocumentMenu(deps?: {
   });
   // An action hides the panel holding the focused button, so give focus back to ▾;
   // an action that opens a document may then move it to the editor itself.
+  const bound = new WeakSet<HTMLButtonElement>();
   for (const action of panel.querySelectorAll<HTMLButtonElement>('.doc-actions button')) {
+    bound.add(action);
     action.addEventListener('click', () => close(true));
   }
+  // Actions added later (Save to account, #435) close the panel too, before their own handlers.
+  panel.querySelector('.doc-actions')?.addEventListener('click', event => {
+    const action = (event.target as Element | null)?.closest<HTMLButtonElement>('.doc-actions button');
+    if (action && !bound.has(action)) close(true);
+  }, true);
   let pointerPick = false;
   list.addEventListener('pointerdown', () => { pointerPick = true; });
   list.addEventListener('keydown', () => { pointerPick = false; });

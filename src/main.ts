@@ -72,14 +72,14 @@ import { setupLayout } from './ui/layout';
 import { setupSearch } from './ui/search';
 import { setupRules } from './ui/rules';
 import { setupTransliteration } from './ui/transliteration';
-import { setupSettings } from './ui/settings';
+import { openSettingsTo, setupSettings } from './ui/settings';
 import { setupDocumentMenu } from './ui/document-menu';
 import { setupMoreMenu } from './ui/more-menu';
 import { installEscapeLayers, registerEscapeLayer } from './ui/escape-layers';
 import { setupWritingPosition } from './editor/writing-position';
 import { parseComparisonRoute } from './view/route';
 import { parseWindowId, scopeSessionKey, writingPositionNamespace } from './view/window-id';
-import { editorWindowApi, exposeEditorWindowApi, hostPageApi, testKnob } from './view/embed-api';
+import { editorWindowApi, exposeEditorWindowApi, hostPageApi, testKnob, type HostWindow } from './view/embed-api';
 import { setupExportImport } from './ui/export-import';
 import { openShareDialog } from './ui/share-dialog';
 import { setupComparisonOpen } from './ui/comparison-open';
@@ -1195,13 +1195,13 @@ documentFormatSelect.addEventListener('change', () => {
 });
 
 /** A new saved document with this content, then opened here (Import and templates). */
-async function createDocumentFrom({ title, text, format }: { title: string; text: string; format?: DocumentFormat }): Promise<{ opened: boolean; conflict: boolean }> {
+async function createDocumentFrom({ title, text, format }: { title: string; text: string; format?: DocumentFormat }): Promise<{ opened: boolean; conflict: boolean; id: string }> {
   const created = { ...newDraft(text), title, format };
   // Save even when autosave is off: importing or choosing a template is an explicit save action.
   if (!state.db) throw new Error('browser storage cannot be used');
   const result = await commitOrCreateConflictCopy(state.db, created, 0, crypto.randomUUID());
   postSignal('saved', result.draft.id, result.draft.revision);
-  return switchDraft(result.draft.id);
+  return { ...(await switchDraft(result.draft.id)), id: result.draft.id };
 }
 
 setupExportImport({
@@ -1245,6 +1245,27 @@ for (const selector of ['#share-link', '#share-open']) document.querySelector<HT
     explainMissingInputs: true,
   });
 });
+// Documents → Save to account / Open from account… (#435): only in builds with accounts. The
+// account lives on the page that owns Settings: the host page, or this one when it stands alone.
+if (import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN && !viewMode) {
+  void import('./ui/account-documents').then(({ setupAccountDocuments }) => setupAccountDocuments({
+    api: () => (embedded ? hostPageApi() : (window as HostWindow))?.__typebridgeAccountDocuments?.() ?? null,
+    current: () => {
+      const localId = state.loadingDraft || field.disabled || state.viewMissing || state.storageCleared ? undefined : state.active.id;
+      return localId ? { localId, content: { title: draftTitle.value.trim() || UNTITLED_TITLE, text: field.value, format: state.active.format === 'markdown' ? 'markdown' : 'plain' } } : undefined;
+    },
+    createDocument: createDocumentFrom,
+    openAccountSettings: opener => {
+      if (embedded) hostPageApi()?.__typebridgeOpenSettings?.({ focus: 'settings-account-title' });
+      else {
+        const target = document.getElementById('settings-account-title');
+        if (target) openSettingsTo(target, opener);
+      }
+    },
+    announce: announceAction,
+    returnFocus: () => document.querySelector<HTMLButtonElement>('#doc-menu-open')!,
+  }));
+}
 const leaveGuards = createLeaveGuards(state, {
   viewMode, field, autosave, mayWrite, workspace, saver, reloadBackup, recovery,
   persist: () => persist(),

@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest';
+import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
+import { Account } from './account';
+import { accountDocuments } from './documents';
+import type { SignInProvider } from './sign-in';
+
+const NOW = Date.UTC(2026, 11, 4, 12);
+
+function signInAs(user: string): SignInProvider {
+  let token: string | null = null;
+  return {
+    token: async () => token,
+    signedIn: () => token !== null,
+    signIn: async () => ((token = await testToken(user, NOW)), true),
+    signOut: async () => void (token = null),
+  };
+}
+
+function memoryStorage() {
+  const items = new Map<string, string>();
+  return { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value) };
+}
+
+async function device(server: ReturnType<typeof accountTestServer>, code?: string, storage: { getItem(key: string): string | null; setItem(key: string, value: string): void } = memoryStorage()) {
+  const account = new Account(signInAs('user_a'), TEST_API, server.fetch);
+  await account.signInAndLoad();
+  let recoveryCode = code;
+  if (code) await account.unlock('recovery-code', code);
+  else {
+    const pending = await account.startSetUp();
+    await account.finishSetUp(pending);
+    recoveryCode = pending.recoveryCode;
+  }
+  return { account, docs: accountDocuments(account, storage), recoveryCode: recoveryCode! };
+}
+
+const doc = (text: string, title = 'Заметки') => ({ title, text, format: 'markdown' as const });
+
+describe('account documents (#435)', () => {
+  it('saves, opens on another device, and reports a save from a stale revision as a conflict', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    const laptop = await device(server);
+    expect(await laptop.docs.save('local-1', doc('first'))).toEqual({ ok: true, revision: 1 });
+    expect(await laptop.docs.save('local-1', doc('second'))).toEqual({ ok: true, revision: 2 });
+    expect(laptop.docs.linked('local-1')).toEqual({ accountId: 'local-1', revision: 2 });
+
+    const phone = await device(server, laptop.recoveryCode);
+    const listed = await phone.docs.list();
+    expect(listed.ok && listed.docs.map((entry) => [entry.id, entry.title, entry.revision])).toEqual([['local-1', 'Заметки', 2]]);
+    const opened = await phone.docs.open('local-1');
+    expect(opened).toEqual({ ok: true, id: 'local-1', revision: 2, keyId: phone.account.unlocked!.keyId, content: doc('second') });
+    // The phone keeps its copy as another local document, linked to the account one.
+    phone.docs.link('phone-copy', 'local-1', 2, phone.account.unlocked!.keyId);
+    expect(await phone.docs.save('phone-copy', doc('from the phone'))).toEqual({ ok: true, revision: 3 });
+
+    // The laptop's next save is from revision 2: a conflict, not an overwrite.
+    const keyId = laptop.account.unlocked!.keyId;
+    expect(await laptop.docs.save('local-1', doc('laptop again'))).toEqual({ ok: false, reason: 'conflict', current: 3, keyId });
+    expect((await laptop.docs.open('local-1')).ok && ((await laptop.docs.open('local-1')) as { content: { text: string } }).content.text).toBe('from the phone');
+    // Replacing on purpose writes on top of the current revision.
+    expect(await laptop.docs.save('local-1', doc('laptop again'), { revision: 3, keyId })).toEqual({ ok: true, revision: 4 });
+  });
+
+  it('needs an unlocked account, reports the quota, and refuses what it cannot read', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '1500' } });
+    const { account, docs } = await device(server);
+    expect((await docs.save('big', doc('x'.repeat(2000)))).ok).toBe(false);
+    expect(await docs.save('big', doc('x'.repeat(2000)))).toMatchObject({ reason: 'quota', quotaBytes: 1500 });
+    expect(await docs.open('nothing-here')).toEqual({ ok: false, reason: 'missing' });
+
+    account.lock();
+    expect(docs.ready()).toBe(false);
+    expect(await docs.save('local-1', doc('text'))).toEqual({ ok: false, reason: 'locked' });
+    expect(await docs.list()).toEqual({ ok: false, reason: 'locked' });
+    expect(docs.linked('local-1')).toBeNull();
+  });
+
+  it('keeps links on this page when storage cannot be written', async () => {
+    const server = accountTestServer({ now: NOW });
+    const laptop = await device(server);
+    expect(await laptop.docs.save('local-1', doc('first'))).toEqual({ ok: true, revision: 1 });
+    const full = { getItem: () => null, setItem: () => { throw new DOMException('full', 'QuotaExceededError'); } };
+    const phone = await device(server, laptop.recoveryCode, full);
+    phone.docs.link('phone-copy', 'local-1', 1, phone.account.unlocked!.keyId);
+    expect(phone.docs.linked('phone-copy')).toEqual({ accountId: 'local-1', revision: 1 });
+    // The save updates the opened account document instead of making a new one.
+    expect(await phone.docs.save('phone-copy', doc('edited'))).toEqual({ ok: true, revision: 2 });
+    const listed = await phone.docs.list();
+    expect(listed.ok && listed.docs.map((entry) => entry.id)).toEqual(['local-1']);
+  });
+
+  it('records a save that completes after the page switched accounts under the account that made it', async () => {
+    const server = accountTestServer({ now: NOW });
+    let release = () => {};
+    let held = () => {};
+    let hold = false;
+    const fetch: typeof server.fetch = async (input, init) => {
+      const response = await server.fetch(input, init);
+      if (hold && init?.method === 'PUT' && String(input).includes('/account/docs/')) {
+        hold = false;
+        const answer = new Promise<void>((resolve) => (release = resolve));
+        held();
+        await answer;
+      }
+      return response;
+    };
+    let user = 'user_a';
+    let token: string | null = null;
+    const signIn: SignInProvider = {
+      token: async () => token,
+      signedIn: () => token !== null,
+      signIn: async () => ((token = await testToken(user, NOW)), true),
+      signOut: async () => void (token = null),
+    };
+    const account = new Account(signIn, TEST_API, fetch);
+    const docs = accountDocuments(account, memoryStorage());
+    const setUp = async () => {
+      await account.signInAndLoad();
+      await account.finishSetUp(await account.startSetUp());
+      return account.unlocked!.keyId;
+    };
+    const keyA = await setUp();
+    expect(await docs.save('local-1', doc('first'))).toEqual({ ok: true, revision: 1 });
+
+    // A's second save reaches the server, but its answer arrives after the page moved to B.
+    hold = true;
+    const reached = new Promise<void>((resolve) => (held = resolve));
+    const late = docs.save('local-1', doc('second'));
+    await reached;
+    account.lock();
+    await account.signOut();
+    user = 'user_b';
+    const keyB = await setUp();
+    expect(keyB).not.toBe(keyA);
+    release();
+    expect(await late).toEqual({ ok: true, revision: 2 });
+
+    // B has no link for local-1: its first save makes B's own document at revision 1.
+    expect(docs.linked('local-1')).toBeNull();
+    expect(await docs.save('local-1', doc('b text'))).toEqual({ ok: true, revision: 1 });
+    // A replace chosen for A's conflict is refused once the page is on B.
+    expect(await docs.save('local-1', doc('b text'), { revision: 2, keyId: keyA })).toEqual({ ok: false, reason: 'locked' });
+    expect(await server.store.keys('user_b')).toHaveLength(1);
+  });
+});

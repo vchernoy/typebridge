@@ -5,7 +5,9 @@ export const STORAGE_CLEAR_KEY = 'typebridge.storageClear.v1';
 export const STORAGE_CLEAR_EVENT = 'typebridge-storage-cleared';
 export type StorageClear = { nonce: string; documentId?: string; failed?: true };
 const prefixes = ['typebridge.recovery.v1.', 'typebridge.pendingDraft.', 'typebridge.activeDraft.',
-  'typebridge.writingPosition.v1.', 'typebridge.find.query.v1', 'typebridge.find.replace.v1', 'typebridge.drafts.v1', 'typebridge.reloadDiscard.', 'typebridge.reloadDiscardPending.'];
+  'typebridge.writingPosition.v1.', 'typebridge.find.query.v1', 'typebridge.find.replace.v1', 'typebridge.drafts.v1', 'typebridge.reloadDiscard.', 'typebridge.reloadDiscardPending.',
+  // Which local documents were saved to or opened from the account (#435); ids and revisions only.
+  'typebridge.accountLinks.v1'];
 export function clearContentMetadata(storage: Storage): void {
   for (const key of Object.keys(storage)) {
     if ((key === 'typebridge.host.windows.v1' || key.startsWith('typebridge.host.windows.v1.')) || prefixes.some(prefix => key.startsWith(prefix))) storage.removeItem(key);

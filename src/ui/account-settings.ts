@@ -11,6 +11,8 @@ import { generateRecoveryCode, WrongKeyError, type UnlockMethod } from '../accou
 import { AlreadySetUpError } from '../account/session';
 import { PasskeyCancelledError, PasskeyUnsupportedError } from '../account/passkey';
 import { askConfirmChoice } from './confirm-dialog';
+import { accountDocuments } from '../account/documents';
+import { exposeHostPageApi } from '../view/embed-api';
 
 export const ACCOUNT_ABOUT_TEXT =
   'Optional. Keep encrypted copies of documents in your account to open them on your other devices. Documents are encrypted in this browser with a key only you hold; the server stores only what it cannot read. Accounts are invite-only for now.';
@@ -88,12 +90,18 @@ async function showRecoveryCode(code: string, title: string, returnFocus: HTMLEl
 
 /** Adds Settings → Account for this page's account. */
 export function installAccountSettings(): void {
-  setupAccountSettings(pageAccountOrNull());
+  const account = pageAccountOrNull();
+  setupAccountSettings(account);
+  // Documents → Save to account in this page and its editor windows use this page's account.
+  if (account) {
+    const documents = accountDocuments(account);
+    exposeHostPageApi({ __typebridgeAccountDocuments: () => documents });
+  }
 }
 
 export function setupAccountSettings(account: Account | null, panel: HTMLElement | null = document.querySelector('#settings-panel')): void {
   if (!account || !panel) return;
-  const heading = el('h3', { id: 'settings-account-title', textContent: 'Account' });
+  const heading = el('h3', { id: 'settings-account-title', textContent: 'Account', tabIndex: -1 });
   const group = el('div', { id: 'settings-account', className: 'settings-group' });
   group.setAttribute('role', 'group');
   group.setAttribute('aria-labelledby', heading.id);
