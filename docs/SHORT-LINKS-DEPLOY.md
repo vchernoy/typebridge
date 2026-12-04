@@ -97,7 +97,7 @@ Tokens must be RS256 and are checked against the issuer's published keys, which 
 
 TypeBridge uses its own Clerk application, separate from other projects.
 
-- **In the Clerk dashboard:** turn on Email with a verification code. Set **Restrictions → Sign-up mode** to **Restricted**, so only people you add can sign in. Then add yourself under **Users**.
+- **In the Clerk dashboard:** turn on Email with a verification code. Set **Configure → Access mode** to **Invite-only**, so only people you add can sign in. Then add yourself under **Users**. In a development instance, also turn off **Developer → Settings → Test mode**, which otherwise lets any `+clerk_test` address sign up with a fixed code.
 - **In `server/wrangler.toml`:** `AUTH_ISSUER` is the application's Frontend API URL. Put your Clerk user id (`user_…`) in `AUTH_ALLOWED_USERS`, and in `ACCOUNT_UNLIMITED_USERS` to skip the quota, then run `npx wrangler@4 deploy`.
 - **In the app:** the Pages build sets `VITE_ACCOUNT_API` and `VITE_ACCOUNT_SIGN_IN=clerk:<publishable key>` in `.github/workflows/ci.yml`. The publishable key is public.
 - **What the page loads and sends:** the page loads the Clerk library only when someone chooses Settings → Account → Sign in. That copy comes from this site's own bundle, without Clerk's remotely hosted code, and with Clerk's telemetry off. Sign-in asks for an email address and then the emailed code, in TypeBridge's own dialogs. Only Clerk receives them.
