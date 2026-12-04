@@ -79,7 +79,13 @@ export class Account {
     this.pending = null;
     // Lock locally even if the provider is slow, offline, or rejects sign-out.
     this.set({ kind: 'signed-out' });
-    await this.signIn.signOut();
+    try {
+      await this.signIn.signOut();
+    } finally {
+      // An operation already in flight can have restored a key while sign-out waited.
+      this.pending = null;
+      this.set({ kind: 'signed-out' });
+    }
   }
 
   /** Re-reads which unlock methods exist. Keeps the key unlocked if the account still uses it. */
