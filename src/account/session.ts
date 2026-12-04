@@ -129,8 +129,12 @@ export async function setUnlockMethod(client: AccountClient, unlocked: Unlocked,
   await client.putKey(wrapped, unlocked.keyId, current?.version ?? 0);
 }
 
-/** Replaces the recovery code (a new one unless given); the old one stops working. Show the new one once. */
-export async function replaceRecoveryCode(client: AccountClient, unlocked: Unlocked, recoveryCode = generateRecoveryCode()): Promise<string> {
+/**
+ * Replaces the recovery code with `recoveryCode`; the old one stops working. Make it with
+ * generateRecoveryCode and show it before calling, and keep it if this fails: a write whose
+ * answer was lost may already have replaced the old code.
+ */
+export async function replaceRecoveryCode(client: AccountClient, unlocked: Unlocked, recoveryCode: string): Promise<string> {
   await setUnlockMethod(client, unlocked, 'recovery-code', recoveryCode);
   return recoveryCode;
 }
@@ -139,7 +143,7 @@ export async function replaceRecoveryCode(client: AccountClient, unlocked: Unloc
 export async function removeUnlockMethod(client: AccountClient, method: UnlockMethod): Promise<void> {
   const current = (await client.keys()).find((key) => key.method === method);
   if (!current) throw new NoSuchMethodError(method);
-  await client.deleteKey(method, current.version);
+  await client.deleteKey(method, current.version, current.keyId);
 }
 
 /**

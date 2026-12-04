@@ -4,7 +4,7 @@
  *
  *   GET    /api/v1/account/keys                    → 200 {keys: [{method, wrapped}]}
  *   PUT    /api/v1/account/keys/<method>   {wrapped} → 204
- *   DELETE /api/v1/account/keys/<method>           → 204; 409 last_key
+ *   DELETE /api/v1/account/keys/<method>?version=<v>&key=<keyId> → 204; 409 last_key, wrong_key
  *   GET    /api/v1/account/docs                    → 200 {docs, usedBytes, quotaBytes}
  *   GET    /api/v1/account/docs/<id>               → 200 {id, revision, wrappedKey, sealedTitle, content}
  *   PUT    /api/v1/account/docs/<id>?base=<rev>&key=<keyId>  {wrappedKey, sealedTitle, content}
@@ -103,6 +103,10 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
     if (method === 'DELETE') {
       const version = revisionParam(url.searchParams.get('version'));
       if (version === undefined || version === 0) return ctx.reply(400, { error: 'bad_revision' });
+      // Like document writes, the delete names the account's key id, so a page that switched
+      // accounts cannot remove the new account's unlock method by its method and version.
+      const accountKey = (await store.keys(userId))[0]?.key_id ?? null;
+      if (accountKey !== null && url.searchParams.get('key') !== accountKey) return ctx.reply(409, { error: 'wrong_key', keyId: accountKey });
       const result = await store.deleteKey(userId, unlock, version);
       if (result.ok) return ctx.reply(204);
       if ('last' in result) return ctx.reply(409, { error: 'last_key' });
