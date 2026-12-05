@@ -3,6 +3,7 @@
  * when the short-link API is configured. Nothing is sent until Create short link is pressed.
  */
 import { sharePayloadFromHash } from '../editor/share-link';
+import type { ShortLinkAccountApi } from '../view/embed-api';
 import {
   createShortLink, deleteShortLink, forgetCreatedShortLink, listCreatedShortLinks, readOwnerKey, rememberCreatedShortLink, writeOwnerKey,
   DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, type CreateFailure, type ShortExpiry,
@@ -15,6 +16,7 @@ const FAILURES: Record<CreateFailure, string> = {
   'too-large': 'This document is too large for a short link. Use the long link above.',
   'rate-limited': 'Too many short links were made from this network just now. Try again in a minute.',
   'owner-key': 'The owner key was not accepted. Check it under Owner key, or clear it.',
+  'signed-out': 'Your sign-in has ended. Sign in again in Settings → Account, or choose a shorter expiry.',
   expiry: 'This expiry is not available. Choose another.',
   offline: 'The server could not be reached. Check your connection, or use the long link above.',
   failed: 'The short link could not be made right now. Try again, or use the long link above.',
@@ -25,7 +27,14 @@ function describeExpiry(expiresAt: number | null): string {
   return `Expires ${new Date(expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`;
 }
 
-export function createShortLinkSection(deps: { longUrl: () => string; base: () => string }): { element: HTMLElement; invalidate: () => void } {
+const isFree = (choice: ShortExpiry): boolean => (FREE_EXPIRY_DAYS as readonly ShortExpiry[]).includes(choice);
+
+export function createShortLinkSection(deps: {
+  longUrl: () => string;
+  base: () => string;
+  /** The signed-in account's allowance (#435), if this build has accounts. */
+  account?: () => ShortLinkAccountApi | null;
+}): { element: HTMLElement; invalidate: () => void } {
   const section = document.createElement('details');
   section.className = 'share-short-disclosure';
   const summary = document.createElement('summary');
@@ -41,10 +50,13 @@ export function createShortLinkSection(deps: { longUrl: () => string; base: () =
   const expiry = document.createElement('select');
   expiry.id = 'share-short-expiry';
   expiryLabel.append(expiry);
+  // Expiries beyond the free ones: from the owner key, or from the signed-in account's plan.
+  let accountChoices: ShortExpiry[] = [];
   const fillExpiry = (): void => {
     const previous = expiry.value;
     expiry.replaceChildren();
-    const choices: ShortExpiry[] = [...FREE_EXPIRY_DAYS, ...(readOwnerKey() ? ['never' as const] : [])];
+    const extra = [...(readOwnerKey() ? ['never' as const] : []), ...accountChoices].filter((choice) => !isFree(choice));
+    const choices: ShortExpiry[] = [...FREE_EXPIRY_DAYS, ...new Set(extra)];
     for (const choice of choices) {
       const option = document.createElement('option');
       option.value = String(choice);
@@ -54,6 +66,16 @@ export function createShortLinkSection(deps: { longUrl: () => string; base: () =
     expiry.value = choices.map(String).includes(previous) ? previous : String(DEFAULT_EXPIRY_DAYS);
   };
   fillExpiry();
+  // Asked only when the section is opened, and only of a signed-in account (one API request).
+  section.addEventListener('toggle', () => {
+    if (!section.open) return;
+    const account = deps.account?.();
+    if (!account) return;
+    void account.expiries().then((choices) => {
+      accountChoices = choices ?? [];
+      fillExpiry();
+    });
+  });
 
   const create = document.createElement('button');
   create.type = 'button';
@@ -176,7 +198,23 @@ export function createShortLinkSection(deps: { longUrl: () => string; base: () =
     create.disabled = true;
     status.textContent = 'Uploading encrypted copy…';
     const expires: ShortExpiry = expiry.value === 'never' ? 'never' : Number(expiry.value);
-    const outcome = await createShortLink({ payload, base: deps.base(), expires, ownerKey: readOwnerKey() || undefined });
+    // A saved owner key goes with every link, as before. The account's session token goes only
+    // with an expiry beyond the free ones, so a signed-in person's free links stay anonymous.
+    const ownerKey = readOwnerKey() || undefined;
+    let sessionToken: string | undefined;
+    if (!ownerKey && !isFree(expires)) {
+      // The sign-in service may fail to refresh the token (offline): nothing is uploaded then.
+      sessionToken = await Promise.resolve(deps.account?.()?.token()).then((token) => token ?? undefined, () => undefined);
+      if (!sessionToken) {
+        if (current !== generation) return;
+        create.disabled = false;
+        status.textContent = FAILURES['signed-out'];
+        return;
+      }
+    }
+    // The dialog may have moved on while the token was fetched: then upload nothing.
+    if (current !== generation) return;
+    const outcome = await createShortLink({ payload, base: deps.base(), expires, ownerKey, sessionToken });
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
     const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });

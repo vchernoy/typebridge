@@ -3,6 +3,7 @@
  * text, says plainly what sharing means, and copies the link. The link format and its limits
  * are in editor/share-link.ts; links open on the reading page (read.html).
  */
+import type { ShortLinkAccountApi } from '../view/embed-api';
 import { type ShareView, encodeSharePayload, shareLinkLength, shareUrl } from '../editor/share-link';
 import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
 import { askConfirmChoice } from './confirm-dialog';
@@ -19,6 +20,8 @@ export type ShareDialogDeps = {
   surface: () => { title: string; text: string; format?: string; view?: ShareView; edit?: boolean; heading?: false; inputs?: InputSnapshot };
   /** The site root links point to. */
   base: () => string;
+  /** The signed-in account's short-link allowance (#435), in builds with accounts. */
+  shortLinkAccount?: () => ShortLinkAccountApi | null;
   returnFocus: () => HTMLElement;
   /** Optional page lifecycle guard for asynchronous opening. */
   current?: () => boolean;
@@ -220,7 +223,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   // it, so a copied link always matches the checkbox (#247 review).
   // The field is emptied meanwhile, so no stale link can be copied by hand either.
   // Short links (#425) appear only when the API is configured; any option change voids a made link.
-  const short = shortLinksAvailable() ? createShortLinkSection({ longUrl: () => link.value, base: deps.base }) : undefined;
+  const short = shortLinksAvailable() ? createShortLinkSection({ longUrl: () => link.value, base: deps.base, account: deps.shortLinkAccount }) : undefined;
   let generation = 0;
   const regenerate = (): void => {
     short?.invalidate();

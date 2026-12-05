@@ -57,7 +57,9 @@ export function installAccountSettings(): void {
   // Documents → Save to account in this page and its editor windows use this page's account.
   if (account) {
     const documents = accountDocuments(account);
-    exposeHostPageApi({ __typebridgeAccountDocuments: () => documents });
+    // Share → Short link in this page and its editor windows: expiries the plan allows (#435).
+    const shortLinks = { expiries: () => account.shortLinkExpiries(), token: () => account.sessionToken() };
+    exposeHostPageApi({ __typebridgeAccountDocuments: () => documents, __typebridgeShortLinkAccount: () => shortLinks });
   }
 }
 

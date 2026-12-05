@@ -157,7 +157,7 @@ describe('GET /api/v1/me (#435)', () => {
       handle(new Request('https://api.typebridge.net/api/v1/me', { headers: { Origin: 'https://typebridge.net', ...(token ? { Authorization: `Bearer ${token}` } : {}) } }), d);
     const ok = await get(deps, await sign(privateKey, good));
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ userId: 'user_owner' });
+    expect(await ok.json()).toEqual({ userId: 'user_owner', plan: 'free', shortLinkExpiries: [1, 3, 7] });
     expect(ok.headers.get('Access-Control-Allow-Origin')).toBe('https://typebridge.net');
     expect((await get(deps)).status).toBe(401);
     expect(await (await get(deps, await sign(privateKey, { ...good, exp: seconds - 60 }))).json()).toEqual({ error: 'token_expired' });

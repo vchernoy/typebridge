@@ -99,14 +99,18 @@ export function shortUrl(base: string, id: string, key: string): string {
   return url.toString();
 }
 
-export type CreateFailure = 'not-compact' | 'too-large' | 'rate-limited' | 'owner-key' | 'expiry' | 'offline' | 'failed';
+export type CreateFailure = 'not-compact' | 'too-large' | 'rate-limited' | 'owner-key' | 'signed-out' | 'expiry' | 'offline' | 'failed';
 export type CreatedShort = { ok: true; url: string; id: string; deleteToken: string; expiresAt: number | null };
 
 type Fetch = typeof fetch;
 
-/** Uploads an encrypted copy of a `3.` share payload. Only called on an explicit Short link action. */
+/**
+ * Uploads an encrypted copy of a `3.` share payload. Only called on an explicit Short link action.
+ * `ownerKey`, or a `sessionToken` of a user on the owner plan (#435), allows expiries beyond the
+ * free ones. Callers send a session token only for such an expiry, so free links stay anonymous.
+ */
 export async function createShortLink(
-  options: { payload: string; base: string; expires: ShortExpiry; ownerKey?: string; api?: string },
+  options: { payload: string; base: string; expires: ShortExpiry; ownerKey?: string; sessionToken?: string; api?: string },
   fetchImpl: Fetch = fetch,
 ): Promise<CreatedShort | { ok: false; reason: CreateFailure }> {
   const api = options.api ?? SHORT_LINK_API;
@@ -115,7 +119,8 @@ export async function createShortLink(
   if (!plain || plain.length === 0) return { ok: false, reason: 'not-compact' };
   const { blob, key } = await encryptShort(plain);
   const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
-  if (options.ownerKey) headers.Authorization = `Bearer ${options.ownerKey}`;
+  const bearer = options.ownerKey || options.sessionToken;
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
   let response: Response;
   try {
     response = await fetchImpl(`${api}/s?expires=${encodeURIComponent(String(options.expires))}`, {
@@ -130,7 +135,7 @@ export async function createShortLink(
   }
   if (response.status === 413) return { ok: false, reason: 'too-large' };
   if (response.status === 429) return { ok: false, reason: 'rate-limited' };
-  if (response.status === 401) return { ok: false, reason: 'owner-key' };
+  if (response.status === 401 || response.status === 403) return { ok: false, reason: options.ownerKey ? 'owner-key' : options.sessionToken ? 'signed-out' : 'failed' };
   if (response.status === 400) {
     const error = await response.json().then((body: { error?: string }) => body.error, () => undefined);
     return { ok: false, reason: error === 'expiry_not_allowed' || error === 'bad_expiry' ? 'expiry' : 'failed' };

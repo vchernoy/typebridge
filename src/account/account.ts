@@ -8,6 +8,7 @@ import { ACCOUNT_API, AccountClient, AccountError } from './client';
 import { createSignIn, type SignInProvider } from './sign-in';
 import { browserPasskeys, type PasskeyProvider } from './passkey';
 import type { UnlockMethod } from './keys';
+import type { ShortExpiry } from '../editor/short-link';
 import {
   AlreadySetUpError,
   commitSetUp,
@@ -37,6 +38,8 @@ export class Account {
   private key: Unlocked | null = null;
   /** A set-up whose write has not succeeded yet; kept so a retry uses the same key and code. */
   private pending: PendingSetUp | null = null;
+  /** The plan's short-link expiries, read once per sign-in (#435). */
+  private limits: Promise<ShortExpiry[]> | null = null;
   private readonly listeners = new Set<(state: AccountState) => void>();
 
   constructor(
@@ -65,12 +68,14 @@ export class Account {
   private set(state: AccountState): void {
     this.current = state;
     if (state.kind !== 'unlocked') this.key = null;
+    if (state.kind === 'signed-out') this.limits = null;
     for (const listener of this.listeners) listener(state);
   }
 
   /** Signs in and reads the account's state; false when sign-in was cancelled or failed. */
   async signInAndLoad(): Promise<boolean> {
     if (!(await this.signIn.signIn())) return false;
+    this.limits = null; // Possibly another user than before.
     await this.refresh();
     return true;
   }
@@ -86,6 +91,26 @@ export class Account {
       this.pending = null;
       this.set({ kind: 'signed-out' });
     }
+  }
+
+  /**
+   * The short-link expiries this user's plan allows (#435), or null when not signed in or the
+   * plan could not be read. Read from the API once per sign-in, and only when asked.
+   */
+  async shortLinkExpiries(): Promise<ShortExpiry[] | null> {
+    if (!this.signIn.signedIn()) return null;
+    const limits = (this.limits ??= this.client.plan().then((plan) => plan.shortLinkExpiries));
+    try {
+      return await limits;
+    } catch {
+      if (this.limits === limits) this.limits = null; // Try again next time.
+      return null;
+    }
+  }
+
+  /** A session token for one request beyond the free limits, or null when not signed in. */
+  async sessionToken(): Promise<string | null> {
+    return this.signIn.signedIn() ? this.signIn.token() : null;
   }
 
   /** Re-reads which unlock methods exist. Keeps the key unlocked if the account still uses it. */

@@ -19,10 +19,12 @@ export async function serveAccount(context: BrowserContext, user = 'user_a', ori
     const body = request.postData() ?? '';
     requests.push({ method: request.method(), url: request.url(), body });
     const headers = Object.fromEntries(Object.entries(await request.allHeaders()).filter(([name]) => !name.startsWith(':')));
+    // Bytes, not text: short-link uploads (#425) are binary.
+    const bytes = request.postDataBuffer();
     const response = await server.fetch(request.url(), {
       method: request.method(),
       headers,
-      body: body && request.method() !== 'GET' && request.method() !== 'OPTIONS' ? body : undefined,
+      body: bytes && bytes.length > 0 && request.method() !== 'GET' && request.method() !== 'OPTIONS' ? new Uint8Array(bytes) : undefined,
     });
     await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   });

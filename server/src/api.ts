@@ -5,16 +5,21 @@
  *   GET    /api/v1/s/<id>                                    → 200 the blob
  *   DELETE /api/v1/s/<id>   X-Delete-Token: <token>          → 204
  *   PATCH  /api/v1/s/<id>?expires=<days>|never  owner only   → 200 {expiresAt}
- *   GET    /api/v1/me      Authorization: Bearer <session JWT> → 200 {userId}   (#435, invite-only)
+ *   GET    /api/v1/me      Authorization: Bearer <session JWT>
+ *                          → 200 {userId, plan, shortLinkExpiries}   (#435, invite-only)
  *   …      /api/v1/account/…  signed-in account storage, see account-api.ts         (#435)
  *
- * The owner key arrives as `Authorization: Bearer <key>`; only its SHA-256 hash is configured.
+ * The owner may create and change links beyond the free expiries in two ways, both as
+ * `Authorization: Bearer …`: the owner key (only its SHA-256 hash is configured), or a session
+ * token of a user on the owner plan (`ACCOUNT_UNLIMITED_USERS`). Either way the link records only
+ * "owner", never the user id. A request without Authorization is anonymous.
  * Nothing here logs request bodies, tokens or keys.
  */
 
 import type { Store } from './store';
 import { bearerToken, verifySessionToken, type AuthConfig, type AuthResult, type KeySource } from './auth';
 import { handleAccount, type AccountConfig } from './account-api';
+import { planFor, shortLinkExpiries } from './plans';
 import type { AccountStore } from './account-store';
 
 export const BLOB_VERSION = 1;
@@ -129,11 +134,27 @@ function json(config: Config, request: Request, status: number, body: unknown): 
 
 const fail = (config: Config, request: Request, status: number, error: string) => json(config, request, status, { error });
 
-async function isOwner(config: Config, request: Request): Promise<boolean> {
+async function isOwnerKey(config: Config, request: Request): Promise<boolean> {
   if (config.ownerKeyHash === '') return false;
   const match = /^Bearer (\S+)$/.exec(request.headers.get('Authorization') ?? '');
   if (!match) return false;
   return sameText(await sha256Hex(match[1]), config.ownerKeyHash);
+}
+
+/**
+ * Who may choose expiries beyond the free ones: 'owner' (the owner key, or a session of a user on
+ * the owner plan), 'anyone' (no Authorization, or a signed-in user on the free plan), or a
+ * Response refusing a key or token that does not check out.
+ */
+async function linkAuthority(deps: Deps, request: Request): Promise<'owner' | 'anyone' | Response> {
+  const { config } = deps;
+  if (!request.headers.has('Authorization')) return 'anyone';
+  if (await isOwnerKey(config, request)) return 'owner';
+  // A session token is a JWT; anything else was meant as the owner key.
+  if (bearerToken(request) === undefined || !deps.auth?.config.issuer) return fail(config, request, 401, 'bad_owner_key');
+  const user = await signedIn(deps, request);
+  if (user instanceof Response) return user;
+  return planFor(user.userId, deps.account?.config) === 'owner' ? 'owner' : 'anyone';
 }
 
 /** Resolves the requested expiry to a timestamp (null = never), or an error code. */
@@ -175,8 +196,9 @@ const clientKey = (request: Request) => request.headers.get('CF-Connecting-IP') 
 
 async function create(deps: Deps, request: Request, url: URL): Promise<Response> {
   const { config } = deps;
-  const owner = await isOwner(config, request);
-  if (request.headers.has('Authorization') && !owner) return fail(config, request, 401, 'bad_owner_key');
+  const authority = await linkAuthority(deps, request);
+  if (authority instanceof Response) return authority;
+  const owner = authority === 'owner';
   const expiry = resolveExpiry(deps, url.searchParams.get('expires'), owner);
   if ('error' in expiry) return fail(config, request, 400, expiry.error);
   const declared = Number(request.headers.get('Content-Length') ?? '0');
@@ -219,7 +241,9 @@ async function signedIn(deps: Deps, request: Request): Promise<{ userId: string 
 /** Who is signed in (#435): the first account route, and a check that sign-in works end to end. */
 async function me(deps: Deps, request: Request): Promise<Response> {
   const user = await signedIn(deps, request);
-  return user instanceof Response ? user : json(deps.config, request, 200, { userId: user.userId });
+  if (user instanceof Response) return user;
+  const plan = planFor(user.userId, deps.account?.config);
+  return json(deps.config, request, 200, { userId: user.userId, plan, shortLinkExpiries: shortLinkExpiries(plan, deps.config.freeExpiryDays) });
 }
 
 async function account(deps: Deps, request: Request, url: URL, path: string[]): Promise<Response> {
@@ -244,7 +268,7 @@ async function account(deps: Deps, request: Request, url: URL, path: string[]): 
 
 async function read(deps: Deps, request: Request, id: string): Promise<Response> {
   const { config } = deps;
-  const owner = await isOwner(config, request);
+  const owner = await isOwnerKey(config, request);
   if (!owner && deps.limiter && !(await deps.limiter.allow('read', clientKey(request)))) return fail(config, request, 429, 'rate_limited');
   const found = await deps.store.get(id);
   if (!found) return fail(config, request, 404, 'not_found');
@@ -259,7 +283,7 @@ async function remove(deps: Deps, request: Request, id: string): Promise<Respons
   const { config } = deps;
   const meta = await deps.store.getMeta(id);
   const token = request.headers.get('X-Delete-Token') ?? '';
-  const allowed = meta !== null && ((token !== '' && sameText(await sha256Hex(token), meta.deleteTokenHash)) || (await isOwner(config, request)));
+  const allowed = meta !== null && ((token !== '' && sameText(await sha256Hex(token), meta.deleteTokenHash)) || (await isOwnerKey(config, request)));
   // An unknown id and a wrong token look the same, so ids cannot be probed with DELETE.
   if (!meta || !allowed) return fail(config, request, 403, 'forbidden');
   await deps.store.delete(id);
@@ -268,7 +292,9 @@ async function remove(deps: Deps, request: Request, id: string): Promise<Respons
 
 async function update(deps: Deps, request: Request, url: URL, id: string): Promise<Response> {
   const { config } = deps;
-  if (!(await isOwner(config, request))) return fail(config, request, 403, 'forbidden');
+  const authority = await linkAuthority(deps, request);
+  if (authority instanceof Response) return authority;
+  if (authority !== 'owner') return fail(config, request, 403, 'forbidden');
   const meta = await deps.store.getMeta(id);
   if (!meta) return fail(config, request, 404, 'not_found');
   const expiry = resolveExpiry(deps, url.searchParams.get('expires'), true);
