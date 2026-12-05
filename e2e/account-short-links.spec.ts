@@ -74,6 +74,37 @@ test('a session token that cannot be had uploads nothing and lets the person try
   expect(requests.filter((request) => request.method === 'POST')).toEqual([]);
 });
 
+test('a link the dialog moved on from while its token was fetched is never uploaded', async ({ page, context }) => {
+  const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, env: { ACCOUNT_UNLIMITED_USERS: 'user_owner' } });
+  const { requests } = await serveAccount(context, 'user_owner', ORIGIN, server);
+  await signIn(page);
+  await expect(group(page).locator('#account-summary')).toHaveText('Signed in. Set up encryption before saving documents to your account.');
+  await closeSettings(page);
+  // Hold the token until the test releases it, as a slow token refresh would.
+  await page.evaluate(() => {
+    const host = window as unknown as {
+      __typebridgeShortLinkAccount: () => { expiries: () => Promise<unknown>; token: () => Promise<string | null> };
+      releaseToken?: () => void;
+    };
+    const real = host.__typebridgeShortLinkAccount();
+    host.__typebridgeShortLinkAccount = () => ({
+      expiries: () => real.expiries(),
+      token: () => new Promise((resolve) => (host.releaseToken = () => void real.token().then(resolve))),
+    });
+  });
+  await openShortLinks(page);
+  await page.locator('#share-short-expiry').selectOption('never');
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Uploading encrypted copy…');
+  await page.keyboard.press('Escape');
+  await expect(share(page)).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { releaseToken: () => void }).releaseToken());
+  // Give a stray upload time to be sent, then check that none was.
+  await page.waitForTimeout(500);
+  expect(requests.filter((request) => request.method === 'POST')).toEqual([]);
+  expect((server.deps.store as MemoryStore).rows.size).toBe(0);
+});
+
 test('a signed-in user on the free plan sees only the free expiries', async ({ page, context }) => {
   await serveAccount(context, 'user_a');
   await signIn(page);

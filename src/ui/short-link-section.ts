@@ -212,6 +212,8 @@ export function createShortLinkSection(deps: {
         return;
       }
     }
+    // The dialog may have moved on while the token was fetched: then upload nothing.
+    if (current !== generation) return;
     const outcome = await createShortLink({ payload, base: deps.base(), expires, ownerKey, sessionToken });
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
