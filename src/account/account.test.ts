@@ -4,6 +4,8 @@ import { Account } from './account';
 import { WrongKeyError } from './keys';
 import { AlreadySetUpError } from './session';
 import { createSignIn, type SignInProvider } from './sign-in';
+import { createShortLink } from '../editor/short-link';
+import { encodeSharePayload } from '../editor/share-link';
 
 const NOW = Date.UTC(2026, 11, 4, 12);
 
@@ -18,6 +20,39 @@ function signInAs(user: string): SignInProvider {
 }
 
 describe('page account (#435)', () => {
+  it('reads the plan\'s short-link expiries once per sign-in and makes owner links with the session', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_UNLIMITED_USERS: 'user_owner' } });
+    let reads = 0;
+    const fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Request(input, init).url.endsWith('/me')) reads++;
+      return server.fetch(input, init);
+    }) as typeof fetch;
+    const encoded = await encodeSharePayload({ title: 'T', text: 'privet', format: 'plain', view: 'source', edit: true }, { compact: true });
+    if (!encoded.ok) throw new Error('encode failed');
+    const link = (expires: 'never' | number, sessionToken?: string | null) =>
+      createShortLink({ payload: encoded.payload, base: 'https://typebridge.net/', expires, sessionToken: sessionToken ?? undefined, api: TEST_API }, fetchImpl);
+
+    const owner = new Account(signInAs('user_owner'), TEST_API, fetchImpl);
+    expect(await owner.shortLinkExpiries()).toBeNull();
+    expect(await owner.sessionToken()).toBeNull();
+    expect(reads).toBe(0); // Nothing is asked before sign-in.
+    await owner.signInAndLoad();
+    expect(await owner.shortLinkExpiries()).toEqual([1, 3, 7, 'never']);
+    expect(await owner.shortLinkExpiries()).toEqual([1, 3, 7, 'never']);
+    expect(reads).toBe(1);
+    expect(await link('never', await owner.sessionToken())).toMatchObject({ ok: true, expiresAt: null });
+
+    const free = new Account(signInAs('user_a'), TEST_API, fetchImpl);
+    await free.signInAndLoad();
+    expect(await free.shortLinkExpiries()).toEqual([1, 3, 7]);
+    expect(await link('never', await free.sessionToken())).toEqual({ ok: false, reason: 'expiry' });
+
+    await owner.signOut();
+    expect(await owner.shortLinkExpiries()).toBeNull();
+    // A session that ended is reported as such, not as a bad owner key.
+    expect(await link('never', await testToken('user_owner', NOW - 120_000))).toEqual({ ok: false, reason: 'signed-out' });
+  });
+
   it('walks from sign-in through set-up, lock and unlock', async () => {
     const server = accountTestServer({ now: NOW });
     const account = new Account(signInAs('user_a'), TEST_API, server.fetch);

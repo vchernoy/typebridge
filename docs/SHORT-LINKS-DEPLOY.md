@@ -8,16 +8,17 @@ The Cloudflare free plan is enough: Workers, D1 (the metadata table), R2 (the en
 
 | Request | Who | Result |
 |---|---|---|
-| `POST /api/v1/s?expires=<days>\|never`, body: the encrypted blob | anyone; `never` and other day counts only with the owner key | `201 {id, deleteToken, expiresAt}` |
+| `POST /api/v1/s?expires=<days>\|never`, body: the encrypted blob | anyone; `never` and other day counts only for the owner (owner key, or a signed-in user on the owner plan) | `201 {id, deleteToken, expiresAt}` |
 | `GET /api/v1/s/<id>` | anyone with the id | `200` with the blob; `404` unknown; `410` expired |
 | `DELETE /api/v1/s/<id>` with `X-Delete-Token` | the creator, or the owner key | `204`; `403` otherwise |
-| `PATCH /api/v1/s/<id>?expires=<days>\|never` | the owner key only | `200 {expiresAt}` |
+| `PATCH /api/v1/s/<id>?expires=<days>\|never` | the owner only (owner key, or a signed-in user on the owner plan) | `200 {expiresAt}` |
 
 - **Expiry.** Each blob gets a fixed expiry when it is created, and changing the settings later never changes existing blobs.
   - Anyone may choose one of `FREE_EXPIRY_DAYS` (default `1,3,7`); a request without `expires` gets `DEFAULT_EXPIRY_DAYS` (default `3`).
   - Raise the limits, for example to `FREE_EXPIRY_DAYS = "3,30,90"`, by editing [`server/wrangler.toml`](../server/wrangler.toml) and deploying again; no code change is needed.
   - Expired blobs stop being served at once, and an hourly cron job deletes them (up to 5,000 per run, within D1's per-invocation query limit).
 - **Owner key.** Requests with `Authorization: Bearer <owner key>` may choose `never` or any number of days, may change the expiry of an existing blob, may delete any blob, and skip the rate limits. The Worker keeps only the key's SHA-256 hash.
+- **Owner plan ([#435](https://github.com/vchernoy/typebridge/issues/435)).** With sign-in on, a session token of a user listed in `ACCOUNT_UNLIMITED_USERS` may also create links with `never` or any number of days and change an existing link's expiry, so the owner needs no owner key while signed in. A free-plan user's token gets only the free choices. The link records only that the owner made it, never the user id. The app sends the token only for an expiry beyond the free ones, so free links stay anonymous even when signed in. `GET /api/v1/me` returns `{userId, plan, shortLinkExpiries}`; `plan` is `owner` or `free` for now. Paid plans later change only where the plan comes from (`server/src/plans.ts`).
 - **Size.** At most `MAX_BLOB_BYTES` (default 36,029): 36,000 compressed bytes, the long-link budget, plus the version byte, IV and authentication tag.
 - **Rate limits.** 10 uploads and 120 reads per minute per IP address; see `[[ratelimits]]` in `wrangler.toml`.
 - **Browsers.** Only `https://typebridge.net` (`ALLOWED_ORIGIN`) may call the API from a page; other sites get `403`.
@@ -98,7 +99,7 @@ Tokens must be RS256 and are checked against the issuer's published keys, which 
 TypeBridge uses its own Clerk application, separate from other projects.
 
 - **In the Clerk dashboard:** turn on Email with a verification code. Set **Configure → Access mode** to **Invite-only**, so only people you add can sign in. Then add yourself under **Users**. In a development instance, also turn off **Developer → Settings → Test mode**, which otherwise lets any `+clerk_test` address sign up with a fixed code.
-- **In `server/wrangler.toml`:** `AUTH_ISSUER` is the application's Frontend API URL. Put your Clerk user id (`user_…`) in `AUTH_ALLOWED_USERS`, and in `ACCOUNT_UNLIMITED_USERS` to skip the quota, then run `npx wrangler@4 deploy`.
+- **In `server/wrangler.toml`:** `AUTH_ISSUER` is the application's Frontend API URL. Put your Clerk user id (`user_…`) in `AUTH_ALLOWED_USERS`, and in `ACCOUNT_UNLIMITED_USERS` for the owner plan (no quota, and links that never expire), then run `npx wrangler@4 deploy`.
 - **In the app:** the Pages build sets `VITE_ACCOUNT_API` and `VITE_ACCOUNT_SIGN_IN=clerk:<publishable key>` in `.github/workflows/ci.yml`. The publishable key is public.
 - **What the page loads and sends:** the page loads the Clerk library only when someone chooses Settings → Account → Sign in. That copy comes from this site's own bundle, without Clerk's remotely hosted code, and with Clerk's telemetry off. Sign-in asks for an email address and then the emailed code, in TypeBridge's own dialogs. Only Clerk receives them.
 - **Development keys:** a development instance (`pk_test_…`, Frontend API on `*.clerk.accounts.dev`) works for trying it out. For production, add `typebridge.net` as the production domain in Clerk. Add its DNS records in Cloudflare as **DNS only**. Then change both `AUTH_ISSUER` and the publishable key to the production ones (`https://clerk.typebridge.net`, `pk_live_…`).
@@ -109,12 +110,12 @@ With sign-in on, invited users can also keep encrypted documents under `/api/v1/
 
 - `ACCOUNT_QUOTA_BYTES`: the stored bytes allowed per user (default 10 MB).
 - `ACCOUNT_MAX_DOC_BYTES`: the largest single document (default 4 MB).
-- `ACCOUNT_UNLIMITED_USERS`: comma-separated user ids with no quota, for example your own.
+- `ACCOUNT_UNLIMITED_USERS`: comma-separated user ids on the owner plan: no quota, and short links of any expiry while signed in. Usually only your own.
 
 The tables come from `server/migrations/0002_accounts.sql`; run the `d1 migrations apply` command from step 3 again after updating. Writes are compare-and-set on a revision number, so two devices never silently overwrite each other: a stale write gets `409 {error: "conflict", revision}`. A save always writes revision `base + 1`, the revision the browser sealed it for; a deleted document is created again from the revision it was deleted at, which a conflict names as `deletedRevision`. Wrapped master keys work the same way: each carries the browser's random id for the master key, every unlock method of a user must wrap the same key (so a replacement cannot switch keys), and replacing one is compare-and-set on its version, so two devices setting up an account at once cannot leave wrappers of different keys. The quota is checked in the same statement as the write, so two saves at once cannot pass it together. An R2 object a document no longer needs is recorded until R2 confirms its removal, and the hourly cleanup retries failed deletes.
 
 ## Privacy
 
-- The server stores only ciphertext (for account documents, also the wrapped keys), its size, its creation and expiry times, a hash of the delete token, and whether the owner key created it.
+- The server stores only ciphertext (for account documents, also the wrapped keys), its size, its creation and expiry times, a hash of the delete token, and whether the owner created it (with the owner key or signed in on the owner plan; never which user).
 - The decryption key is in the link's fragment, which browsers never send to any server. The Worker never logs request bodies, tokens or keys.
 - Cloudflare's own request logs may record IP addresses and paths such as `/api/v1/s/<id>`. They never contain the key.

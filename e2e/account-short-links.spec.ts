@@ -1,0 +1,85 @@
+import { expect, test } from '@playwright/test';
+import { accountTestServer } from '../server/src/test-account-server';
+import type { MemoryStore } from '../server/src/store';
+import { group, ORIGIN, serveAccount, signIn } from './account-helpers';
+import { closeSettings, documentAction, fillHostEditor, openSettings } from './settings-helpers';
+
+// Short links with the account's plan (#435): an owner who is signed in may choose Never
+// without an owner key. Authorization goes only with an expiry beyond the free ones.
+test.use({ serviceWorkers: 'block' });
+
+const share = (page: import('@playwright/test').Page) => page.getByRole('dialog', { name: 'Share link', exact: true });
+
+async function openShortLinks(page: import('@playwright/test').Page): Promise<void> {
+  await page.locator('#editor').fill('privet mir');
+  await documentAction(page, '#share-link');
+  await expect(share(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
+  await page.locator('#share-short-toggle').click();
+}
+
+test('a signed-in owner gets Never without an owner key; free links stay anonymous', async ({ page, context }) => {
+  const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, env: { ACCOUNT_UNLIMITED_USERS: 'user_owner' } });
+  const { requests } = await serveAccount(context, 'user_owner', ORIGIN, server);
+  const authorization: (string | undefined)[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().includes('/api/v1/s?')) authorization.push(request.headers().authorization);
+  });
+
+  // Not signed in: only the free expiries, and nothing asked of the API.
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await openShortLinks(page);
+  await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days']);
+  expect(requests).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(share(page)).toHaveCount(0);
+
+  await signIn(page);
+  await expect(group(page).locator('#account-summary')).toHaveText('Signed in. Set up encryption before saving documents to your account.');
+  await closeSettings(page);
+  await openShortLinks(page);
+  await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days', 'Never']);
+
+  await page.locator('#share-short-expiry').selectOption('7');
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready. Expires');
+  await page.locator('#share-short-expiry').selectOption('never');
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready. Never expires.');
+
+  const uploads = requests.filter((request) => request.method === 'POST' && request.url.includes('/api/v1/s?'));
+  expect(uploads.map((request) => new URL(request.url).searchParams.get('expires'))).toEqual(['7', 'never']);
+  expect(authorization).toEqual([undefined, expect.stringMatching(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/)]);
+  const rows = [...(server.deps.store as MemoryStore).rows.values()];
+  expect(rows.map((row) => row.meta.ownerId)).toEqual([null, 'owner']);
+});
+
+test('a signed-in user on the free plan sees only the free expiries', async ({ page, context }) => {
+  await serveAccount(context, 'user_a');
+  await signIn(page);
+  await expect(group(page).locator('#account-summary')).toHaveText('Signed in. Set up encryption before saving documents to your account.');
+  await closeSettings(page);
+  await openShortLinks(page);
+  await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days']);
+});
+
+test('editor windows on the host page use the host account for Never', async ({ page, context }) => {
+  const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, env: { ACCOUNT_UNLIMITED_USERS: 'user_owner' } });
+  await serveAccount(context, 'user_owner', ORIGIN, server);
+  await page.goto('/');
+  await openSettings(page);
+  await group(page).getByRole('button', { name: 'Sign in' }).click();
+  await expect(group(page).locator('#account-summary')).toHaveText('Signed in. Set up encryption before saving documents to your account.');
+  await closeSettings(page);
+  const frame = page.frameLocator('iframe').first();
+  await expect(frame.locator('#editor')).toBeEnabled();
+  await fillHostEditor(frame, 'Из окна');
+  await frame.locator('#doc-menu-open').click();
+  await frame.locator('#share-link').click();
+  await frame.locator('#share-short-toggle').click();
+  await expect(frame.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days', 'Never']);
+  await frame.locator('#share-short-expiry').selectOption('never');
+  await frame.locator('#share-short-create').click();
+  await expect(frame.locator('#share-short-status')).toContainText('Short link ready. Never expires.');
+  expect([...(server.deps.store as MemoryStore).rows.values()].map((row) => row.meta.ownerId)).toEqual(['owner']);
+});

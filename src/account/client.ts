@@ -3,6 +3,7 @@
  * ciphertext and wrapped keys; encryption lives in keys.ts and session.ts. Nothing here runs
  * unless the account API is configured and someone uses an account feature.
  */
+import type { ShortExpiry } from '../editor/short-link';
 import type { Sealed, UnlockMethod, WrappedMasterKey } from './keys';
 
 /** The API base, e.g. https://api.typebridge.net/api/v1. Empty until accounts are switched on: then no account UI is shown. */
@@ -107,6 +108,16 @@ export class AccountClient {
   /** The signed-in user's id; also checks that sign-in works end to end. */
   async me(): Promise<string> {
     return (await this.request<{ userId: string }>('GET', 'me')).userId;
+  }
+
+  /** The user's plan and the short-link expiries it allows (#435); unknown entries are dropped. */
+  async plan(): Promise<{ plan: string; shortLinkExpiries: ShortExpiry[] }> {
+    const body = await this.request<{ plan?: unknown; shortLinkExpiries?: unknown }>('GET', 'me');
+    const expiries = Array.isArray(body.shortLinkExpiries) ? body.shortLinkExpiries : [];
+    return {
+      plan: typeof body.plan === 'string' ? body.plan : 'free',
+      shortLinkExpiries: expiries.filter((item): item is ShortExpiry => item === 'never' || (Number.isInteger(item) && (item as number) > 0)),
+    };
   }
 
   async keys(): Promise<StoredKey[]> {

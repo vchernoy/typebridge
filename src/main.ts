@@ -1243,6 +1243,8 @@ for (const selector of ['#share-link', '#share-open']) document.querySelector<HT
     base: () => new URL('/', location.href).toString(),
     returnFocus: () => opener,
     explainMissingInputs: true,
+    // The account lives on the page that owns Settings, like Save to account (#435).
+    shortLinkAccount: () => (embedded ? hostPageApi() : (window as HostWindow))?.__typebridgeShortLinkAccount?.() ?? null,
   });
 });
 // Documents → Save to account / Open from account… (#435): only in builds with accounts. The

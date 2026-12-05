@@ -6,6 +6,7 @@
  * so keep them stable.
  */
 import type { AccountDocumentsApi } from '../account/documents';
+import type { ShortExpiry } from '../editor/short-link';
 import type { FocusHandoffHooks } from './handoff';
 import type { PrefName } from './prefs-sync';
 
@@ -71,6 +72,8 @@ export type HostPageApi = {
   __typebridgeTryCloseSettings: () => boolean;
   /** The account's documents (#435), once Settings → Account is set up on this page. */
   __typebridgeAccountDocuments: () => AccountDocumentsApi | null;
+  /** The account's short-link allowance (#435): expiries beyond the free ones, and a token to use them. */
+  __typebridgeShortLinkAccount: () => ShortLinkAccountApi | null;
   /** Read-only probes of the window layout (used by e2e). */
   __typebridgeHostWindows: () => unknown[];
   __typebridgeHostLayoutMode: () => string;
@@ -80,6 +83,12 @@ export type HostPageApi = {
  * Test-only knobs: e2e sets these to widen timing windows. They are read, never written, by
  * the app and default to off. CI tests the same build Pages deploys, so they ship too.
  */
+/** What the signed-in account allows for short links; both answer null when not signed in. */
+export interface ShortLinkAccountApi {
+  expiries(): Promise<ShortExpiry[] | null>;
+  token(): Promise<string | null>;
+}
+
 export type TestKnobs = {
   __typebridgeDelayAcquireMs: number;
   /** Hold each change-log write (#37 R2c), so a save waits for it. */
