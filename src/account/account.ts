@@ -164,7 +164,7 @@ export class Account {
     await this.refresh();
   }
 
-  /** Stores `code` as the recovery code; the old one stops working. */
+  /** Replaces the server's recovery wrapper; copies of the old wrapper are not revoked (#447). */
   async replaceRecoveryCode(code: string): Promise<void> {
     await replaceRecoveryCode(this.client, this.need(), code);
     await this.refresh();

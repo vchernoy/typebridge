@@ -67,10 +67,12 @@ test('adds, uses and removes a passphrase, and replaces the recovery code', asyn
 
   await group(page).getByRole('button', { name: 'New recovery code…' }).click();
   const fresh = dialog(page, 'New recovery code');
+  await expect(fresh).toContainText('Someone who kept the old code and a copy of your encrypted keys can still read your documents, including future saves.');
+  await expect(fresh).toContainText('Replacing the code does not revoke that access.');
   const newCode = await fresh.getByRole('textbox', { name: 'Recovery code' }).inputValue();
   expect(newCode).not.toBe(oldCode);
   await fresh.getByRole('button', { name: 'I saved this code' }).click();
-  await expect(group(page).locator('#account-status')).toHaveText('New recovery code saved. The old one no longer works.');
+  await expect(group(page).locator('#account-status')).toHaveText('New recovery code saved for future unlocks.');
 
   await group(page).getByRole('button', { name: 'Lock' }).click();
   await group(page).getByRole('button', { name: 'Unlock with passphrase…' }).click();
