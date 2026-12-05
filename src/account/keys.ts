@@ -16,6 +16,9 @@ const IV_BYTES = 12;
 const SALT_BYTES = 16;
 /** PBKDF2-SHA256 iterations for passphrases (OWASP 2023 guidance); WebCrypto has no Argon2. */
 export const PASSPHRASE_ITERATIONS = 600_000;
+/** Stored passphrase parameters outside this range are refused: too few is weak, too many would freeze the tab. */
+const MIN_ITERATIONS = 100_000;
+const MAX_ITERATIONS = 10_000_000;
 /** Recovery codes carry 160 random bits, written as 32 Crockford base32 characters. */
 const RECOVERY_BYTES = 20;
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -82,9 +85,12 @@ async function open(key: CryptoKey, iv: string, ct: string, aad: string): Promis
   }
 }
 
-/** A raw 256-bit key, extractable so it can be wrapped. */
-async function importRaw(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  return crypto.subtle.importKey('raw', raw, AES, true, ['encrypt', 'decrypt']);
+/**
+ * A raw 256-bit key. The master key stays extractable so it can be wrapped for another unlock method;
+ * an unwrapped document key is only ever used to decrypt, so script on the page cannot export it.
+ */
+async function importRaw(raw: Uint8Array<ArrayBuffer>, extractable = true): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', raw, AES, extractable, ['encrypt', 'decrypt']);
 }
 
 /** A fresh random key: the master key or a document key. */
@@ -154,7 +160,7 @@ export async function wrapMasterKey(masterKey: CryptoKey, method: UnlockMethod, 
 /** Unwrap MK; throws WrongKeyError when the secret does not match. */
 export async function unwrapMasterKey(wrapped: WrappedMasterKey, secret: string | Uint8Array): Promise<CryptoKey> {
   if (wrapped.v !== 1) throw new Error('Unsupported key version');
-  if (wrapped.method === 'passphrase' && (!wrapped.iterations || wrapped.iterations < 100_000)) throw new Error('Unsupported key parameters');
+  if (wrapped.method === 'passphrase' && (!Number.isSafeInteger(wrapped.iterations) || wrapped.iterations! < MIN_ITERATIONS || wrapped.iterations! > MAX_ITERATIONS)) throw new Error('Unsupported key parameters');
   const key = await wrappingKey(wrapped.method, secretBytes(wrapped.method, secret), fromBase64Url(wrapped.salt), wrapped.iterations);
   return importRaw(await open(key, wrapped.iv, wrapped.ct, `mk:${wrapped.method}`));
 }
@@ -167,7 +173,7 @@ export async function wrapDocumentKey(masterKey: CryptoKey, documentKey: CryptoK
 
 export async function unwrapDocumentKey(masterKey: CryptoKey, wrapped: Sealed, documentId: string): Promise<CryptoKey> {
   if (wrapped.v !== 1) throw new Error('Unsupported key version');
-  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, `dk:${documentId}`));
+  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, `dk:${documentId}`), false);
 }
 
 /** Which field of a stored document a ciphertext holds. */
@@ -175,7 +181,9 @@ export type DocumentField = 'title' | 'content';
 
 /**
  * Encrypt one field of a document with its DK. Bound to the document id, revision and field, so
- * the server cannot swap documents, revisions or the title and content without the browser noticing.
+ * the server cannot swap documents, relabel a revision or swap the title and content without the
+ * browser noticing. It can still serve an older revision whole (its own wrapped key, title and
+ * content): nothing here tells the browser which revision is the newest.
  */
 export async function sealDocument(documentKey: CryptoKey, documentId: string, revision: number, field: DocumentField, value: unknown): Promise<Sealed> {
   const plain = new TextEncoder().encode(JSON.stringify(value));

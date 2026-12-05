@@ -82,8 +82,15 @@ export class Account {
 
   async signOut(): Promise<void> {
     this.pending = null;
-    await this.signIn.signOut();
+    // Lock locally even if the provider is slow, offline, or rejects sign-out.
     this.set({ kind: 'signed-out' });
+    try {
+      await this.signIn.signOut();
+    } finally {
+      // An operation already in flight can have restored a key while sign-out waited.
+      this.pending = null;
+      this.set({ kind: 'signed-out' });
+    }
   }
 
   /**
@@ -189,7 +196,7 @@ export class Account {
     await this.refresh();
   }
 
-  /** Stores `code` as the recovery code; the old one stops working. */
+  /** Replaces the server's recovery wrapper; copies of the old wrapper are not revoked (#447). */
   async replaceRecoveryCode(code: string): Promise<void> {
     await replaceRecoveryCode(this.client, this.need(), code);
     await this.refresh();

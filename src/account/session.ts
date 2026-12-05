@@ -152,7 +152,7 @@ export async function unlockWithPasskey(client: AccountClient, passkeys: Passkey
 }
 
 /**
- * Replaces the recovery code with `recoveryCode`; the old one stops working. Make it with
+ * Replaces the server's recovery wrapper; old wrapper copies are not revoked (#447). Make the code with
  * generateRecoveryCode and show it before calling, and keep it if this fails: a write whose
  * answer was lost may already have replaced the old code.
  */
