@@ -201,7 +201,17 @@ export function createShortLinkSection(deps: {
     // A saved owner key goes with every link, as before. The account's session token goes only
     // with an expiry beyond the free ones, so a signed-in person's free links stay anonymous.
     const ownerKey = readOwnerKey() || undefined;
-    const sessionToken = !ownerKey && !isFree(expires) ? ((await deps.account?.()?.token()) ?? undefined) : undefined;
+    let sessionToken: string | undefined;
+    if (!ownerKey && !isFree(expires)) {
+      // The sign-in service may fail to refresh the token (offline): nothing is uploaded then.
+      sessionToken = await Promise.resolve(deps.account?.()?.token()).then((token) => token ?? undefined, () => undefined);
+      if (!sessionToken) {
+        if (current !== generation) return;
+        create.disabled = false;
+        status.textContent = FAILURES['signed-out'];
+        return;
+      }
+    }
     const outcome = await createShortLink({ payload, base: deps.base(), expires, ownerKey, sessionToken });
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).

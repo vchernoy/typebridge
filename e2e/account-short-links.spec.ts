@@ -54,6 +54,26 @@ test('a signed-in owner gets Never without an owner key; free links stay anonymo
   expect(rows.map((row) => row.meta.ownerId)).toEqual([null, 'owner']);
 });
 
+test('a session token that cannot be had uploads nothing and lets the person try again', async ({ page, context }) => {
+  const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, env: { ACCOUNT_UNLIMITED_USERS: 'user_owner' } });
+  const { requests } = await serveAccount(context, 'user_owner', ORIGIN, server);
+  await signIn(page);
+  await expect(group(page).locator('#account-summary')).toHaveText('Signed in. Set up encryption before saving documents to your account.');
+  await closeSettings(page);
+  // As when the sign-in service cannot refresh the token (offline).
+  await page.evaluate(() => {
+    const host = window as unknown as { __typebridgeShortLinkAccount: () => { expiries: () => Promise<unknown>; token: () => Promise<string | null> } };
+    const real = host.__typebridgeShortLinkAccount();
+    host.__typebridgeShortLinkAccount = () => ({ expiries: () => real.expiries(), token: () => Promise.reject(new Error('offline')) });
+  });
+  await openShortLinks(page);
+  await page.locator('#share-short-expiry').selectOption('never');
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Your sign-in has ended. Sign in again in Settings → Account, or choose a shorter expiry.');
+  await expect(page.locator('#share-short-create')).toBeEnabled();
+  expect(requests.filter((request) => request.method === 'POST')).toEqual([]);
+});
+
 test('a signed-in user on the free plan sees only the free expiries', async ({ page, context }) => {
   await serveAccount(context, 'user_a');
   await signIn(page);
