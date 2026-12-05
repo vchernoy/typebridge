@@ -41,6 +41,8 @@ describe('account keys (#435)', () => {
     expect(await raw(await unwrapMasterKey(wrapped, 'correct horse battery staple'))).toEqual(await raw(master));
     await expect(unwrapMasterKey(wrapped, 'correct horse battery stapler')).rejects.toBeInstanceOf(WrongKeyError);
     await expect(unwrapMasterKey({ ...wrapped, iterations: 1000 }, 'correct horse battery staple')).rejects.toThrow('Unsupported key parameters');
+    // A server that asks for billions of iterations would freeze the tab: refused before deriving.
+    await expect(unwrapMasterKey({ ...wrapped, iterations: 2_000_000_000 }, 'correct horse battery staple')).rejects.toThrow('Unsupported key parameters');
     await expect(wrapMasterKey(master, 'passphrase', 'short')).rejects.toThrow('at least 12');
     await expect(wrapMasterKey(master, 'passkey-prf', new Uint8Array(16))).rejects.toThrow('at least 32 bytes');
   }, 20_000);
@@ -50,6 +52,9 @@ describe('account keys (#435)', () => {
     const dk = await generateKey();
     const wrappedDk = await wrapDocumentKey(master, dk, 'doc-1');
     const reopened = await unwrapDocumentKey(master, wrappedDk, 'doc-1');
+    // An unwrapped document key only decrypts: script on the page cannot export it.
+    expect(reopened.extractable).toBe(false);
+    await expect(crypto.subtle.exportKey('raw', reopened)).rejects.toBeTruthy();
     await expect(unwrapDocumentKey(master, wrappedDk, 'doc-2')).rejects.toBeInstanceOf(WrongKeyError);
     await expect(unwrapDocumentKey(await generateKey(), wrappedDk, 'doc-1')).rejects.toBeInstanceOf(WrongKeyError);
 
@@ -57,7 +62,7 @@ describe('account keys (#435)', () => {
     const sealed = await sealDocument(dk, 'doc-1', 3, 'content', value);
     expect(JSON.stringify(sealed)).not.toContain('Заметка');
     expect(await openDocument(reopened, 'doc-1', 3, 'content', sealed)).toEqual(value);
-    // The server cannot replay an older revision or another document's ciphertext.
+    // The server cannot relabel a ciphertext as another revision or another document's.
     await expect(openDocument(reopened, 'doc-1', 2, 'content', sealed)).rejects.toBeInstanceOf(WrongKeyError);
     await expect(openDocument(reopened, 'doc-2', 3, 'content', sealed)).rejects.toBeInstanceOf(WrongKeyError);
     // Nor pass the content off as the title.
