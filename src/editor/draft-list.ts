@@ -55,10 +55,12 @@ function capName(text: string): string {
 export function firstMarkdownHeading(text: string): string {
   let fence = '';
   let paragraph: string[] = [];
+  let container = false;
   for (const line of text.split(/\r\n|\r|\n/)) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (marker) {
       paragraph = [];
+      container = false;
       if (!fence) fence = marker;
       else if (marker[0] === fence[0] && marker.length >= fence.length) fence = '';
       continue;
@@ -72,11 +74,26 @@ export function firstMarkdownHeading(text: string): string {
       continue;
     }
     if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) {
-      if (paragraph.length) return paragraph.join(' ');
+      if (!container && paragraph.length) return paragraph.join(' ');
+      paragraph = [];
+      container = false;
       continue;
     }
-    // Setext underlines apply to a paragraph, not a blank, code, quote or list marker.
-    if (!line.trim() || /^ {0,3}(?:\*{3,}|_{3,})[ \t]*$/.test(line) || /^(?: {4}|\t| {0,3}(?:>|[-+*][ \t]|\d+[.)][ \t]|<))/.test(line)) paragraph = [];
+    if (!line.trim() || /^ {0,3}(?:\*{3,}|_{3,})[ \t]*$/.test(line)) {
+      paragraph = [];
+      container = false;
+      continue;
+    }
+    if (/^ {0,3}(?:>|[-+*][ \t]|\d+[.)][ \t])/.test(line)) {
+      paragraph = [];
+      container = true;
+      continue;
+    }
+    // Unmarked lines can continue a quote/list lazily until a block boundary.
+    if (container) continue;
+    // Indented code cannot interrupt an open paragraph (including a setext heading).
+    if (/^(?: {4}|\t)/.test(line) && !paragraph.length) continue;
+    if (/^ {0,3}</.test(line)) paragraph = [];
     else paragraph.push(line.trim());
   }
   return '';
