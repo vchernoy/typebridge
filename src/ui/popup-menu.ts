@@ -44,9 +44,12 @@ export function setupPopupMenu(button: HTMLButtonElement, menu: HTMLElement, opt
     else if (event.key === 'End') move(list.length - 1);
     else if (event.key === 'Tab') close(false);
   });
-  // Choosing an item closes the menu before the item's own handler, which then decides where focus goes.
+  // Choosing an item closes the menu before the item's own handler. Focus goes back to the menu's
+  // button first (when it is still shown), so an action that opens nothing, such as Clear text on
+  // an empty document, never leaves focus on a hidden item; a handler can still move it elsewhere.
+  // Inside Documents, the panel has already closed and returned focus to ▾ by then.
   menu.addEventListener('click', event => {
-    if ((event.target as Element | null)?.closest('[role="menuitem"]')) close(false);
+    if ((event.target as Element | null)?.closest('[role="menuitem"]')) close(button.getClientRects().length > 0);
   }, true);
   document.addEventListener('pointerdown', event => {
     const target = event.target as Node | null;

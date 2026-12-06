@@ -256,3 +256,23 @@ test('Focus mode keeps Editing tools in its title bar; keyboard use returns focu
   await expect(page.locator('.toolbar #more-open')).toBeVisible();
   await expect(page.locator('.top-actions #more-open')).toHaveCount(0);
 });
+
+test('an Editing tools action that opens nothing returns focus to ⋯', async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  const tools = page.getByRole('button', { name: 'Editing tools' });
+  await tools.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('menuitem', { name: 'Clear text…' })).toBeFocused();
+  // The document is empty, so Clear text… has nothing to clear and shows no dialog.
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#more-menu')).toBeHidden();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(tools).toBeFocused();
+  await expect(tools).toHaveAttribute('aria-expanded', 'false');
+  // Go to line still takes focus to its own field.
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#goto-line')).toBeFocused();
+});
