@@ -1,6 +1,6 @@
 # Standalone interactive HTML (#386)
 
-**In the editor:** Documents → **Export as interactive HTML** downloads one
+**In the editor:** Documents → **Export… → Interactive HTML** downloads one
 self-contained `<title>.html` file. It opens from disk in any modern browser,
 works offline, and keeps the document's controls, calculations and math live.
 Readers start from the calc defaults: values entered in Preview are not included

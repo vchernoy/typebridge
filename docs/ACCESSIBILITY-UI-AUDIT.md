@@ -8,6 +8,7 @@ Scope: the layout from #123 and its document/title, typing-mode, save-state, Set
 | --- | --- |
 | Typing switch | Real switch/checkbox state, name “Кириллица”, configured shortcut description; existing mode-switch/shortcut suites and `ui-accessibility.spec.ts` |
 | Documents and More | Labeled dialog/listbox and menu patterns, keyboard traversal, Escape and trigger focus; document-names/toolbar/focus/escape suites |
+| Documents actions and ⋯ Editing tools (#459) | Action groups are named `role="group"` regions with headings; Export… and ⋯ Editing tools are `aria-haspopup="menu"` buttons with `aria-expanded`, `role="menu"`/`menuitem` items, ↑/↓/Home/End, Escape closing only the submenu and Tab closing it; a disabled Delete… carries its reason as visible text, tooltip and accessible description; danger-zone and submenu boundaries and focus rings checked under forced colors (`documents-actions.spec.ts`, `ui-accessibility.spec.ts`) |
 | Update notice | Keyboard Not now dismissal returns focus and selection to the previous usable control; hidden/detached targets and focus elsewhere are preserved (`update-notice.spec.ts`). Worker transport is simulated; no screen-reader claim. |
 | Settings | Non-modal dialog permits editor focus, Escape closes Settings before Focus; Settings and accessibility suites |
 | Shared confirmations and shortcuts | Modal role, inert background, safe Escape, focus containment/return and scrollable message on short viewports; confirmation/keyboard-shortcut suites |
@@ -28,7 +29,7 @@ Scope: the layout from #123 and its document/title, typing-mode, save-state, Set
 ## Manual checks still pending
 
 - VoiceOver on iPhone Safari: reading/focus order, switch announcement, native document list, Settings, status updates and dialog navigation with the software keyboard.
-- NVDA with Firefox/Chrome (or another real screen-reader/browser pair): menu/listbox/dialog semantics and non-duplicated announcements.
+- NVDA with Firefox/Chrome (or another real screen-reader/browser pair): menu/listbox/dialog semantics and non-duplicated announcements. Include the #459 Documents groups (group + heading announcements), the in-panel Export… menu and the description on a disabled Delete… (disabled buttons are skipped in Tab order, so the visible reason line is the primary cue).
 - Actual browser 200% zoom and OS high-contrast themes. CSS viewport and forced-color emulation are useful coverage, not equivalent evidence.
 - Real IME composition, touch resizing, orientation changes and browser/tab-discard recovery on physical devices.
 
