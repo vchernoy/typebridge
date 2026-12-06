@@ -24,7 +24,7 @@ test('TXT download preserves UTF-8 bytes and imports as a separate durable docum
   await expect(page.locator('#status')).toContainText('Imported as a new document');
   await expect(field).toHaveValue(content);
   await expect(page.locator('#draft-title')).toHaveValue('Imported');
-  await expect(page.locator('#drafts option')).toHaveCount(2);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(2);
   const stored = await readStoredDocs(page);
   expect(stored.find(doc => doc.id === original.id)).toMatchObject({ title: 'Original', text: content });
   const imported = stored.find(doc => doc.id !== original.id);

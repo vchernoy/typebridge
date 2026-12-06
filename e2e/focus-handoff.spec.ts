@@ -1,5 +1,5 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
-import { setAutosave } from './settings-helpers';
+import { setAutosave, pickDocumentRow } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
 
 /** #175 step 4: same-document focus handoff between two same-tab windows. */
@@ -43,9 +43,8 @@ async function openSharedDocument(page: Page): Promise<{ alpha: FrameLocator; be
   await reloadFrame(page, '#win-beta');
   await waitReady(beta);
   await openDocMenu(beta);
-  await beta.locator('#drafts').selectOption(docId);
-  // selectOption is a keyboard-style pick, so the menu stays open; close it like a user.
-  await beta.locator('#drafts').press('Escape');
+  // A row click opens the document and closes the menu.
+  await pickDocumentRow(beta, docId);
   await expect(beta.locator('#doc-menu')).toBeHidden();
   await expect(beta.locator('html')).toHaveAttribute('data-role', 'reader');
   await expect(beta.locator('#editor')).toHaveJSProperty('readOnly', true);
@@ -116,8 +115,8 @@ test('failed takeover keeps the owner private text (two-phase park)', async ({ p
   await reloadFrame(page, '#win-beta');
   await waitReady(beta);
   await openDocMenu(beta);
-  await beta.locator('#drafts').selectOption(docId);
-  await beta.locator('#drafts').press('Escape');
+  await pickDocumentRow(beta, docId);
+  await expect(beta.locator('#doc-menu')).toBeHidden();
   await expect(beta.locator('html')).toHaveAttribute('data-role', 'reader');
 
   await alpha.locator('#editor').evaluate((el: HTMLTextAreaElement) => {

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { confirmPrivateSavedCopy, answerNextConfirmation, documentAction, openDocuments, openFind, setAutosave, setPrivateSession, setHostAutosave } from './settings-helpers';
+import { confirmPrivateSavedCopy, answerNextConfirmation, documentAction, openDocuments, openFind, setAutosave, setPrivateSession, setHostAutosave, currentDocumentId } from './settings-helpers';
 
 async function ready(page: Page) {
   await expect(page.locator('html')).toHaveAttribute('data-role', 'editor');
@@ -36,11 +36,11 @@ for (const global of [true, false]) {
     await page.goto('/editor.html'); await ready(page);
     if (global) {
       await setPrivateSession(page, true);
-      const previousId = await page.locator('#drafts').inputValue();
+      const previousId = await currentDocumentId(page);
       await documentAction(page, '#new-draft');
-      await expect.poll(() => page.locator('#drafts').inputValue()).not.toBe(previousId);
+      await expect.poll(() => currentDocumentId(page)).not.toBe(previousId);
     } else await setAutosave(page, false);
-    const id = await page.locator('#drafts').inputValue();
+    const id = await currentDocumentId(page);
     await page.locator('#editor').fill('PRIVATE CANARY body');
     await page.locator('#draft-title').fill('PRIVATE CANARY title');
     await openFind(page); await page.locator('#find-text').fill('PRIVATE CANARY find');
@@ -53,7 +53,7 @@ for (const global of [true, false]) {
     const other = await context.newPage(); await other.goto('/editor.html'); await ready(other);
     await openDocuments(other);
     expect(await other.locator('#drafts').textContent()).not.toContain('PRIVATE CANARY');
-    expect(await other.locator('#drafts option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value))).not.toContain(id);
+    expect(await other.locator('#drafts [role="option"]').evaluateAll(rows => rows.map(row => row.getAttribute('data-value')))).not.toContain(id);
     await other.close();
     // An explicit opt-in saves the in-memory fields and starts normal metadata recording.
     if (global) await setPrivateSession(page, false); else await setAutosave(page, true);
@@ -69,13 +69,13 @@ for (const global of [true, false]) {
 test('closing and reopening a new private document never recovers it (#257 step 3)', async ({ page, context }) => {
   page.on('dialog', dialog => dialog.accept());
   await page.goto('/editor.html'); await ready(page); await setPrivateSession(page, true);
-  const id = await page.locator('#drafts').inputValue();
+  const id = await currentDocumentId(page);
   await page.locator('#editor').fill('PRIVATE CANARY lost on reload');
   await page.locator('#draft-title').fill('PRIVATE CANARY title');
   await noTrace(page, id);
   await page.reload(); await ready(page);
   await expect(page.locator('#editor')).toHaveValue('');
-  expect(await page.locator('#drafts').inputValue()).not.toBe(id);
+  expect(await currentDocumentId(page)).not.toBe(id);
   await expect(page.getByRole('region', { name: 'Recover unsaved documents' })).toBeHidden();
   await page.close();
   const reopened = await context.newPage(); await reopened.goto('/editor.html'); await ready(reopened);
@@ -90,11 +90,11 @@ test('host layout omits a new private document and reload opens a fresh one (#25
   await expect(frame.locator('#editor')).toBeEnabled();
   await frame.locator('#editor').fill('Unrelated saved document');
   await expect(frame.locator('#save-indicator')).toHaveText('Saved');
-  const savedId = await frame.locator('#drafts').inputValue();
+  const savedId = await currentDocumentId(frame);
   await setHostAutosave(page, false);
   await frame.locator('#doc-menu-open').click(); await frame.locator('#new-draft').click();
-  await expect.poll(() => frame.locator('#drafts').inputValue()).not.toBe(savedId);
-  const id = await frame.locator('#drafts').inputValue();
+  await expect.poll(() => currentDocumentId(frame)).not.toBe(savedId);
+  const id = await currentDocumentId(frame);
   await frame.locator('#editor').fill('PRIVATE CANARY host body');
   const title = page.locator('.host-window-title').first(); await title.fill('PRIVATE CANARY host title');
   await frame.locator('#editor').click();
@@ -109,14 +109,14 @@ test('host layout omits a new private document and reload opens a fresh one (#25
   const next = page.frameLocator('iframe.host-editor').first();
   await expect(next.locator('#editor')).toBeEnabled();
   await expect(next.locator('#editor')).toHaveValue('');
-  expect(await next.locator('#drafts').inputValue()).not.toBe(id);
-  expect(await next.locator('#drafts').inputValue()).not.toBe(savedId);
+  expect(await currentDocumentId(next)).not.toBe(id);
+  expect(await currentDocumentId(next)).not.toBe(savedId);
 });
 
 test('unchecking Autosave before the first save drops preliminary hints and backups (#257 step 3)', async ({ page }) => {
   await page.goto('/editor.html'); await ready(page);
   await page.evaluate(() => { (window as unknown as { __typebridgeDelayAfterUpToMs: number }).__typebridgeDelayAfterUpToMs = 1500; });
-  const id = await page.locator('#drafts').inputValue();
+  const id = await currentDocumentId(page);
   await page.locator('#editor').fill('PRIVATE CANARY before first save');
   // Let the first save prepare its snapshot, while holding it before the actual commit.
   await page.waitForTimeout(700);
@@ -128,7 +128,7 @@ test('unchecking Autosave before the first save drops preliminary hints and back
 
 test('explicit Import saves normally during a private session without storing the private document (#257 step 3)', async ({ page }) => {
   await page.goto('/editor.html'); await ready(page); await setPrivateSession(page, true);
-  const id = await page.locator('#drafts').inputValue();
+  const id = await currentDocumentId(page);
   const confirmation = answerNextConfirmation(page, true);
   await page.locator('#import-file').setInputFiles({ name: 'explicit.txt', mimeType: 'text/plain', buffer: Buffer.from('Explicit import') });
   await confirmation;
@@ -142,7 +142,7 @@ for (const choice of ['keep', 'delete', 'abort'] as const) {
   test(`privacy reconciles the first transaction already started: ${choice} (#268 P0)`, async ({ page, context }) => {
     page.on('dialog', dialog => dialog.accept());
     await page.goto('/editor.html'); await ready(page);
-    const id = await page.locator('#drafts').inputValue();
+    const id = await currentDocumentId(page);
     const other = await context.newPage(); await other.goto('/editor.html?mode=view');
     await expect(other.locator('#editor')).toBeEnabled();
     await holdFirstTransaction(page);
@@ -165,7 +165,7 @@ for (const choice of ['keep', 'delete', 'abort'] as const) {
     if (choice !== 'abort') {
       await expect(dialog).toBeVisible();
       // The original saved signal makes the row visible; Delete must later remove it via its signal.
-      await expect(other.locator(`#drafts option[value="${id}"]`)).toHaveCount(1);
+      await expect(other.locator(`#drafts [role="option"][data-value="${id}"]`)).toHaveCount(1);
       await confirmPrivateSavedCopy(page, choice);
     } else await expect(dialog).toBeHidden();
     await expect(page.locator('#editor')).toBeEditable();
@@ -183,7 +183,7 @@ for (const choice of ['keep', 'delete', 'abort'] as const) {
     } else {
       await expect.poll(async () => JSON.stringify(await traces(page)).includes(id)).toBe(false);
       await noTrace(page, id);
-      await expect(other.locator(`#drafts option[value="${id}"]`)).toHaveCount(0);
+      await expect(other.locator(`#drafts [role="option"][data-value="${id}"]`)).toHaveCount(0);
       await page.reload(); await ready(page);
       await expect(page.locator('#editor')).toHaveValue('');
       expect((await traces(page)).documents).toEqual([]);
@@ -220,7 +220,7 @@ for (const outcome of ['cancel', 'abort', 'commit'] as const) {
   test(`Private session reconciles first save settlement: ${outcome} (#268 P1)`, async ({ page }) => {
     page.on('dialog', dialog => dialog.accept());
     await page.goto('/editor.html'); await ready(page);
-    const id = await page.locator('#drafts').inputValue();
+    const id = await currentDocumentId(page);
     if (outcome === 'cancel') {
       await page.evaluate(() => { (window as unknown as { __typebridgeDelayAfterUpToMs: number }).__typebridgeDelayAfterUpToMs = 1500; });
     } else await holdFirstTransaction(page);

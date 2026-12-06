@@ -2,11 +2,13 @@
  * Document menu (#123, step 3 / #175 step 8): the ▾ button next to the document title
  * opens a panel with search, the document list and New, Import, Export and Delete.
  * Escape, a click outside or an action closes it; Escape and actions return focus to ▾.
- * Picking a document with the pointer closes it; arrow keys in the list keep it open.
+ * Opening a document from the list (click, or Enter/Space on the highlighted row)
+ * closes it; arrow keys in the list only move the highlight (#459).
  */
+import type { DocumentList } from './document-list';
 import { registerEscapeLayer } from './escape-layers';
 
-export function setupDocumentMenu(deps?: {
+export function setupDocumentMenu(list: DocumentList, deps?: {
   /** Re-render the list when the search query changes (#175 step 8). */
   onSearch?: (query: string) => void;
   /** Reload the list from storage when the menu opens (documents made in other windows). */
@@ -14,7 +16,6 @@ export function setupDocumentMenu(deps?: {
 }): void {
   const panel = document.querySelector<HTMLElement>('#doc-menu')!;
   const button = document.querySelector<HTMLButtonElement>('#doc-menu-open')!;
-  const list = document.querySelector<HTMLSelectElement>('#drafts')!;
   const search = document.querySelector<HTMLInputElement>('#doc-search');
   const fit = (): void => {
     if (panel.hidden) return;
@@ -68,18 +69,20 @@ export function setupDocumentMenu(deps?: {
     const action = (event.target as Element | null)?.closest<HTMLButtonElement>('.doc-actions button');
     if (action && !bound.has(action)) close(true);
   }, true);
-  let pointerPick = false;
-  list.addEventListener('pointerdown', () => { pointerPick = true; });
-  list.addEventListener('keydown', () => { pointerPick = false; });
-  list.addEventListener('change', () => {
+  list.element.addEventListener('change', () => {
     // Close after every other change listener has read the picked value: close()
     // clears the search, and the re-render resets the list to the current document.
-    if (pointerPick) setTimeout(() => { close(false); }, 0);
-    pointerPick = false;
+    // A keyboard pick gives focus back to ▾ (the opener may then move it to the editor).
+    const keyboard = list.pickSource === 'keyboard';
+    setTimeout(() => { close(keyboard); }, 0);
   });
-  search?.addEventListener('input', () => { deps?.onSearch?.(search.value); });
+  search?.addEventListener('input', () => {
+    deps?.onSearch?.(search.value);
+    // A query highlights its best (first) match; ↓ or Enter then lands on it.
+    if (search.value.trim()) list.activateFirst();
+  });
   search?.addEventListener('keydown', event => {
-    if (event.key === 'ArrowDown' || event.key === 'Enter') {
+    if ((event.key === 'ArrowDown' || event.key === 'Enter') && !list.disabled) {
       event.preventDefault();
       list.focus();
     }

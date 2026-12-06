@@ -1,5 +1,5 @@
 import { DATABASE_VERSION } from '../src/editor/indexeddb';
-import { answerNextConfirmation } from './settings-helpers';
+import { answerNextConfirmation, currentDocumentId } from './settings-helpers';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { documentAction, openSettings, selectDocument, setAutosave, setPrivateSession } from './settings-helpers';
 import { PRIVATE_SWITCH_SAVE_FAILED } from '../src/editor/privacy';
@@ -717,7 +717,7 @@ async function prepareConflict(page: Page, context: BrowserContext, withTargetDr
     await field.fill('Целевой черновик');
     await page.clock.runFor(400);
     await expect(status(page)).toHaveText('Saved locally');
-    targetId = await page.locator('#drafts').inputValue();
+    targetId = await currentDocumentId(page);
     await documentAction(page, '#new-draft');
     await expect(field).toHaveValue('');
   }
@@ -1055,7 +1055,7 @@ test('a second identical conflict copy re-announces and keeps a space before sav
 
 test('a second switch-time conflict with the same wording is announced again (#97)', async ({ page, context }) => {
   const { field, targetId } = await prepareConflict(page, context, true);
-  const sourceId = await page.locator('#drafts').inputValue();
+  const sourceId = await currentDocumentId(page);
   await field.press('End');
   await field.pressSequentially(' — правка');
   await selectDocument(page, targetId);

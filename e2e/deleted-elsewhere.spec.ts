@@ -1,5 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { documentAction } from './settings-helpers';
+import { documentAction, pickDocumentRow } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
 
 /**
@@ -75,9 +75,8 @@ test('Delete warns when the document is open in another host window', async ({ p
   const second = page.frameLocator('.host-window[data-window-id="w2"] iframe');
   await expect(second.locator('#editor')).toBeEnabled({ timeout: 30_000 });
   await second.getByRole('button', { name: 'Documents', exact: true }).click();
-  const value = await second.locator('#drafts option', { hasText: 'общий' }).getAttribute('value');
-  await second.locator('#drafts').dispatchEvent('pointerdown');
-  await second.locator('#drafts').selectOption(value!);
+  const value = await second.locator('#drafts [role="option"]', { hasText: 'общий' }).getAttribute('data-value');
+  await pickDocumentRow(second, value!);
   await expect(second.locator('#editor')).toHaveValue('общий');
 
   await main.getByRole('button', { name: 'Documents', exact: true }).click();
@@ -127,9 +126,8 @@ test('several keys typed in a host title during Keep are applied in order', asyn
   const second = page.frameLocator('.host-window[data-window-id="w2"] iframe');
   await expect(second.locator('#editor')).toBeEnabled({ timeout: 30_000 });
   await second.getByRole('button', { name: 'Documents', exact: true }).click();
-  const value = await second.locator('#drafts option', { hasText: 'общий' }).getAttribute('value');
-  await second.locator('#drafts').dispatchEvent('pointerdown');
-  await second.locator('#drafts').selectOption(value!);
+  const value = await second.locator('#drafts [role="option"]', { hasText: 'общий' }).getAttribute('data-value');
+  await pickDocumentRow(second, value!);
   await expect(second.locator('#editor')).toHaveValue('общий');
   await main.getByRole('button', { name: 'Documents', exact: true }).click();
   await main.locator('#delete-draft').click();

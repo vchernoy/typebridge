@@ -65,7 +65,7 @@ test('exports a Unicode draft and imports a JSON draft as a new document', async
   await expect(field).toHaveValue('Импортировано 🙂');
   await page.reload();
   await expect(field).toHaveValue('Импортировано 🙂');
-  await expect(page.locator('#drafts option')).toHaveCount(2);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(2);
 });
 
 test('word statistics count Cyrillic, Latin, punctuation and update on undo', async ({ page }) => {

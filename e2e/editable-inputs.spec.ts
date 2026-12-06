@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { setAutosave, selectDocument, documentAction } from './settings-helpers';
+import { setAutosave, selectDocument, documentAction, currentDocumentId } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
 const source = '# Calc\n\n```calc\ninput x = 2 in 0..10\ninput seed = 3\ny = x + seed\n```\n\n:input[x] :value[y]\n';
 async function makeDocument(page: Page) {
@@ -7,7 +7,7 @@ async function makeDocument(page: Page) {
   await page.locator('#editor').fill(source);
   await page.locator('#doc-menu-open').click(); await page.locator('#document-format').selectOption('markdown'); await page.locator('#doc-menu-open').click();
   await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  return page.locator('#drafts').inputValue();
+  return currentDocumentId(page);
 }
 async function preview(page: Page) {
   await page.locator('#document-view-preview').click(); await expect(page.locator('#rendered-document .active-doc')).toBeVisible();
@@ -97,7 +97,7 @@ test('clear-document removes only the editable sidecar atomically with its sourc
   await page.locator('#document-view-edit').click();
   await page.locator('#doc-menu-open').click(); await page.locator('#clear-document-data').click();
   await page.getByRole('dialog', {name:'Clear this document’s saved data?'}).getByRole('button', {name:'Clear saved data', exact:true}).click();
-  await expect.poll(() => page.locator('#drafts').inputValue()).not.toBe(id);
+  await expect.poll(() => currentDocumentId(page)).not.toBe(id);
   expect(await states(page)).toEqual([]);
 });
 
@@ -120,7 +120,7 @@ test('identical source under another editable ID does not inherit inputs', async
   const first=await makeDocument(page);await preview(page);await input(page).fill('5');await expect(status(page)).toHaveText('Inputs saved on this device.');
   await page.locator('#document-view-edit').click();await page.locator('#doc-menu-open').click();await page.locator('#new-draft').click();
   await page.locator('#editor').fill(source);await page.locator('#doc-menu-open').click();await page.locator('#document-format').selectOption('markdown');await page.locator('#doc-menu-open').click();
-  await expect(page.locator('#save-indicator')).toHaveText('Saved');const second=await page.locator('#drafts').inputValue();expect(second).not.toBe(first);
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');const second=await currentDocumentId(page);expect(second).not.toBe(first);
   await preview(page);await expect(input(page)).toHaveValue('2');await input(page).fill('7');await expect(status(page)).toHaveText('Inputs saved on this device.');
   expect(await states(page)).toEqual(expect.arrayContaining([expect.objectContaining({id:'editable:'+first,inputs:[['x',5],['seed',3]]}),expect.objectContaining({id:'editable:'+second,inputs:[['x',7],['seed',3]]})]));
 });
@@ -139,7 +139,7 @@ test('pending CAS baseline survives real owner handoff, repeated remounts and lo
   const id = await makeDocument(page); await preview(page);
   await page.clock.install({time:new Date('2026-11-17T05:00:00Z')}); await page.clock.pauseAt(new Date('2026-11-17T05:00:01Z'));
   await input(page).fill('5'); await page.locator('#document-view-edit').click();
-  await documentAction(page,'#new-draft'); await expect(page.locator('#drafts')).not.toHaveValue(id);
+  await documentAction(page,'#new-draft'); await expect.poll(() => currentDocumentId(page)).not.toBe(id);
   const other = await context.newPage(); await other.goto('/editor.html?doc='+id);
   await expect(other.locator('#editor')).toBeEditable(); await other.locator('#document-view-preview').click(); await other.clock.runFor(150); await expect(input(other)).toBeVisible();
   await input(other).fill('9'); await other.clock.runFor(1000); await expect(status(other)).toHaveText('Inputs saved on this device.');
@@ -163,7 +163,7 @@ for (const completion of ['release','timeout'] as const) test(`late public prepa
   const first = await makeDocument(page);
   await documentAction(page,'#new-draft'); await page.locator('#editor').fill(source.replace('input x = 2','input x = 8'));
   await page.locator('#doc-menu-open').click(); await page.locator('#document-format').selectOption('markdown'); await page.locator('#doc-menu-open').click();
-  await expect(page.locator('#save-indicator')).toHaveText('Saved'); const second = await page.locator('#drafts').inputValue();
+  await expect(page.locator('#save-indicator')).toHaveText('Saved'); const second = await currentDocumentId(page);
   await setAutosave(page,false); await preview(page); await input(page).fill('6'); await page.locator('#document-view-edit').click();
   await selectDocument(page,first);
   await page.evaluate(id => {
@@ -308,7 +308,7 @@ test('editor shares a fixed input snapshot and Edit initializes only new copies'
     await expect(copiedInput).toHaveValue('2');
     await expect(editor.locator('#editable-input-status')).toHaveText('Inputs saved on this device.');
 
-    const copyId = await editor.locator('#drafts').inputValue();
+    const copyId = await currentDocumentId(editor);
     await recipient.goto(snapshotLink);
     await expect(recipient.locator('#edit-copy')).toBeVisible();
     // Model an unowned copy explicitly. Navigation can leave a stale ownership

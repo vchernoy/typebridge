@@ -17,10 +17,10 @@ for (const saved of [false, true]) for (const delay of [0, 800]) {
     await expect(page.locator('#status')).toHaveText('Document deleted');
     await page.waitForTimeout(600);
     await expect(editor).toHaveValue('');
-    await expect(page.locator('#drafts option')).toHaveCount(1);
+    await expect(page.locator('#drafts [role="option"]')).toHaveCount(1);
     await page.reload();
     await expect(editor).toHaveValue('');
-    await expect(page.locator('#drafts option')).toHaveCount(1);
+    await expect(page.locator('#drafts [role="option"]')).toHaveCount(1);
   });
 }
 
@@ -100,7 +100,7 @@ test('stale deletion retries saving pending edits as a conflict copy', async ({ 
   await expect(page.locator('#status-line')).toContainText('conflict copy');
   await page.reload();
   await expect(editor).toHaveValue('Важная правка первой вкладки 🙂');
-  await expect(page.locator('#drafts option')).toHaveCount(2);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(2);
 });
 
 test('selecting current draft preserves pending text and undo history', async ({ page }) => {

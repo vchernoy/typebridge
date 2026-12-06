@@ -1,4 +1,5 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
+import { pickDocumentRow } from './settings-helpers';
 
 /**
  * Same document in two host windows: the window that is not editing looks like a normal
@@ -19,10 +20,9 @@ async function openSameDocument(page: Page): Promise<{ a: FrameLocator; b: Frame
   const b = page.frameLocator('.host-window[data-window-id="w2"] iframe');
   await expect(b.locator('#editor')).toBeEnabled({ timeout: 30_000 });
   await b.getByRole('button', { name: 'Documents', exact: true }).click();
-  const value = await b.locator('#drafts option', { hasText: 'общий текст' }).getAttribute('value');
+  const value = await b.locator('#drafts [role="option"]', { hasText: 'общий текст' }).getAttribute('data-value');
   // Pointer pick (WebKit cannot click <option> rows in a list box).
-  await b.locator('#drafts').dispatchEvent('pointerdown');
-  await b.locator('#drafts').selectOption(value!);
+  await pickDocumentRow(b, value!);
   await expect(b.locator('#editor')).toHaveValue('общий текст');
   return { a, b };
 }

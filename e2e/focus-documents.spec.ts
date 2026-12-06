@@ -1,4 +1,4 @@
-import { answerNextConfirmation } from './settings-helpers';
+import { answerNextConfirmation, currentDocumentId } from './settings-helpers';
 import { expect, test, type Page } from '@playwright/test';
 import { documentAction, openDocuments, selectDocument, setAutosave } from './settings-helpers';
 
@@ -8,7 +8,7 @@ async function twoDocuments(page: Page): Promise<string> {
   await page.locator('#editor').fill('Первый текст');
   await page.locator('#draft-title').fill('Длинное название документа '.repeat(8));
   await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  const first = await page.locator('#drafts').inputValue();
+  const first = await currentDocumentId(page);
   await documentAction(page, '#new-draft');
   await expect(page.locator('#editor')).toHaveValue('');
   await page.locator('#editor').fill('Второй текст');
@@ -45,7 +45,7 @@ for (const width of [390, 1280]) {
     // Rename in place.
     await title.fill('Новое имя');
     await expect(page.locator('#save-indicator')).toHaveText('Saved');
-    await expect(page.locator('#drafts option', { hasText: 'Новое имя' })).toHaveCount(1);
+    await expect(page.locator('#drafts [role="option"]', { hasText: 'Новое имя' })).toHaveCount(1);
     // Switch documents from the ▾ menu, staying in Focus mode.
     await selectDocument(page, first);
     await expect(page.locator('#editor')).toHaveValue('Первый текст');
@@ -70,21 +70,21 @@ for (const width of [390, 1280]) {
     await expect(page.locator('#editor')).toHaveValue('');
     await expect(title).toHaveValue(/Untitled document( \d+)?/);
     await expect(page.locator('body')).toHaveClass(/focus-mode/);
-    await expect(page.locator('#drafts option')).toHaveCount(3);
+    await expect(page.locator('#drafts [role="option"]')).toHaveCount(3);
   });
 }
 
 test('canceling a document switch in Focus mode keeps unsaved text (#104)', async ({ page }) => {
   const first = await twoDocuments(page);
   await setAutosave(page, false);
-  const second = await page.locator('#drafts').inputValue();
+  const second = await currentDocumentId(page);
   await page.locator('#focus-mode').click();
   await page.locator('#editor').fill('Не сохранено');
   const dialog = answerNextConfirmation(page, false);
   const switching = selectDocument(page, first);
   await dialog;
   await switching;
-  await expect(page.locator('#drafts')).toHaveValue(second);
+  await expect.poll(() => currentDocumentId(page)).toBe(second);
   await expect(page.locator('#editor')).toHaveValue('Не сохранено');
   await expect(page.locator('body')).toHaveClass(/focus-mode/);
 });

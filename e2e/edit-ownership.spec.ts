@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { confirmPrivateSavedCopy, documentAction, selectDocument, setAutosave } from './settings-helpers';
+import { confirmPrivateSavedCopy, documentAction, selectDocument, setAutosave, currentDocumentId } from './settings-helpers';
 import { claimFenceElsewhere, heldEditLocks, readOwnership, readStoredDocs, writeForeignRevision } from './storage-helpers';
 
 // Single editing owner per document (#159 W4): Web Lock + IndexedDB fence.
@@ -316,9 +316,7 @@ test('document switch waits for the private-toggle gate before changing document
   await expect.poll(() => page.evaluate(() => (document.querySelector('#autosave') as HTMLInputElement).disabled)).toBe(true);
   // Queue a switch while going-private owns the gate; it must not apply until the gate ends.
   const switching = page.evaluate(id => new Promise<void>(resolve => {
-    const select = document.querySelector<HTMLSelectElement>('#drafts')!;
-    select.value = id;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector<HTMLElement>(`#drafts [role="option"][data-value="${id}"]`)!.click();
     queueMicrotask(() => resolve());
   }), first);
   await switching;
@@ -627,7 +625,7 @@ test('Edit-here cleanup cannot discard a replacement document (#284)', async ({ 
   await setAutosave(page, false);
   await page.locator('#editor').fill('Replacement private edits');
   await page.clock.runFor(2_000);
-  await expect(page.locator('#drafts')).toHaveValue(replacementId);
+  await expect.poll(() => currentDocumentId(page)).toBe(replacementId);
   await expect(page.locator('#editor')).toHaveValue('Replacement private edits');
   await expect(page.locator('#save-indicator')).toHaveText('Not saved');
   const rows = await readStoredDocs(page);

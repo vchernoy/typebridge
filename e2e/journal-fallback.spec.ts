@@ -266,7 +266,7 @@ test('switch discard clears change-log so salvage cannot revive (#254)', async (
   await field.press('End');
   await page.keyboard.type(' with log');
   await expect(page.locator('#status')).toContainText('Saved locally');
-  const firstDocId = await page.locator('#drafts option:checked').getAttribute('value');
+  const firstDocId = await page.locator('#drafts [aria-selected="true"]').getAttribute('data-value');
   expect(firstDocId).toBeTruthy();
 
   await setAutosave(page, false);
@@ -308,7 +308,7 @@ test('switch discard cancels when typing during discard hold (#254)', async ({ p
   await expect(field).toBeEnabled();
   await field.fill('Hold queue base');
   await expect(page.locator('#status')).toContainText('Saved locally');
-  const docId = await page.locator('#drafts option:checked').getAttribute('value');
+  const docId = await page.locator('#drafts [aria-selected="true"]').getAttribute('data-value');
   expect(docId).toBeTruthy();
 
   await setAutosave(page, false);
@@ -332,7 +332,7 @@ test('switch discard cancels when typing during discard hold (#254)', async ({ p
   await expect.poll(async () => {
     if (Date.now() - discardStarted < 2_400) return 'holding';
     const value = await field.inputValue();
-    const id = await page.locator('#drafts option:checked').getAttribute('value');
+    const id = await page.locator('#drafts [aria-selected="true"]').getAttribute('data-value');
     return value === 'Hold queue base!99' && id === docId ? 'kept' : `lost:${id}:${value}`;
   }, { timeout: 8_000 }).toBe('kept');
 });

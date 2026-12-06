@@ -12,7 +12,7 @@ test('a stale tab saves a visible conflict copy without overwriting the newer dr
   await writeForeignRevision(page, { text: 'Новое содержание' }, id);
   await page.locator('#editor').fill('Другой вариант 🙂');
   await expect(page.locator('#status-line')).toContainText('conflict copy');
-  await expect(page.locator('#drafts option')).toHaveCount(2);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(2);
   await page.reload();
   await expect(page.locator('#editor')).toHaveValue('Другой вариант 🙂');
   expect((await readStoredDocs(page)).find(row => row.id === id)?.text).toBe('Новое содержание');
@@ -38,7 +38,8 @@ test('switching immediately after typing saves the previous document', async ({ 
   await page.locator('#editor').fill('Быстрый набор 🙂');
   await documentAction(page, '#new-draft');
   await expect(page.locator('#editor')).toHaveValue('');
-  await selectDocument(page, { label: 'Untitled document' });
+  // The list names a still-untitled document by its first line (#459).
+  await selectDocument(page, { label: 'Быстрый набор 🙂' });
   await expect(page.locator('#editor')).toHaveValue('Быстрый набор 🙂');
 });
 
@@ -114,7 +115,7 @@ test('old localStorage drafts are ignored and left untouched while IndexedDB sav
   await expect(other.locator('#editor')).toBeEnabled();
   const changed = '[{"id":"other","title":"Old tab","text":"Ignored","updatedAt":2}]';
   await other.evaluate(raw => localStorage.setItem('typebridge.drafts.v1', raw), changed);
-  await expect(page.locator('#drafts option')).toHaveCount(1);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(1);
   await expect(field).toHaveValue('Новый пост 🙂\nВторая строка');
   await page.reload();
   await expect(field).toHaveValue('Новый пост 🙂\nВторая строка');
@@ -270,6 +271,6 @@ test('reload recovery preserves another tab’s newer revision', async ({ page }
   await page.reload();
   await expect(field).toHaveValue('Несохранённый вариант 🙂');
   await expect(page.locator('#status-line')).toContainText('conflict copy');
-  await expect(page.locator('#drafts option')).toHaveCount(2);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(2);
   expect((await readStoredDocs(page)).find(row => row.id === pending.id)?.text).toBe('Новая версия другой вкладки');
 });

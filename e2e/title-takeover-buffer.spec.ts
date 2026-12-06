@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { pickDocumentRow } from './settings-helpers';
 
 /**
  * #197: typing or pasting into the title of a window that is not editing starts the
@@ -126,9 +127,8 @@ test('typing into a host window title during a slow takeover keeps every key', a
   const b = page.frameLocator('.host-window[data-window-id="w2"] iframe');
   await expect(b.locator('#editor')).toBeEnabled({ timeout: 30_000 });
   await b.getByRole('button', { name: 'Documents', exact: true }).click();
-  const value = await b.locator('#drafts option', { hasText: 'общий' }).getAttribute('value');
-  await b.locator('#drafts').dispatchEvent('pointerdown');
-  await b.locator('#drafts').selectOption(value!);
+  const value = await b.locator('#drafts [role="option"]', { hasText: 'общий' }).getAttribute('data-value');
+  await pickDocumentRow(b, value!);
   await expect(b.locator('html')).toHaveAttribute('data-role', 'reader');
   await page.locator('.host-window[data-window-id="w2"] iframe').evaluate((el: HTMLIFrameElement) => {
     (el.contentWindow as Window & { __typebridgeDelayAcquireMs?: number }).__typebridgeDelayAcquireMs = 800;
@@ -158,9 +158,8 @@ test('Rename then typing at once in a host window that is not editing replaces t
   const b = page.frameLocator('.host-window[data-window-id="w2"] iframe');
   await expect(b.locator('#editor')).toBeEnabled({ timeout: 30_000 });
   await b.getByRole('button', { name: 'Documents', exact: true }).click();
-  const value = await b.locator('#drafts option', { hasText: 'общий' }).getAttribute('value');
-  await b.locator('#drafts').dispatchEvent('pointerdown');
-  await b.locator('#drafts').selectOption(value!);
+  const value = await b.locator('#drafts [role="option"]', { hasText: 'общий' }).getAttribute('data-value');
+  await pickDocumentRow(b, value!);
   await expect(b.locator('html')).toHaveAttribute('data-role', 'reader');
   await page.locator('.host-window[data-window-id="w2"] iframe').evaluate((el: HTMLIFrameElement) => {
     (el.contentWindow as Window & { __typebridgeDelayAcquireMs?: number }).__typebridgeDelayAcquireMs = 800;

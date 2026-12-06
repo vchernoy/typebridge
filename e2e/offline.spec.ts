@@ -23,7 +23,7 @@ test('reopens the editor and restores a saved Russian draft after offline refres
     const diagnostics = await page.evaluate(async () => ({
       controller: !!navigator.serviceWorker.controller,
       activeDraft: sessionStorage.getItem('typebridge.activeDraft.v1'),
-      draftCount: document.querySelectorAll('#drafts option').length,
+      draftCount: document.querySelectorAll('#drafts [role="option"]').length,
       resources: performance.getEntriesByType('resource').map(entry => entry.name),
       cacheNames: await caches.keys(),
       entries: await Promise.all((await caches.keys()).map(async name => ({ name, requests: (await (await caches.open(name)).keys()).map(request => request.url) }))),

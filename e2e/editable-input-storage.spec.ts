@@ -3,6 +3,7 @@ import { build } from 'vite';
 import { resolve } from 'node:path';
 import type { openEditableInputs } from '../src/editor/editable-input-state';
 import type * as DocumentStore from '../src/editor/indexeddb';
+import { currentDocumentId } from './settings-helpers';
 let bundle: string | undefined;
 async function fixture() {
   if (bundle) return bundle;
@@ -12,7 +13,7 @@ async function fixture() {
 }
 for (const operation of ['source-owner','private','cancel-put','delete','cas','stale-base','policy-epoch','capability'] as const) test(`editable sidecar transaction guards: ${operation}`, async ({page}) => {
   await page.goto('/editor.html'); await expect(page.locator('#editor')).toBeEnabled(); await page.locator('#editor').fill('Guard fixture'); await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  const id = await page.locator('#drafts').inputValue(); await page.addScriptTag({content:await fixture()});
+  const id = await currentDocumentId(page); await page.addScriptTag({content:await fixture()});
   const result = await page.evaluate(async ({id,operation}) => {
     const api = (window as unknown as {EditableStoreFixture:{openEditableInputs:typeof openEditableInputs}}).EditableStoreFixture;
     const db = await new Promise<IDBDatabase>(resolve => {const r=indexedDB.open('typebridge');r.onsuccess=()=>resolve(r.result);});
@@ -46,7 +47,7 @@ for (const operation of ['source-owner','private','cancel-put','delete','cas','s
 
 for(const operation of ['flag-only-privacy-cycle','delete-recreate'] as const) test(`input generation rejects retired handles after ${operation}`, async ({page})=>{
   await page.goto('/editor.html');await expect(page.locator('#editor')).toBeEnabled();await page.locator('#editor').fill('Generation fixture');await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  const id=await page.locator('#drafts').inputValue();await page.addScriptTag({content:await fixture()});
+  const id=await currentDocumentId(page);await page.addScriptTag({content:await fixture()});
   const result=await page.evaluate(async({id,operation})=>{
     const api=(window as unknown as {EditableStoreFixture:{openEditableInputs:typeof openEditableInputs}&typeof DocumentStore}).EditableStoreFixture;
     const db=await new Promise<IDBDatabase>(resolve=>{const r=indexedDB.open('typebridge');r.onsuccess=()=>resolve(r.result);});

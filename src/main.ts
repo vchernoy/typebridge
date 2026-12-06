@@ -39,7 +39,7 @@ import { documentFormat, type DocumentFormat } from './editor/document-fields';
 import { createHeldEdits } from './view/held-edits';
 import { discardForHandoff } from './view/handoff-discard';
 import { installEmbedHooks } from './view/embed-hooks';
-import { draftMatchesQuery, draftPickerLabel } from './editor/draft-list';
+import { draftBadges, draftEditedLabel, draftListName, draftMatchesQuery, draftTextPreview } from './editor/draft-list';
 import {
   ACTIVE_DRAFT_KEY_BASE,
   AUTOSAVE_PREF_KEY,
@@ -73,6 +73,7 @@ import { setupSearch } from './ui/search';
 import { setupRules } from './ui/rules';
 import { setupTransliteration } from './ui/transliteration';
 import { openSettingsTo, setupSettings } from './ui/settings';
+import { DocumentList } from './ui/document-list';
 import { setupDocumentMenu } from './ui/document-menu';
 import { setupMoreMenu } from './ui/more-menu';
 import { installEscapeLayers, registerEscapeLayer } from './ui/escape-layers';
@@ -230,7 +231,9 @@ if (!embedded && import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUN
 let docSearchQuery = '';
 setupSharedLibrary(() => state.db);
 setupRememberSharedPreference();
-setupDocumentMenu({
+// One document list, in the ▾ menu; Focus mode shows the same title bar (#104, #459).
+const draftSelect = new DocumentList(document.querySelector<HTMLElement>('#drafts')!);
+setupDocumentMenu(draftSelect, {
   onSearch: query => {
     docSearchQuery = query;
     renderDrafts();
@@ -485,9 +488,6 @@ const resetRules = setupRules(
   { prefsOrigin },
 );
 
-const draftSelect = document.querySelector<HTMLSelectElement>('#drafts')!;
-// One document list, in the ▾ menu; Focus mode shows the same title bar (#104).
-const documentPickers = [draftSelect];
 const draftTitle = document.querySelector<HTMLInputElement>('#draft-title')!;
 // The draft title follows the global transliteration mode and rules (#89).
 const titleEditor = new Editor(draftTitle);
@@ -641,33 +641,33 @@ function renderDrafts(): void {
   const visibleBase = state.viewMissing || state.drafts.some(d => d.id === state.active.id) ? state.drafts : [state.active, ...state.drafts];
   const displayTitle = draftTitle.value.trim() || UNTITLED_TITLE;
   const elsewhere = openDocumentIdsElsewhere();
-  const visible = visibleBase.filter(draft => draftMatchesQuery({
-    title: draft.id === state.active.id ? displayTitle : draft.title,
-    text: draft.id === state.active.id ? field.value : draft.text,
-    query: docSearchQuery,
+  const visible = visibleBase.filter(draft => {
+    const isCurrent = draft.id === state.active.id;
+    const title = isCurrent ? displayTitle : draft.title;
+    const text = isCurrent ? field.value : draft.text;
+    return draftMatchesQuery({
+      title, text, query: docSearchQuery,
+      name: draftListName({ title, text, format: documentFormat(isCurrent ? state.active : draft) }),
+    });
+  });
+  const now = Date.now();
+  const privateCurrent = state.storageCleared || newPrivateDocument(state.active);
+  draftSelect.setRows(visible.map(draft => {
+    const isCurrent = draft.id === state.active.id;
+    const unsaved = isCurrent && workspace.dirty();
+    const text = isCurrent ? field.value : draft.text;
+    const updatedAt = unsaved ? now : draft.updatedAt;
+    return {
+      id: draft.id,
+      name: draftListName({ title: isCurrent ? displayTitle : draft.title, text, format: documentFormat(isCurrent ? state.active : draft) }),
+      preview: draftTextPreview(text, 120),
+      edited: draftEditedLabel(updatedAt, now),
+      editedTitle: Number.isFinite(updatedAt) && updatedAt > 0 ? new Date(updatedAt).toLocaleString() : '',
+      current: isCurrent,
+      badges: draftBadges({ unsaved, openElsewhere: elsewhere.has(draft.id), privateNotSaved: isCurrent && privateCurrent }),
+    };
   }));
-  for (const picker of documentPickers) {
-    picker.replaceChildren();
-    for (const draft of visible) {
-      const option = document.createElement('option');
-      option.value = draft.id;
-      const isCurrent = draft.id === state.active.id;
-      option.textContent = draftPickerLabel({
-        savedTitle: draft.title,
-        displayTitle,
-        isCurrent,
-        unsaved: isCurrent && workspace.dirty(),
-        text: isCurrent ? field.value : draft.text,
-        updatedAt: isCurrent ? (workspace.dirty() ? Date.now() : draft.updatedAt) : draft.updatedAt,
-        openElsewhere: elsewhere.has(draft.id),
-      });
-      if (isCurrent && (state.storageCleared || newPrivateDocument(state.active))) option.textContent += ' · Private · Not saved';
-      picker.append(option);
-    }
-    picker.value = state.viewMissing ? '' : state.active.id;
-  }
-  // Shown as a list inside the document menu: at least two rows, at most eight.
-  draftSelect.size = Math.min(8, Math.max(2, draftSelect.options.length || 2));
+  draftSelect.value = state.viewMissing ? '' : state.active.id;
 }
 async function refreshDrafts(): Promise<void> {
   const delayMs = testKnob('__typebridgeDelayRefreshMs');
@@ -969,9 +969,20 @@ const documents = createDocumentActions(state, statusLine, {
 });
 const switchDraft = documents.switchDraft;
 document.querySelector<HTMLButtonElement>('#new-draft')!.addEventListener('click', () => { void switchDraft(); });
-for (const picker of documentPickers) {
-  picker.addEventListener('change', () => { void (viewMode ? viewer.open(picker.value) : switchDraft(picker.value)); });
-}
+draftSelect.onChange(id => {
+  const keyboard = draftSelect.pickSource === 'keyboard';
+  void Promise.resolve(viewMode ? viewer.open(id) : switchDraft(id)).finally(() => {
+    // A keyboard pick returns focus to ▾ as the panel closes (a task after this change);
+    // once the document is open, continue in its text when it is shown (#459).
+    if (keyboard) {
+      setTimeout(() => {
+        if (document.activeElement === document.querySelector('#doc-menu-open') && !field.disabled && field.getClientRects().length) {
+          field.focus({ preventScroll: true });
+        }
+      }, 0);
+    }
+  });
+});
 draftTitle.addEventListener('blur', () => { heldEdits.selectTitleWhenEditable(false); });
 // Documents → Rename…: in a host window the title lives in the window's title bar.
 document.querySelector<HTMLButtonElement>('#rename-draft')!.addEventListener('click', () => {

@@ -272,7 +272,7 @@ test('autosave restores text after reload and opens latest draft in a new tab', 
   await expect(second.locator('#status')).toContainText('Saved locally');
   await page.reload();
   await expect(field).toHaveValue('привет');
-  await expect(page.locator('#drafts option')).toHaveCount(2);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(2);
   await second.close();
 });
 

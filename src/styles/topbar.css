@@ -285,6 +285,133 @@
   color: inherit;
   font: inherit;
 }
+/* Documents list (#459): two-line rows, at most about eight visible, then the list scrolls. */
+.doc-list {
+  --doc-row-height: 3.3rem;
+  min-width: 0;
+  min-height: calc(var(--doc-row-height) + 8px);
+  max-height: calc(8 * var(--doc-row-height) + 8px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+.doc-list:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+/* With rows, the ring sits on the highlighted row instead (one ring, not two). */
+.doc-list:focus-visible:has(.doc-row[data-active]) {
+  outline: none;
+  border-color: var(--focus);
+}
+.doc-list[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.doc-list[aria-disabled="true"] .doc-row {
+  pointer-events: none;
+}
+.doc-row {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  min-height: var(--doc-row-height);
+  box-sizing: border-box;
+  align-content: center;
+  padding: 5px 8px 5px 10px;
+  border-left: 4px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.3;
+}
+.doc-row + .doc-row {
+  margin-top: 1px;
+}
+.doc-row:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.doc-row[aria-current="true"] {
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+/* The highlighted row shows a focus ring while the list has keyboard focus. */
+.doc-list:focus .doc-row[data-active] {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.doc-list:focus:not(:focus-visible) .doc-row[data-active] {
+  outline-style: dotted;
+}
+.doc-row-head,
+.doc-row-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.doc-row-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 650;
+}
+.doc-row-badge {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.doc-row-meta {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.doc-row-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doc-row-time {
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (forced-colors: active) {
+  .doc-row[aria-current="true"] {
+    border-left-color: Highlight;
+  }
+  .doc-row[aria-selected="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .doc-row[aria-selected="true"] :is(.doc-row-meta, .doc-row-badge) {
+    color: HighlightText;
+  }
+  .doc-list:focus .doc-row[data-active] {
+    outline-color: CanvasText;
+  }
+  .doc-row[aria-selected="true"][data-active] {
+    outline-color: HighlightText;
+  }
+}
 .doc-actions {
   display: flex;
   flex-wrap: wrap;

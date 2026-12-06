@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { confirmPrivateSavedCopy, documentAction, fillHostEditor, openFind, selectDocument, setAutosave, setPrivateSession } from './settings-helpers';
+import { confirmPrivateSavedCopy, documentAction, fillHostEditor, openFind, selectDocument, setAutosave, setPrivateSession, currentDocumentId, pickDocumentRow } from './settings-helpers';
 import type { StoredDraft } from '../src/editor/indexeddb';
 
 async function ready(page: Page) {
@@ -31,7 +31,7 @@ async function publicDocument(page: Page) {
   await page.locator('#find-text').fill('public find');
   await page.locator('#replace-text').fill('public replace');
   await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  return page.locator('#drafts').inputValue();
+  return currentDocumentId(page);
 }
 
 for (const session of [false, true]) {
@@ -68,7 +68,7 @@ test('switches and reloads restore each field history; Undo stays in the focused
   await page.locator('#draft-title').fill('B title'); await page.locator('#editor').fill('B body');
   await openFind(page); await page.locator('#find-text').fill('B find'); await page.locator('#replace-text').fill('B replace');
   await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  const b = await page.locator('#drafts').inputValue();
+  const b = await currentDocumentId(page);
   await selectDocument(page, a);
   await expect(page.locator('#find-text')).toHaveValue('public find');
   await expect(page.locator('#replace-text')).toHaveValue('public replace');
@@ -127,7 +127,7 @@ test('comparison search stays in memory across saved-version refresh and cannot 
 test('a document switch invalidates private IME snapshots in search histories (#257 2b)', async ({ page }) => {
   const a = await publicDocument(page);
   await documentAction(page, '#new-draft'); await page.locator('#editor').fill('B body');
-  await expect(page.locator('#save-indicator')).toHaveText('Saved'); const b = await page.locator('#drafts').inputValue();
+  await expect(page.locator('#save-indicator')).toHaveText('Saved'); const b = await currentDocumentId(page);
   await selectDocument(page, a); await openFind(page);
   await page.locator('#find-text').fill('query from A');
   await page.locator('#find-text').dispatchEvent('compositionstart');
@@ -218,7 +218,7 @@ test('same-tab private handoff transfers four fields and search histories withou
   await expect(first.locator('#editor')).toBeEnabled();
   await fillHostEditor(first, 'public body'); await fillHostEditor(first, 'public title', '#draft-title');
   await first.locator('#find-open').click(); await first.locator('#find-text').fill('public find');
-  await expect(first.locator('#save-indicator')).toHaveText('Saved'); const id = await first.locator('#drafts').inputValue();
+  await expect(first.locator('#save-indicator')).toHaveText('Saved'); const id = await currentDocumentId(first);
   await first.locator('#autosave').uncheck(); await confirmPrivateSavedCopy(first);
   await fillHostEditor(first, 'SECRET body'); await fillHostEditor(first, 'SECRET title', '#draft-title');
   await first.locator('#find-text').fill('SECRET find'); await first.locator('#replace-text').fill('SECRET replace');
@@ -226,7 +226,7 @@ test('same-tab private handoff transfers four fields and search histories withou
   await page.getByRole('button', { name: 'Tile side by side' }).click();
   const second = page.frameLocator('.host-window[data-window-id="w2"] iframe');
   await expect(second.locator('#editor')).toBeEnabled();
-  await second.locator('#doc-menu-open').click(); await second.locator('#drafts').selectOption(id);
+  await second.locator('#doc-menu-open').click(); await pickDocumentRow(second, id);
   await expect(second.locator('#editor')).toHaveJSProperty('readOnly', true);
   if (await second.locator('#doc-menu').isVisible()) await second.locator('#doc-menu-open').click();
   await second.locator('#editor').click();

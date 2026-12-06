@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { readStoredDocs } from './storage-helpers';
+import { currentDocumentId } from './settings-helpers';
 const source = '```calc\ninput x = 2\ny = x * 3\n```\n\n:input[x] :value[y]\n\n' + 'Long synthetic paragraph.\n\n'.repeat(60) + 'Final visible paragraph.';
 for (const width of [320, 1280]) for (const mode of ['standalone', 'embedded', 'comparison']) {
   test(`Focus keeps rendered content and input panel separate: ${mode} ${width}`, async ({ page }) => {
@@ -8,7 +9,7 @@ for (const width of [320, 1280]) for (const mode of ['standalone', 'embedded', '
     await page.locator('#editor').fill(source);
     await page.locator('#doc-menu-open').click(); await page.locator('#document-format').selectOption('markdown'); await page.locator('#doc-menu-open').click();
     await expect(page.locator('#save-indicator')).toHaveText('Saved');
-    const id = await page.locator('#drafts').inputValue();
+    const id = await currentDocumentId(page);
     if (mode === 'embedded') await page.goto('/?open=' + id);
     if (mode === 'comparison') await page.goto('/editor.html?doc=' + id + '&mode=view');
     const ui = mode === 'embedded' ? page.frameLocator('.host-window[data-window-id="main"] iframe') : page;
@@ -65,7 +66,7 @@ test('loading saved inputs preserves a reader focus move during remount', async 
   await page.locator('#editor').fill(source);
   await page.locator('#doc-menu-open').click(); await page.locator('#document-format').selectOption('markdown'); await page.locator('#doc-menu-open').click();
   await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  const id = await page.locator('#drafts').inputValue();
+  const id = await currentDocumentId(page);
   await page.locator('#document-view-preview').click();
   const input = page.locator('input[data-active-input="x"]'); await expect(input).toHaveValue('2');
   await input.fill('7'); await expect(page.locator('#editable-input-status')).toHaveText('Inputs saved on this device.');
