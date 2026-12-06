@@ -27,7 +27,7 @@ Scope: the layout from #123 and its document/title, typing-mode, save-state, Set
 
 ## Manual checks still pending
 
-- VoiceOver on iPhone Safari: reading/focus order, switch announcement, native document list, Settings, status updates and dialog navigation with the software keyboard.
+- VoiceOver on iPhone Safari: reading/focus order, switch announcement, Documents listbox (#459: options with name, badges, preview and edit time; active row via aria-activedescendant), Settings, status updates and dialog navigation with the software keyboard.
 - NVDA with Firefox/Chrome (or another real screen-reader/browser pair): menu/listbox/dialog semantics and non-duplicated announcements.
 - Actual browser 200% zoom and OS high-contrast themes. CSS viewport and forced-color emulation are useful coverage, not equivalent evidence.
 - Real IME composition, touch resizing, orientation changes and browser/tab-discard recovery on physical devices.
