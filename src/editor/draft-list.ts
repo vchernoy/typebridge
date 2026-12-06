@@ -51,21 +51,33 @@ function capName(text: string): string {
   return flat.length <= NAME_MAX ? flat : `${flat.slice(0, NAME_MAX - 1).trimEnd()}…`;
 }
 
-/** First ATX heading of Markdown text, outside fenced code; '' when there is none. */
+/** First ATX or setext heading outside fenced code; '' when there is none. */
 export function firstMarkdownHeading(text: string): string {
   let fence = '';
+  let paragraph: string[] = [];
   for (const line of text.split(/\r\n|\r|\n/)) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (marker) {
+      paragraph = [];
       if (!fence) fence = marker;
       else if (marker[0] === fence[0] && marker.length >= fence.length) fence = '';
       continue;
     }
     if (fence) continue;
     const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
-    if (!heading) continue;
-    const body = (heading[1] ?? '').replace(/(?:^|[ \t]+)#+$/, '').trim();
-    if (body) return body;
+    if (heading) {
+      const body = (heading[1] ?? '').replace(/(?:^|[ \t]+)#+$/, '').trim();
+      if (body) return body;
+      paragraph = [];
+      continue;
+    }
+    if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) {
+      if (paragraph.length) return paragraph.join(' ');
+      continue;
+    }
+    // Setext underlines apply to a paragraph, not a blank, code, quote or list marker.
+    if (!line.trim() || /^ {0,3}(?:\*{3,}|_{3,})[ \t]*$/.test(line) || /^(?: {4}|\t| {0,3}(?:>|[-+*][ \t]|\d+[.)][ \t]|<))/.test(line)) paragraph = [];
+    else paragraph.push(line.trim());
   }
   return '';
 }

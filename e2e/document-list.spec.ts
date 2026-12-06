@@ -331,3 +331,22 @@ test('a list refresh while moving through the rows keeps the highlight, so Enter
   await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
   await expect(documentRow(page, first)).toHaveAttribute('data-active', 'true');
 });
+
+
+for (const underline of ['===', '---']) test(`setext ${underline} auto-name is display-only and survives reopening`, async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await openDocuments(page);
+  await page.locator('#document-format').selectOption('markdown');
+  const text = `Queue recovery\n${underline}\n\nBody`;
+  const id = await saveText(page, text);
+  await openDocuments(page);
+  await expect(documentRow(page, id).locator('.doc-row-title')).toHaveText('Queue recovery');
+  await documentRow(page, id).click();
+  await expect(page.locator('#draft-title')).toHaveValue('Untitled document');
+  await page.reload();
+  await expect(page.locator('#editor')).toHaveValue(text);
+  await expect(page.locator('#draft-title')).toHaveValue('Untitled document');
+  await openDocuments(page);
+  await expect(documentRow(page, id).locator('.doc-row-title')).toHaveText('Queue recovery');
+});
