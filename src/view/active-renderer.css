@@ -32,6 +32,10 @@
 .active-reading td {
   padding: 0.35rem 0.6rem;
   border: 1px solid var(--border);
+  /* Break cells only at spaces: `anywhere` (inherited from .active-reading) lets a
+     column shrink to one character, splitting numbers like "$10,000" mid-value.
+     Wide tables scroll sideways instead (the table is an overflow-x box). */
+  overflow-wrap: normal;
 }
 .active-reading pre,
 .active-reading math[display="block"],
