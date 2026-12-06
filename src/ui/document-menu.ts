@@ -30,8 +30,10 @@ export function setupDocumentMenu(list: DocumentList, deps?: {
     if (search) {
       search.value = '';
       deps?.onSearch?.('');
+      list.highlightSelected();
       search.focus();
     } else {
+      list.highlightSelected();
       list.focus();
     }
   }

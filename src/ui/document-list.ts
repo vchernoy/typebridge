@@ -57,9 +57,18 @@ export class DocumentList {
   /** The selected (current) document id; '' when none. */
   get value(): string { return this.selected; }
   set value(id: string) {
+    // A re-render (e.g. after an autosave) re-assigns the same id: keep the keyboard highlight then,
+    // so Enter still opens the row the person moved to. Only a new current document moves it.
+    const changed = id !== this.selected;
     this.selected = id;
     for (const row of this.rows) row.setAttribute('aria-selected', String(row.dataset.value === id && id !== ''));
-    if (id && this.rowFor(id)) this.setActive(id, false);
+    if (changed && id && this.rowFor(id)) this.setActive(id, false);
+  }
+
+  /** Move the highlight to the current document (or the first row), e.g. when the menu opens. */
+  highlightSelected(): void {
+    const target = this.selectedOrFirst();
+    if (target) this.setActive(target, false);
   }
 
   get disabled(): boolean { return this.isDisabled; }

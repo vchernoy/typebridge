@@ -308,3 +308,26 @@ test('keyboard navigation keeps the highlighted row visible in a long, scrolling
   for (let i = 0; i < 11; i++) await list.press('ArrowUp');
   await expect.poll(rowVisible).toBe(true);
 });
+
+test('a list refresh while moving through the rows keeps the highlight, so Enter opens that row', async ({ page }) => {
+  const { first, second } = await twoDocuments(page);
+  // Opening the menu reloads the list from storage; delay that refresh so it lands mid-navigation.
+  await page.evaluate(() => { (window as Window & { __typebridgeDelayRefreshMs?: number }).__typebridgeDelayRefreshMs = 900; });
+  await openDocuments(page);
+  const list = page.locator('#drafts');
+  await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
+  await expect(documentRow(page, second)).toHaveAttribute('data-active', 'true');
+  await list.press('ArrowDown');
+  await expect(documentRow(page, first)).toHaveAttribute('data-active', 'true');
+  // The delayed refresh re-renders the rows and re-assigns the current document.
+  await page.waitForTimeout(1200);
+  await expect(documentRow(page, first)).toHaveAttribute('data-active', 'true');
+  await list.press('Enter');
+  await expect(page.locator('#editor')).toHaveValue('первый текст');
+  expect(await currentDocumentId(page)).toBe(first);
+  // Reopening the menu starts the highlight on the (new) open document again.
+  await page.evaluate(() => { (window as Window & { __typebridgeDelayRefreshMs?: number }).__typebridgeDelayRefreshMs = 0; });
+  await openDocuments(page);
+  await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
+  await expect(documentRow(page, first)).toHaveAttribute('data-active', 'true');
+});
