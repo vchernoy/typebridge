@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test';
-import { selectDocument, documentAction } from './settings-helpers';
+import { selectDocument, documentAction, currentDocumentId } from './settings-helpers';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -101,12 +101,12 @@ test('each draft and independent tab keeps its own writing position', async ({ p
   await expect(field).toBeEnabled();
   await field.fill('Первый черновик 🙂');
   await expect(page.locator('#status')).toContainText('Saved locally');
-  const first = await page.locator('#drafts').inputValue();
+  const first = await currentDocumentId(page);
   await field.evaluate((el: HTMLTextAreaElement) => { el.setSelectionRange(3, 7); el.dispatchEvent(new Event('select')); });
   await documentAction(page, '#new-draft');
   await field.fill('Второй черновик');
   await expect(page.locator('#status')).toContainText('Saved locally');
-  const second = await page.locator('#drafts').inputValue();
+  const second = await currentDocumentId(page);
   await field.evaluate((el: HTMLTextAreaElement) => { el.setSelectionRange(5, 5); el.dispatchEvent(new Event('select')); });
   await selectDocument(page, first);
   await expect.poll(() => position(field)).toMatchObject({ start: 3, end: 7 });
@@ -129,7 +129,7 @@ test('stale offsets clamp at Unicode boundaries and corrupt view metadata is ign
   await expect(field).toBeEnabled();
   await field.fill('a🙂');
   await expect(page.locator('#status')).toContainText('Saved locally');
-  const id = await page.locator('#drafts').inputValue();
+  const id = await currentDocumentId(page);
   await page.addInitScript(({ key }) => sessionStorage.setItem(key, JSON.stringify({ start: 2, end: 900, direction: 'backward', scrollTop: 999999, scrollLeft: 0 })), { key: PREFIX + id });
   await page.reload();
   await expect(field).toBeEnabled();
@@ -198,7 +198,7 @@ test('position events batch storage writes and pagehide flushes the latest selec
   expect(await writes()).toBe(0);
   await page.clock.runFor(1);
   expect(await writes()).toBe(1);
-  const id = await page.locator('#drafts').inputValue();
+  const id = await currentDocumentId(page);
   await field.evaluate((area: HTMLTextAreaElement) => {
     area.setSelectionRange(2, 5, 'backward');
     area.dispatchEvent(new Event('select'));
@@ -234,7 +234,7 @@ for (const fail of [false, true]) {
     await expect(field).toBeEnabled();
     await field.fill('Позиция документа');
     await expect(page.locator('#status')).toContainText('Saved locally');
-    const id = await page.locator('#drafts').inputValue();
+    const id = await currentDocumentId(page);
     await field.evaluate((area: HTMLTextAreaElement) => {
       area.setSelectionRange(2, 4, 'backward');
       area.dispatchEvent(new Event('select'));
@@ -259,7 +259,7 @@ for (const fail of [false, true]) {
 test('list refresh prunes obsolete positions without touching another window or viewer (#107)', async ({ page }) => {
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  const current = await page.locator('#drafts').inputValue();
+  const current = await currentDocumentId(page);
   const keys = [PREFIX + current, PREFIX + 'obsolete', PREFIX + 'w:other.obsolete', PREFIX + 'view:obsolete'];
   await page.evaluate(keys => { for (const key of keys) sessionStorage.setItem(key, '{}'); }, keys);
   await page.locator('#doc-menu-open').click();
@@ -291,7 +291,7 @@ for (const viewer of [false, true]) {
     await expect(field).toBeEnabled();
     await field.fill(text);
     await expect(page.locator('#status')).toContainText('Saved locally');
-    const id = await page.locator('#drafts').inputValue();
+    const id = await currentDocumentId(page);
     const prefix = PREFIX + (viewer ? 'view:' : '');
     await page.addInitScript(({ key, stale, other }) => {
       sessionStorage.setItem(key, JSON.stringify({ start: 900, end: 918, direction: 'backward', scrollTop: 450, scrollLeft: 0 }));
@@ -349,7 +349,7 @@ test('startup pruning retains the recovered unsaved public document position (#1
   const field = page.locator('#editor');
   await expect(field).toBeEnabled();
   await expect(field).toHaveValue(text);
-  await expect(page.locator('#drafts')).toHaveValue(id);
+  await expect.poll(() => currentDocumentId(page)).toBe(id);
   await expect.poll(() => position(field)).toMatchObject({ start: 900, end: 918, direction: 'backward', scrollTop: 450 });
   expect(await page.evaluate(key => sessionStorage.getItem(key), PREFIX + id)).not.toBeNull();
 });

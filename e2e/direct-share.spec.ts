@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { decodeSharePayload, sharePayloadFromHash } from '../src/editor/share-link';
+import { currentDocumentId } from './settings-helpers';
 const source = '# Direct share\n\n```calc\ninput x = 2\n```\n\n:input[x]';
 
 test('Documents Tools fits a short phone after format controls wrap', async ({ page }) => {
@@ -59,7 +60,7 @@ for (const comparison of [false, true]) {
     await page.locator('#editor').fill(source);
     await page.locator('#doc-menu-open').click(); await page.locator('#document-format').selectOption('markdown');
     await page.locator('#doc-menu-open').click(); await expect(page.locator('#save-indicator')).toHaveText('Saved');
-    const id = await page.locator('#drafts').inputValue();
+    const id = await currentDocumentId(page);
     const other = await context.newPage(); await other.goto(`/editor.html?doc=${id}${comparison ? '&mode=view' : ''}`);
     await expect(other.locator('#editor')).toHaveAttribute('readonly', '');
     await other.locator('#document-view-preview').click();

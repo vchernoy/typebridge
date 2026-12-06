@@ -28,12 +28,16 @@ test('Documents list shows the on-screen rename with autosave off', async ({ pag
   await page.getByRole('textbox', { name: 'Document title' }).fill('My title');
   await expect(status(page)).toHaveText('Saved locally');
   await openDocuments(page);
-  await expect(page.locator('#drafts option:checked')).toHaveText(/My title \(current\)/);
+  const current = page.locator('#drafts [aria-current="true"]');
+  await expect(current.locator('.doc-row-title')).toHaveText('My title');
+  await expect(current.locator('.doc-row-badge')).toHaveCount(0);
   await setAutosave(page, false);
   await expect(page.locator('#autosave')).toBeEnabled();
   await page.getByRole('textbox', { name: 'Document title' }).fill('New title');
   await openDocuments(page);
-  await expect(page.locator('#drafts option:checked')).toHaveText(/New title \(current, unsaved\)/);
+  await expect(current.locator('.doc-row-title')).toHaveText('New title');
+  await expect(current.locator('.doc-row-badge')).toHaveText(['Unsaved']);
+  await expect(current).toHaveAttribute('aria-label', /^New title, Unsaved, /);
 });
 
 test('private session locks the per-document Autosave checkbox (#257)', async ({ page }) => {

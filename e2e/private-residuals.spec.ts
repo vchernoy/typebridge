@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openFind, setAutosave } from './settings-helpers';
+import { openFind, setAutosave, currentDocumentId } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
 
 for (const channel of [true, false]) {
@@ -10,7 +10,7 @@ for (const channel of [true, false]) {
     await page.locator('#editor').fill('Before deletion');
     await openFind(page); await page.locator('#find-text').fill('saved query');
     await expect(page.locator('#save-indicator')).toHaveText('Saved');
-    const id = await page.locator('#drafts').inputValue();
+    const id = await currentDocumentId(page);
     const viewer = await context.newPage();
     if (!channel) await viewer.addInitScript(() => { Object.defineProperty(window, 'BroadcastChannel', { value: undefined }); });
     await viewer.goto(`/editor.html?doc=${id}&mode=view`);

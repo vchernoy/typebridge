@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { confirmPrivateSavedCopy, documentAction, fillHostEditor, setAutosave, setPrivateSession } from './settings-helpers';
+import { confirmPrivateSavedCopy, documentAction, fillHostEditor, setAutosave, setPrivateSession, currentDocumentId, pickDocumentRow } from './settings-helpers';
 import { PRIVATE_SWITCH_FLAG_FAILED, PRIVATE_SWITCH_SAVE_FAILED } from '../src/editor/privacy';
 import { readStoredDocs } from './storage-helpers';
 
@@ -363,14 +363,13 @@ test('a private document reopens private in a second host window (#257 follow-up
   await a.locator('#autosave').uncheck();
   await confirmPrivateSavedCopy(a, 'keep');
   await expect(a.locator('#private-marker')).toBeVisible();
-  const docId = await a.locator('#drafts').inputValue();
+  const docId = await currentDocumentId(a);
 
   await page.getByRole('button', { name: 'New window' }).click();
   const b = page.frameLocator('.host-window[data-window-id="w2"] iframe');
   await expect(b.locator('#editor')).toBeEnabled({ timeout: 30_000 });
   await b.getByRole('button', { name: 'Documents', exact: true }).click();
-  await b.locator('#drafts').dispatchEvent('pointerdown');
-  await b.locator('#drafts').selectOption(docId);
+  await pickDocumentRow(b, docId);
   await expect(b.locator('#editor')).toHaveValue('Reopen private body');
   await expect(b.locator('#autosave')).not.toBeChecked();
   await expect(b.locator('#private-marker')).toBeVisible();

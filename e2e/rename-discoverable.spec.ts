@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { pickDocumentRow } from './settings-helpers';
 
 /** Renaming is reachable without knowing the title is a text field. */
 
@@ -52,9 +53,8 @@ test('Rename in a window that is not editing selects the whole name once it can 
   const b = page.frameLocator('.host-window[data-window-id="w2"] iframe');
   await expect(b.locator('#editor')).toBeEnabled({ timeout: 30_000 });
   await b.getByRole('button', { name: 'Documents', exact: true }).click();
-  const value = await b.locator('#drafts option', { hasText: 'общий' }).getAttribute('value');
-  await b.locator('#drafts').dispatchEvent('pointerdown');
-  await b.locator('#drafts').selectOption(value!);
+  const value = await b.locator('#drafts [role="option"]', { hasText: 'общий' }).getAttribute('data-value');
+  await pickDocumentRow(b, value!);
   await expect(b.locator('html')).toHaveAttribute('data-role', 'reader');
 
   // The editing window renames without saving yet, so the takeover carries a newer title.

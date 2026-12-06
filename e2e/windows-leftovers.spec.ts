@@ -1,5 +1,5 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
-import { fillHostEditor } from './settings-helpers';
+import { fillHostEditor, pickDocumentRow } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
 
 /** Follow-ups to the movable windows work (#175): naming, Undo takeover, caret keys, F6. */
@@ -23,9 +23,8 @@ async function addWindow(page: Page, id: string): Promise<FrameLocator> {
 
 async function openSameDocument(frame: FrameLocator, text: string): Promise<void> {
   await frame.getByRole('button', { name: 'Documents', exact: true }).click();
-  const value = await frame.locator('#drafts option', { hasText: text }).getAttribute('value');
-  await frame.locator('#drafts').dispatchEvent('pointerdown');
-  await frame.locator('#drafts').selectOption(value!);
+  const value = await frame.locator('#drafts [role="option"]', { hasText: text }).getAttribute('data-value');
+  await pickDocumentRow(frame, value!);
   await expect(frame.locator('#editor')).toHaveValue(text);
 }
 

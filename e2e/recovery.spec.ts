@@ -87,7 +87,7 @@ test('retry after committed recovery with failed journal cleanup does not duplic
   await other.evaluate(() => (window as unknown as { restoreRemove: () => void }).restoreRemove());
   await recover.click();
   await expect(other.locator('#status')).toContainText('Recovered a copy');
-  await expect(other.locator('#drafts option')).toHaveCount(2);
+  await expect(other.locator('#drafts [role="option"]')).toHaveCount(2);
 });
 
 test('immediate reload recovers text after a failed IndexedDB save', async ({ page }) => {
@@ -114,7 +114,7 @@ test('already committed emergency snapshot is removed without a duplicate', asyn
   await page.reload();
   await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('typebridge.recovery.v1.closed.')).length)).toBe(0);
   await expect(page.getByRole('button', { name: /Recover Untitled document/ })).toHaveCount(0);
-  await expect(page.locator('#drafts option')).toHaveCount(1);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(1);
 });
 
 test('confirmed discard removes only the selected unsaved snapshot', async ({ page }) => {
@@ -150,7 +150,7 @@ test('confirmed discard removes only the selected unsaved snapshot', async ({ pa
   expect(await backupText('a')).toBeNull();
   expect(await backupText('b')).toBe('Несохранённый текст b');
   await expect(editor).toHaveValue('Текущий черновик');
-  await expect(page.locator('#drafts option')).toHaveCount(1);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(1);
 });
 
 test('active tab snapshots are not presented as lost; closing exposes them', async ({ page, context }) => {

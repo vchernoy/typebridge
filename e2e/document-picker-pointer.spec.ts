@@ -1,18 +1,15 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
 
 /**
- * Picking a document with a real pointer click must open it. selectOption() skips
- * pointerdown, so the close-and-rerender path that broke picking was never exercised.
+ * Picking a document with a real pointer click must open it, including the
+ * close-and-rerender path that once broke picking.
  */
 
 async function clickOption(scope: Page | FrameLocator, title: string): Promise<void> {
-  const option = scope.locator('#drafts option', { hasText: title });
+  const option = scope.locator('#drafts [role="option"]', { hasText: title });
   await expect(option).toHaveCount(1);
-  const value = await option.getAttribute('value');
-  // A pointer pick: pointerdown on the list, then the selection change. WebKit cannot
-  // click <option> rows in a list box, so send the same two events on every engine.
-  await scope.locator('#drafts').dispatchEvent('pointerdown');
-  await scope.locator('#drafts').selectOption(value!);
+  // A real pointer click on the row (#459: the list is a listbox, not a native <select>).
+  await option.click();
 }
 
 test('clicking a document in the list opens it and Delete removes that document', async ({ page }) => {
@@ -41,8 +38,8 @@ test('clicking a document in the list opens it and Delete removes that document'
   await page.getByRole('button', { name: 'Delete document' }).click();
   await expect(page.locator('#status')).toContainText('Document deleted');
   await page.getByRole('button', { name: 'Documents', exact: true }).click();
-  await expect(page.locator('#drafts option', { hasText: 'Второй' })).toHaveCount(1);
-  await expect(page.locator('#drafts option', { hasText: 'Первый' })).toHaveCount(0);
+  await expect(page.locator('#drafts [role="option"]', { hasText: 'Второй' })).toHaveCount(1);
+  await expect(page.locator('#drafts [role="option"]', { hasText: 'Первый' })).toHaveCount(0);
 });
 
 test('clicking a document after searching opens the match', async ({ page }) => {
@@ -89,7 +86,7 @@ test('host windows list documents saved in another window and open them by click
 
   // The first window's list was rendered before the second document existed.
   await first.getByRole('button', { name: 'Documents', exact: true }).click();
-  await expect(first.locator('#drafts option', { hasText: 'бета текст' })).toHaveCount(1);
+  await expect(first.locator('#drafts [role="option"]', { hasText: 'бета текст' })).toHaveCount(1);
 
   // Picking the other document by click opens it here as well.
   await second.getByRole('button', { name: 'Documents', exact: true }).click();

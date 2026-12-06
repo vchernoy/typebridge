@@ -66,7 +66,8 @@ export type BootDeps = {
   /** False while privateNow() — prefer over reading the checkbox (#257). */
   mayWrite: () => boolean;
   field: HTMLTextAreaElement;
-  draftSelect: HTMLSelectElement;
+  /** The Documents list (#459); only its disabled state is used here. */
+  draftSelect: { disabled: boolean };
   draftTitle: HTMLInputElement;
   workspace: Workspace;
   writingPosition: { restore: (id: string) => void; prune: (ids: Iterable<string>) => void };

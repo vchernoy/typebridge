@@ -1,5 +1,6 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
 import { readStoredDocs } from './storage-helpers';
+import { pickDocumentRow } from './settings-helpers';
 
 /** #175 step 2: two same-tab iframes with distinct ?window= ids behave like two tabs. */
 
@@ -55,7 +56,7 @@ test('two iframe windows isolate session hints and share document ownership', as
   await waitReady(beta);
 
   await openDocMenu(beta);
-  await beta.locator('#drafts').selectOption(alphaId);
+  await pickDocumentRow(beta, alphaId);
   await expect(beta.locator('html')).toHaveAttribute('data-role', 'reader');
   await expect(beta.locator('#editor')).toHaveValue('Alpha document');
   await expect(beta.locator('#editor')).toHaveJSProperty('readOnly', true);
@@ -180,7 +181,7 @@ test('viewer document switches keep the window id in the URL', async ({ page }) 
   await expect(page.locator('#editor')).toHaveValue('First saved');
 
   await page.locator('#doc-menu-open').click();
-  await page.locator('#drafts').selectOption(secondId);
+  await pickDocumentRow(page, secondId);
   await expect(page.locator('#editor')).toHaveValue('Second saved');
   await expect.poll(() => {
     const url = new URL(page.url());

@@ -1,4 +1,4 @@
-import { expect, type FrameLocator, type Page } from '@playwright/test';
+import { expect, type FrameLocator, type Locator, type Page } from '@playwright/test';
 
 /**
  * Fill an embedded host-window editor.
@@ -164,23 +164,39 @@ export async function closeDocuments(page: Page): Promise<void> {
   }).toPass({ timeout: 10_000 });
 }
 
+/** A page or an embedded editor frame: anything the Documents list can be found in. */
+type ListScope = { locator(selector: string): Locator };
+
+/** The Documents list (#459): a listbox whose rows carry the document id in `data-value`. */
+export function documentRow(scope: ListScope, id: string): Locator {
+  return scope.locator(`#drafts [role="option"][data-value="${id}"]`);
+}
+
+/** Id of the document the list marks selected (the open one); '' when none. Works while the menu is closed. */
+export async function currentDocumentId(scope: ListScope): Promise<string> {
+  return scope.locator('#drafts').evaluate(list =>
+    list.querySelector('[role="option"][aria-selected="true"]')?.getAttribute('data-value') ?? '');
+}
+
+/** Click a document's row in the open Documents menu: opens it and closes the menu, like a pointer pick. */
+export async function pickDocumentRow(scope: ListScope, id: string): Promise<void> {
+  await documentRow(scope, id).click();
+}
+
 /** Open the menu, pick a document (by value or { label }), and close the menu. */
 export async function selectDocument(page: Page, value: string | { label: string }): Promise<void> {
   await openDocuments(page);
   if (typeof value === 'string') {
-    await page.locator('#drafts').selectOption(value);
+    await pickDocumentRow(page, value);
   } else {
-    // #175 step 8 labels include preview/time; match the title prefix.
-    const prefix = value.label;
-    const optionValue = await page.locator('#drafts option').evaluateAll((options, want) => {
-      const match = options.find(option => {
-        const text = option.textContent ?? '';
-        return text === want || text.startsWith(`${want} (`) || text.startsWith(`${want} ·`);
-      });
-      return match?.getAttribute('value') ?? '';
-    }, prefix);
-    if (!optionValue) throw new Error(`Document option not found for ${prefix}`);
-    await page.locator('#drafts').selectOption(optionValue);
+    // Match the name shown on the row's first line (#459).
+    const want = value.label;
+    const id = await page.locator('#drafts [role="option"]').evaluateAll((rows, name) => {
+      const match = rows.find(row => row.querySelector('.doc-row-title')?.textContent === name);
+      return match?.getAttribute('data-value') ?? '';
+    }, want);
+    if (!id) throw new Error(`Document row not found for ${want}`);
+    await pickDocumentRow(page, id);
   }
   await closeDocuments(page);
 }
