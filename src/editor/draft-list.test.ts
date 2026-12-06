@@ -4,6 +4,11 @@ import { draftListName, firstMarkdownHeading } from './draft-list';
 describe('setext document names', () => {
   it.each([
     ['Heading\n===', 'Heading'],
+    ['<!--\nNot a heading\n---\n-->\n# Actual', 'Actual'],
+    ['<script>\nNot a heading\n---\n</script>\n# Actual', 'Actual'],
+    ['[ref]: /url\nTitle\n===\n# Later', 'Title'],
+    ['[ref]: /url\n  "Reference title"\nTitle\n===', 'Title'],
+    ['# **Authored** [link](url) #', '**Authored** [link](url)'],
     ['Heading\r\n---\r\nBody', 'Heading'],
     ['  First line\nsecond line\n  ===  ', 'First line second line'],
     ['Intro\n\nTitle\n---\n# Later', 'Title'],

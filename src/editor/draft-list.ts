@@ -1,4 +1,5 @@
 /** Label and naming helpers for the Documents list (pure; no DOM). */
+import { fromMarkdown } from 'mdast-util-from-markdown';
 import { UNTITLED_TITLE } from './drafts';
 
 /** Short single-line preview of document body for the list (#175 step 8). */
@@ -51,51 +52,17 @@ function capName(text: string): string {
   return flat.length <= NAME_MAX ? flat : `${flat.slice(0, NAME_MAX - 1).trimEnd()}…`;
 }
 
-/** First ATX or setext heading outside fenced code; '' when there is none. */
+/** First top-level Markdown heading; code, HTML, references and containers are not headings. */
 export function firstMarkdownHeading(text: string): string {
-  let fence = '';
-  let paragraph: string[] = [];
-  let container = false;
-  for (const line of text.split(/\r\n|\r|\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (marker) {
-      paragraph = [];
-      container = false;
-      if (!fence) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = '';
-      continue;
-    }
-    if (fence) continue;
-    const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
-    if (heading) {
-      const body = (heading[1] ?? '').replace(/(?:^|[ \t]+)#+$/, '').trim();
-      if (body) return body;
-      paragraph = [];
-      continue;
-    }
-    if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) {
-      if (!container && paragraph.length) return paragraph.join(' ');
-      paragraph = [];
-      container = false;
-      continue;
-    }
-    if (!line.trim() || /^ {0,3}([*_-])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) {
-      paragraph = [];
-      container = false;
-      continue;
-    }
-    const orderedMarker = /^ {0,3}(\d{1,9})[.)][ \t]/.exec(line);
-    if (/^ {0,3}(?:>|[-+*][ \t])/.test(line) || (orderedMarker && (!paragraph.length || Number(orderedMarker[1]) === 1))) {
-      paragraph = [];
-      container = true;
-      continue;
-    }
-    // Unmarked lines can continue a quote/list lazily until a block boundary.
-    if (container) continue;
-    // Indented code cannot interrupt an open paragraph (including a setext heading).
-    if (/^(?: {4}|\t)/.test(line) && !paragraph.length) continue;
-    if (/^ {0,3}</.test(line)) paragraph = [];
-    else paragraph.push(line.trim());
+  for (const node of fromMarkdown(text).children) {
+    if (node.type !== 'heading') continue;
+    // Inline-node spans omit ATX/setext markers and reference definitions. Keep authored
+    // inline Markdown, matching existing display names, rather than rendering HTML here.
+    const start = node.children[0]?.position?.start.offset;
+    const end = node.children.at(-1)?.position?.end.offset;
+    if (start === undefined || end === undefined) continue;
+    const body = text.slice(start, end).replace(/\s+/g, ' ').trim();
+    if (body) return body;
   }
   return '';
 }
