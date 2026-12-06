@@ -275,3 +275,36 @@ test('the list is disabled while a read-only viewer is still loading', async ({ 
   await list.press('Enter');
   await expect(page.locator('#doc-menu')).toBeVisible();
 });
+
+test('keyboard navigation keeps the highlighted row visible in a long, scrolling list', async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  for (let i = 1; i <= 12; i++) {
+    if (i > 1) {
+      await documentAction(page, '#new-draft');
+      await expect(page.locator('#editor')).toHaveValue('');
+    }
+    await page.locator('#draft-title').fill(`Документ ${i}`);
+    await saveText(page, `текст ${i}`);
+  }
+  await openDocuments(page);
+  const list = page.locator('#drafts');
+  await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
+  await expect(list).toBeFocused();
+  expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  const rowVisible = (): Promise<boolean> => list.evaluate(el => {
+    const row = el.querySelector('[data-active="true"]')!;
+    const box = el.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    return r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+  });
+  await list.press('End');
+  await expect.poll(rowVisible).toBe(true);
+  await list.press('Home');
+  await expect.poll(rowVisible).toBe(true);
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(0);
+  for (let i = 0; i < 11; i++) await list.press('ArrowDown');
+  await expect.poll(rowVisible).toBe(true);
+  for (let i = 0; i < 11; i++) await list.press('ArrowUp');
+  await expect.poll(rowVisible).toBe(true);
+});

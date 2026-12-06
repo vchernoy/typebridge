@@ -168,11 +168,17 @@ export class DocumentList {
     const row = this.active ? this.rowFor(this.active) : undefined;
     if (!row || this.element.offsetParent === null) return;
     // Scroll only the list, never the page or the panel around it.
-    const top = row.offsetTop - this.element.clientTop;
+    // Measure in the list's own scroll coordinates: offsetTop would be relative to the panel.
+    const list = this.element.getBoundingClientRect();
+    const top = row.getBoundingClientRect().top - list.top - this.element.clientTop + this.element.scrollTop;
     const bottom = top + row.offsetHeight;
-    if (top < this.element.scrollTop) this.element.scrollTop = top;
-    else if (bottom > this.element.scrollTop + this.element.clientHeight) {
-      this.element.scrollTop = bottom - this.element.clientHeight;
+    // Keep the list's padding in view too, so the first and last rows scroll fully to the edges.
+    const style = getComputedStyle(this.element);
+    const padTop = parseFloat(style.paddingTop) || 0;
+    const padBottom = parseFloat(style.paddingBottom) || 0;
+    if (top - padTop < this.element.scrollTop) this.element.scrollTop = Math.max(0, top - padTop);
+    else if (bottom + padBottom > this.element.scrollTop + this.element.clientHeight) {
+      this.element.scrollTop = bottom + padBottom - this.element.clientHeight;
     }
   }
 
