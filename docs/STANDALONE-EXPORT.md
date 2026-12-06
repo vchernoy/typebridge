@@ -118,9 +118,9 @@ restores calc defaults; closing/reopening an export does not persist reader chan
 Hidden branches and calc definitions remain in the embedded source; hiding content
 is not access control: an exported quiz carries its answers inside the file's embedded
 source, unlike a shared page's HTML. Collections and external media
-are not added. The template bundles the ActiveMD version TypeBridge pins (0.18.3: heading
+are not added. The template bundles the ActiveMD version pinned in [package.json](../package.json), with heading
 anchors, matching footnote ids, quizzes with Check/Retry and seeded variants, pie charts (with slice colors), bar charts, flowcharts and visuals, percent formats and
-slider readout options); unpublished upstream fixes
+slider readout options. Unpublished upstream fixes
 are not silently bundled.
 
 The prototype shipped in [#387](https://github.com/vchernoy/typebridge/pull/387).
