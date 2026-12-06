@@ -9,7 +9,8 @@ test('documents are called documents throughout the page (#108)', async ({ page 
   const menu = page.getByRole('dialog', { name: 'Documents' });
   await expect(menu.getByRole('listbox', { name: 'Documents' })).toBeVisible();
   await expect(menu.getByRole('searchbox', { name: 'Search documents' })).toBeVisible();
-  await expect(page.locator('#drafts option')).toHaveText([/Untitled document \(current\)/]);
+  await expect(page.locator('#drafts [role="option"] .doc-row-title')).toHaveText(['Untitled document']);
+  await expect(page.locator('#drafts [role="option"]')).toHaveAttribute('aria-current', 'true');
   for (const name of ['New document', 'Delete…', 'Import…']) {
     await expect(menu.getByRole('button', { name, exact: true })).toBeVisible();
   }
@@ -69,7 +70,7 @@ test('the ▾ document menu opens the list and actions, and closes cleanly (#123
   await expect(menu).toBeHidden();
 });
 
-test('arrow keys move through documents without closing the menu (#123)', async ({ page }) => {
+test('arrow keys move the highlight without opening or closing; Enter opens (#123, #459)', async ({ page }) => {
   await page.goto('/editor.html');
   const field = page.locator('#editor');
   await expect(field).toBeEnabled();
@@ -81,10 +82,16 @@ test('arrow keys move through documents without closing the menu (#123)', async 
   await expect(page.locator('#status')).toContainText('Saved locally');
   await openDocuments(page);
   await page.getByRole('searchbox', { name: 'Search documents' }).fill('Один');
-  await expect(page.locator('#drafts option')).toHaveCount(1);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(1);
+  // ↓ from Search moves into the list on the match; ↓ again stays on the only row.
+  await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
+  await expect(page.locator('#drafts')).toBeFocused();
   await page.locator('#drafts').press('ArrowDown');
-  await expect(field).toHaveValue('Один');
+  await expect(field).toHaveValue('Два');
   await expect(page.getByRole('dialog', { name: 'Documents' })).toBeVisible();
+  await page.locator('#drafts').press('Enter');
+  await expect(field).toHaveValue('Один');
+  await expect(page.getByRole('dialog', { name: 'Documents' })).toBeHidden();
 });
 
 test('host title bar renames the document in place (#175 step 8)', async ({ page }) => {

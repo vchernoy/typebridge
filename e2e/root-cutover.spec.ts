@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { readStoredDocs } from './storage-helpers';
+import { pickDocumentRow } from './settings-helpers';
 
 /**
  * #175 cutover: `/` is the multi-window host. Each window (and the comparison popup) runs
@@ -50,9 +51,8 @@ test('a tab that used the single editor at / keeps its open document after the c
   await expect(page.locator('#save-indicator')).toHaveText('Saved');
   // Reopen the older document, so it is not the most recently edited one.
   await page.getByRole('button', { name: 'Documents', exact: true }).click();
-  const value = await page.locator('#drafts option', { hasText: 'старый документ' }).getAttribute('value');
-  await page.locator('#drafts').dispatchEvent('pointerdown');
-  await page.locator('#drafts').selectOption(value!);
+  const value = await page.locator('#drafts [role="option"]', { hasText: 'старый документ' }).getAttribute('data-value');
+  await pickDocumentRow(page, value!);
   await expect(field).toHaveValue('старый документ');
   // Same tab, now served the host: its session hints are unscoped single-editor keys.
   await page.goto('/');

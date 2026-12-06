@@ -1,5 +1,5 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
-import { fillHostEditor } from './settings-helpers';
+import { fillHostEditor, currentDocumentId, pickDocumentRow } from './settings-helpers';
 
 /** #175 step 9: shared Find query; Replace disabled in read-only host windows. */
 
@@ -49,7 +49,7 @@ test('host window that is not editing keeps Find, and Replace takes over editing
   const main = await openHost(page);
   await fillHostEditor(main, 'shared body for find');
   await expect(main.locator('#save-indicator')).toHaveText('Saved');
-  const docId = await main.locator('#drafts').inputValue();
+  const docId = await currentDocumentId(main);
 
   await page.getByRole('button', { name: 'New window' }).click();
   const second = page.frameLocator('.host-window[data-window-id="w2"] iframe');
@@ -57,7 +57,7 @@ test('host window that is not editing keeps Find, and Replace takes over editing
   await page.getByRole('button', { name: 'Tile side by side' }).click();
 
   await openDocMenu(second);
-  await second.locator('#drafts').selectOption(docId);
+  await pickDocumentRow(second, docId);
   await expect(second.locator('#editor')).toHaveJSProperty('readOnly', true);
   if (await second.locator('#doc-menu').isVisible()) await second.locator('#doc-menu-open').click();
   await expect(second.locator('#doc-menu')).toBeHidden();

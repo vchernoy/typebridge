@@ -16,7 +16,8 @@ export type ViewerDeps = {
   clearSearch?: () => void;
   field: HTMLTextAreaElement;
   draftTitle: HTMLInputElement;
-  draftSelect: HTMLSelectElement;
+  /** The Documents list (#459); only its disabled state is used here. */
+  draftSelect: { disabled: boolean };
   editor: Editor;
   workspace: Workspace;
   saveIndicator: HTMLElement;

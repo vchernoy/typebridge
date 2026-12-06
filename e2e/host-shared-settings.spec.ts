@@ -1,5 +1,5 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
-import { fillHostEditor, setHostAutosave } from './settings-helpers';
+import { fillHostEditor, setHostAutosave, pickDocumentRow } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
 
 /** #175 step 7: one host Settings panel; prefs apply live to every window. */
@@ -166,7 +166,7 @@ test('host Autosave off updates a read-only window checkbox', async ({ page }) =
   const panel = second.locator('#doc-menu');
   if (await panel.isHidden()) await second.locator('#doc-menu-open').click();
   await expect(panel).toBeVisible();
-  await second.locator('#drafts').selectOption(docId);
+  await pickDocumentRow(second, docId);
   await expect(second.locator('html')).toHaveAttribute('data-role', 'reader');
   await expect(second.locator('#editor')).toHaveJSProperty('readOnly', true);
   if (await panel.isVisible()) await second.locator('#doc-menu-open').click();

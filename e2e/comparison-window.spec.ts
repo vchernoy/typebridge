@@ -1,5 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { documentAction, openDocuments, selectDocument, setAutosave } from './settings-helpers';
+import { documentAction, openDocuments, selectDocument, setAutosave, pickDocumentRow } from './settings-helpers';
 
 type Row = { id: string; title: string; text: string; revision: number; updatedAt: number };
 
@@ -158,7 +158,7 @@ test('a missing-document viewer can still switch to a saved document without gai
   const viewer = await context.newPage();
   await viewer.goto(`/editor.html?mode=view&doc=${MISSING_ID}`);
   await expect(viewer.locator('#viewer-notice')).toBeVisible();
-  await expect(viewer.locator('#drafts option')).toHaveCount(2);
+  await expect(viewer.locator('#drafts [role="option"]')).toHaveCount(2);
   await selectDocument(viewer, first.id);
   await expectViewerReady(viewer, 'First saved');
   await expect(viewer.locator('#viewer-notice')).toBeHidden();
@@ -179,11 +179,11 @@ test('choosing a document that vanished keeps its id in the address so reload st
   const viewer = await context.newPage();
   await viewer.goto(`/editor.html?doc=${first.id}&mode=view`);
   await expectViewerReady(viewer, 'Stays');
-  await expect(viewer.locator('#drafts option')).toHaveCount(2);
+  await expect(viewer.locator('#drafts [role="option"]')).toHaveCount(2);
   // The list reloads when the menu opens, so open it first; removing the row while it
   // is open, without a signal, leaves the stale entry on offer.
   await openDocuments(viewer);
-  await expect(viewer.locator('#drafts option')).toHaveCount(2);
+  await expect(viewer.locator('#drafts [role="option"]')).toHaveCount(2);
   await viewer.evaluate(id => new Promise<void>((resolve, reject) => {
     const open = indexedDB.open('typebridge');
     open.onerror = () => reject(open.error);
@@ -195,7 +195,7 @@ test('choosing a document that vanished keeps its id in the address so reload st
       tx.onerror = () => reject(tx.error);
     };
   }), second.id);
-  await viewer.locator('#drafts').selectOption(second.id);
+  await pickDocumentRow(viewer, second.id);
   await expect(viewer.locator('#viewer-notice')).toContainText('no longer available');
   expect(new URL(viewer.url()).searchParams.get('doc')).toBe(second.id);
   await viewer.reload();
@@ -311,7 +311,7 @@ test('the viewer cannot mutate documents through delete, new, import or replace'
   expect(await readDocs(page)).toEqual(before);
   expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).toBe(localBefore);
   await openDocuments(page);
-  await expect(page.locator('#drafts option')).toHaveCount(2);
+  await expect(page.locator('#drafts [role="option"]')).toHaveCount(2);
 });
 
 test('cloned sessionStorage neither makes the viewer an editor nor restores private pending text', async ({ page, context }) => {

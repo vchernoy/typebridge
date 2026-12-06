@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { documentAction, openDocuments, openSettings, setPrivateSession } from './settings-helpers';
+import { documentAction, openDocuments, openSettings, setPrivateSession, currentDocumentId, pickDocumentRow } from './settings-helpers';
 async function ready(page: Page) {
   await expect(page.locator('html')).toHaveAttribute('data-role', 'editor');
   await expect(page.locator('#editor')).toBeEnabled();
@@ -24,7 +24,7 @@ async function stored(page: Page) {
 }
 async function save(page: Page, text: string) {
   await page.locator('#editor').fill(text); await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  return page.locator('#drafts').inputValue();
+  return currentDocumentId(page);
 }
 async function clearAll(page: Page, accept = true) {
   await openSettings(page); await page.locator('#clear-local-data').click();
@@ -116,7 +116,7 @@ for (const clearSource of ['host', 'tab'] as const) test(`host and two tabs relo
   const frame = page.frameLocator('.host-window[data-window-id="main"] iframe');
   await expect(frame.locator('#editor')).toBeEnabled();
   await frame.locator('#editor').fill('CLEAR CANARY host'); await expect(frame.locator('#save-indicator')).toHaveText('Saved');
-  const id = await frame.locator('#drafts').inputValue();
+  const id = await currentDocumentId(frame);
   await page.getByRole('button', { name: 'New window', exact: true }).click();
   await expect(page.locator('iframe.host-editor')).toHaveCount(2);
   const second = page.frameLocator('.host-window[data-window-id="w2"] iframe');
@@ -203,12 +203,12 @@ test('cleared host document IDs stay absent from layout; an explicit new save us
   const frame = page.frameLocator('.host-window[data-window-id="main"] iframe');
   await expect(frame.locator('#editor')).toBeEnabled();
   await frame.locator('#editor').fill('Kept text'); await expect(frame.locator('#save-indicator')).toHaveText('Saved');
-  const erasedId = await frame.locator('#drafts').inputValue();
+  const erasedId = await currentDocumentId(frame);
   await frame.locator('#doc-menu-open').click(); await frame.locator('#clear-document-data').click();
   await frame.getByRole('dialog', { name: 'Clear this document’s saved data?' }).getByRole('button', { name: 'Clear saved data', exact: true }).click();
   await expect(frame.locator('#editor')).toHaveValue('Kept text');
-  await expect.poll(() => frame.locator('#drafts').inputValue()).not.toBe(erasedId);
-  const freshId = await frame.locator('#drafts').inputValue();
+  await expect.poll(() => currentDocumentId(frame)).not.toBe(erasedId);
+  const freshId = await currentDocumentId(frame);
   await page.getByRole('button', { name: 'Tile side by side' }).click();
   expect((await stored(page)).all).not.toContain(erasedId);
   await frame.locator('#autosave').check(); await expect(frame.locator('#save-indicator')).toHaveText('Saved');
@@ -237,7 +237,7 @@ test('document clear drains a delayed queued append before deleting its content'
   await page.locator('#editor').fill('CLEAR CANARY delayed append');
   await documentAction(page, '#clear-document-data');
   await page.getByRole('dialog', { name: 'Clear this document’s saved data?' }).getByRole('button', { name: 'Clear saved data', exact: true }).click();
-  await expect.poll(() => page.locator('#drafts').inputValue()).not.toBe(id);
+  await expect.poll(() => currentDocumentId(page)).not.toBe(id);
   expect(await page.evaluate(() => (window as unknown as { deletedBeforeAppend: boolean }).deletedBeforeAppend)).toBe(false);
   expect((await stored(page)).rows).toEqual([]);
   expect((await stored(page)).all).not.toContain('CANARY');
@@ -287,7 +287,7 @@ test('global clear cancels a switch that is waiting to acquire an erased target'
   await documentAction(other, '#new-draft');
   await ready(other);
   await other.evaluate(() => { (window as unknown as { __typebridgeDelayAcquireMs: number }).__typebridgeDelayAcquireMs = 1500; });
-  await openDocuments(other); await other.locator('#drafts').selectOption(target);
+  await openDocuments(other); await pickDocumentRow(other, target);
   await expect(other.locator('#editor')).toHaveJSProperty('readOnly', true);
   await clearAll(page);
   await expect(other.getByText('Storage was cleared in another tab', { exact: true })).toBeVisible();

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { exportAction, openDocuments } from './settings-helpers';
+import { currentDocumentId, exportAction, openDocuments } from './settings-helpers';
 
 // Documents panel actions (#459 PR B): grouped rows, one Export… menu, the danger zone last,
 // Share only in the top bar, editing tools in the toolbar and a disabled Delete… that says why.
@@ -194,7 +194,7 @@ test('a disabled Delete… explains Preview and the read-only comparison window'
   await expect(reason).toBeHidden();
   await expect(remove).not.toHaveAttribute('aria-describedby');
 
-  const id = await page.locator('#drafts').inputValue();
+  const id = await currentDocumentId(page);
   const viewer = await context.newPage();
   await viewer.goto(`/editor.html?doc=${id}&mode=view`);
   await expect(viewer.locator('#editor')).toHaveValue('# Heading');

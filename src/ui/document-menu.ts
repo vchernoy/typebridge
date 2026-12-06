@@ -3,16 +3,17 @@
  * opens a panel with search, + New, the document list and grouped actions (This document,
  * New from…, Export…, Shared, Danger zone). Escape, a click outside or an action closes it;
  * Escape and actions return focus to ▾. Export… opens a small menu inside the panel; only its
- * items close the panel. Picking a document with the pointer closes it; arrow keys in the list
- * keep it open.
+ * items close the panel. Opening a document from the list (click, or Enter/Space on the
+ * highlighted row) closes it; arrow keys in the list only move the highlight.
  */
+import type { DocumentList } from './document-list';
 import { registerEscapeLayer } from './escape-layers';
 import { setupPopupMenu } from './popup-menu';
 
 /** Buttons that act and close the panel: not a submenu toggle (Export…) nor Shared with me's own controls. */
 const CLOSING_ACTION = '#new-draft, .doc-actions button:not([aria-haspopup], #shared-library *)';
 
-export function setupDocumentMenu(deps?: {
+export function setupDocumentMenu(list: DocumentList, deps?: {
   /** Re-render the list when the search query changes (#175 step 8). */
   onSearch?: (query: string) => void;
   /** Reload the list from storage when the menu opens (documents made in other windows). */
@@ -20,7 +21,6 @@ export function setupDocumentMenu(deps?: {
 }): void {
   const panel = document.querySelector<HTMLElement>('#doc-menu')!;
   const button = document.querySelector<HTMLButtonElement>('#doc-menu-open')!;
-  const list = document.querySelector<HTMLSelectElement>('#drafts')!;
   const search = document.querySelector<HTMLInputElement>('#doc-search');
   const fit = (): void => {
     if (panel.hidden) return;
@@ -35,8 +35,10 @@ export function setupDocumentMenu(deps?: {
     if (search) {
       search.value = '';
       deps?.onSearch?.('');
+      list.highlightSelected();
       search.focus();
     } else {
+      list.highlightSelected();
       list.focus();
     }
   }
@@ -70,18 +72,20 @@ export function setupDocumentMenu(deps?: {
   panel.addEventListener('click', event => {
     if ((event.target as Element | null)?.closest(CLOSING_ACTION)) close(true);
   }, true);
-  let pointerPick = false;
-  list.addEventListener('pointerdown', () => { pointerPick = true; });
-  list.addEventListener('keydown', () => { pointerPick = false; });
-  list.addEventListener('change', () => {
+  list.element.addEventListener('change', () => {
     // Close after every other change listener has read the picked value: close()
     // clears the search, and the re-render resets the list to the current document.
-    if (pointerPick) setTimeout(() => { close(false); }, 0);
-    pointerPick = false;
+    // A keyboard pick gives focus back to ▾ (the opener may then move it to the editor).
+    const keyboard = list.pickSource === 'keyboard';
+    setTimeout(() => { close(keyboard); }, 0);
   });
-  search?.addEventListener('input', () => { deps?.onSearch?.(search.value); });
+  search?.addEventListener('input', () => {
+    deps?.onSearch?.(search.value);
+    // A query highlights its best (first) match; ↓ or Enter then lands on it.
+    if (search.value.trim()) list.activateFirst();
+  });
   search?.addEventListener('keydown', event => {
-    if (event.key === 'ArrowDown' || event.key === 'Enter') {
+    if ((event.key === 'ArrowDown' || event.key === 'Enter') && !list.disabled) {
       event.preventDefault();
       list.focus();
     }
