@@ -97,11 +97,20 @@ function chooseAccountDocument(docs: { id: string; title: string; updatedAt: num
   });
 }
 
-export function setupAccountDocuments(deps: AccountDocumentsDeps, after: Element | null = document.querySelector('#share-link')): void {
-  if (!after) return;
+/**
+ * Documents groups (#459): Save to account ends “This document”; Open from account… starts the
+ * Shared group, above Shared with me, whose heading then names the account too.
+ */
+export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { document: Element | null; shared: Element | null } = {
+  document: document.querySelector('#doc-group-document'),
+  shared: document.querySelector('#doc-group-shared-title'),
+}): void {
+  if (!slots.document || !slots.shared) return;
   const save = Object.assign(document.createElement('button'), { id: 'account-save', type: 'button', textContent: 'Save to account' });
   const open = Object.assign(document.createElement('button'), { id: 'account-open', type: 'button', textContent: 'Open from account…' });
-  after.after(save, open);
+  slots.document.append(save);
+  slots.shared.after(open);
+  slots.shared.textContent = 'Account & shared';
 
   const unlocked = (opener: HTMLElement): AccountDocumentsApi | null => {
     const api = deps.api();

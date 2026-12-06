@@ -1,12 +1,17 @@
 /**
- * Document menu (#123, step 3 / #175 step 8): the ▾ button next to the document title
- * opens a panel with search, the document list and New, Import, Export and Delete.
- * Escape, a click outside or an action closes it; Escape and actions return focus to ▾.
- * Opening a document from the list (click, or Enter/Space on the highlighted row)
- * closes it; arrow keys in the list only move the highlight (#459).
+ * Document menu (#123, step 3 / #175 step 8 / #459): the ▾ button next to the document title
+ * opens a panel with search, + New, the document list and grouped actions (This document,
+ * New from…, Export…, Shared, Danger zone). Escape, a click outside or an action closes it;
+ * Escape and actions return focus to ▾. Export… opens a small menu inside the panel; only its
+ * items close the panel. Opening a document from the list (click, or Enter/Space on the
+ * highlighted row) closes it; arrow keys in the list only move the highlight.
  */
 import type { DocumentList } from './document-list';
 import { registerEscapeLayer } from './escape-layers';
+import { setupPopupMenu } from './popup-menu';
+
+/** Buttons that act and close the panel: not a submenu toggle (Export…) nor Shared with me's own controls. */
+const CLOSING_ACTION = '#new-draft, .doc-actions button:not([aria-haspopup], #shared-library *)';
 
 export function setupDocumentMenu(list: DocumentList, deps?: {
   /** Re-render the list when the search query changes (#175 step 8). */
@@ -40,9 +45,8 @@ export function setupDocumentMenu(list: DocumentList, deps?: {
   function close(returnFocus: boolean): void {
     if (panel.hidden) return;
     panel.hidden = true;
-    const tools = panel.querySelector<HTMLElement>('#more-menu');
-    if (tools) tools.hidden = true;
-    panel.querySelector('#more-open')?.setAttribute('aria-expanded', 'false');
+    for (const submenu of panel.querySelectorAll<HTMLElement>('[role="menu"]')) submenu.hidden = true;
+    for (const toggle of panel.querySelectorAll('[aria-haspopup="menu"]')) toggle.setAttribute('aria-expanded', 'false');
     button.setAttribute('aria-expanded', 'false');
     if (search) {
       search.value = '';
@@ -59,17 +63,14 @@ export function setupDocumentMenu(list: DocumentList, deps?: {
     const target = event.target as Node | null;
     if (!panel.hidden && target && !panel.contains(target) && !button.contains(target)) close(false);
   });
-  // An action hides the panel holding the focused button, so give focus back to ▾;
-  // an action that opens a document may then move it to the editor itself.
-  const bound = new WeakSet<HTMLButtonElement>();
-  for (const action of panel.querySelectorAll<HTMLButtonElement>('.doc-actions button')) {
-    bound.add(action);
-    action.addEventListener('click', () => close(true));
-  }
-  // Actions added later (Save to account, #435) close the panel too, before their own handlers.
-  panel.querySelector('.doc-actions')?.addEventListener('click', event => {
-    const action = (event.target as Element | null)?.closest<HTMLButtonElement>('.doc-actions button');
-    if (action && !bound.has(action)) close(true);
+  const exportButton = panel.querySelector<HTMLButtonElement>('#export-open');
+  const exportMenu = panel.querySelector<HTMLElement>('#export-menu');
+  if (exportButton && exportMenu) setupPopupMenu(exportButton, exportMenu);
+  // An action hides the panel holding the focused button, so give focus back to ▾; an action
+  // that opens a document may then move it to the editor itself. Capture runs before the
+  // actions' own handlers, including ones added later (Save to account, #435).
+  panel.addEventListener('click', event => {
+    if ((event.target as Element | null)?.closest(CLOSING_ACTION)) close(true);
   }, true);
   list.element.addEventListener('change', () => {
     // Close after every other change listener has read the picked value: close()

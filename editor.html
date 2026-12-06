@@ -110,65 +110,78 @@
             <span id="viewer-badge" class="viewer-badge" hidden>Saved version · Read-only</span>
             <div id="doc-menu" class="doc-menu" role="dialog" aria-label="Documents" hidden>
               <label for="doc-search" class="menu-label">Documents</label>
-              <input
-                id="doc-search"
-                type="search"
-                enterkeyhint="search"
-                placeholder="Search documents"
-                aria-label="Search documents"
-                autocomplete="off"
-              />
+              <div class="doc-menu-head">
+                <input
+                  id="doc-search"
+                  type="search"
+                  enterkeyhint="search"
+                  placeholder="Search documents"
+                  aria-label="Search documents"
+                  autocomplete="off"
+                />
+                <button id="new-draft" class="doc-primary" type="button" aria-label="New document" title="New document">
+                  <span aria-hidden="true">+ New</span>
+                </button>
+              </div>
               <div id="drafts" class="doc-list" role="listbox" aria-label="Documents" tabindex="0"></div>
               <div class="doc-actions">
-                <button
-                  id="open-comparison"
-                  type="button"
-                  title="Opens the last saved version in a read-only window. Unsaved typing in this window is not sent."
-                >
-                  Open in another window
-                </button>
-                <label for="document-format">Format</label>
-                <select id="document-format" disabled>
-                  <option value="plain">Plain text</option>
-                  <option value="markdown">Markdown</option>
-                </select>
-                <button id="rename-draft" type="button">Rename…</button>
-                <button id="new-draft" type="button">New document</button>
-                <button id="new-from-template" type="button">New from template…</button>
-                <button id="import-draft" type="button">Import…</button>
-                <button id="export-txt" type="button">Export as TXT</button>
-                <button id="export-md" type="button">Export as Markdown</button>
-                <button id="export-json" type="button">Export as JSON</button>
-                <button id="export-html" type="button">Export as interactive HTML</button>
-                <button id="share-link" type="button">Share link…</button>
-                <button id="clear-document-data" type="button">Clear this document’s saved data…</button>
-                <button id="delete-draft" type="button">Delete…</button>
-              </div>
-              <div class="more-wrap">
-                <button
-                  id="more-open"
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded="false"
-                  aria-controls="more-menu"
-                  aria-label="Editing tools"
-                  title="Editing tools"
-                >
-                  Tools…
-                </button>
-                <div id="more-menu" class="more-menu" role="menu" aria-label="Editing tools" hidden>
+                <div id="doc-group-document" class="doc-group" role="group" aria-labelledby="doc-group-document-title">
+                  <h3 id="doc-group-document-title" class="doc-group-title">This document</h3>
+                  <button id="rename-draft" type="button">Rename…</button>
+                  <div class="doc-format">
+                    <label for="document-format">Format:</label>
+                    <select id="document-format" disabled>
+                      <option value="plain">Plain text</option>
+                      <option value="markdown">Markdown</option>
+                    </select>
+                  </div>
                   <button
-                    id="goto-open"
+                    id="open-comparison"
                     type="button"
-                    role="menuitem"
-                    aria-expanded="false"
-                    aria-controls="goto-bar"
-                    title="Go to line (Cmd/Ctrl+G)"
+                    title="Opens the last saved version in a read-only window. Unsaved typing in this window is not sent."
                   >
-                    Go to line…
+                    Open in another window
                   </button>
-                  <button id="clear" type="button" role="menuitem">Clear text…</button>
-                  <button id="keyboard-shortcuts" type="button" role="menuitem">Keyboard shortcuts…</button>
+                </div>
+                <div id="doc-group-new" class="doc-group" role="group" aria-labelledby="doc-group-new-title">
+                  <h3 id="doc-group-new-title" class="doc-group-title">New from…</h3>
+                  <button id="new-from-template" type="button">From template…</button>
+                  <button id="import-draft" type="button">Import…</button>
+                </div>
+                <div id="doc-group-export" class="doc-group" role="group" aria-labelledby="doc-group-export-title">
+                  <h3 id="doc-group-export-title" class="doc-group-title">Export</h3>
+                  <button
+                    id="export-open"
+                    class="doc-submenu-toggle"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="export-menu"
+                  >
+                    Export…
+                  </button>
+                  <div id="export-menu" class="doc-submenu" role="menu" aria-label="Export" hidden>
+                    <button id="export-txt" type="button" role="menuitem">TXT</button>
+                    <button id="export-md" type="button" role="menuitem">Markdown</button>
+                    <button id="export-json" type="button" role="menuitem">JSON</button>
+                    <button id="export-html" type="button" role="menuitem">Interactive HTML</button>
+                  </div>
+                </div>
+                <div id="doc-group-shared" class="doc-group" role="group" aria-labelledby="doc-group-shared-title">
+                  <h3 id="doc-group-shared-title" class="doc-group-title">Shared</h3>
+                </div>
+                <div
+                  id="doc-group-danger"
+                  class="doc-group doc-danger"
+                  role="group"
+                  aria-labelledby="doc-group-danger-title"
+                >
+                  <h3 id="doc-group-danger-title" class="doc-group-title">Danger zone</h3>
+                  <button id="clear-document-data" type="button" aria-label="Clear saved data for this document…">
+                    Clear saved data…
+                  </button>
+                  <button id="delete-draft" type="button">Delete…</button>
+                  <p id="delete-draft-reason" class="doc-action-reason" hidden></p>
                 </div>
               </div>
               <input id="import-file" type="file" accept=".txt,.md,.markdown,.json,.typebridge.json" hidden />
@@ -275,6 +288,33 @@
                 <path d="M16 8V4H4v12h4" /></svg
               ><span class="phone-button-label">Copy</span>
             </button>
+            <div class="more-wrap">
+              <button
+                id="more-open"
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="more-menu"
+                aria-label="Editing tools"
+                title="Editing tools"
+              >
+                <span aria-hidden="true">⋯</span>
+              </button>
+              <div id="more-menu" class="more-menu" role="menu" aria-label="Editing tools" hidden>
+                <button
+                  id="goto-open"
+                  type="button"
+                  role="menuitem"
+                  aria-expanded="false"
+                  aria-controls="goto-bar"
+                  title="Go to line (Cmd/Ctrl+G)"
+                >
+                  Go to line…
+                </button>
+                <button id="clear" type="button" role="menuitem">Clear text…</button>
+                <button id="keyboard-shortcuts" type="button" role="menuitem">Keyboard shortcuts…</button>
+              </div>
+            </div>
           </div>
         </div>
         <aside

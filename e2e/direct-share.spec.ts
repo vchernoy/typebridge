@@ -3,22 +3,23 @@ import { decodeSharePayload, sharePayloadFromHash } from '../src/editor/share-li
 import { currentDocumentId } from './settings-helpers';
 const source = '# Direct share\n\n```calc\ninput x = 2\n```\n\n:input[x]';
 
-test('Documents Tools fits a short phone after format controls wrap', async ({ page }) => {
+test('Documents Export… fits a short phone after format controls wrap (#459)', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto('/editor.html'); await expect(page.locator('#editor')).toBeEnabled();
   await page.locator('#doc-menu-open').click();
   await page.locator('#document-format').selectOption('markdown');
   const panel = page.locator('#doc-menu');
   await expect.poll(() => panel.evaluate(element => element.getBoundingClientRect().bottom <= innerHeight)).toBe(true);
-  await page.locator('#more-open').click(); await page.keyboard.press('End');
-  await expect(page.locator('#keyboard-shortcuts')).toBeFocused();
-  expect(await page.locator('#keyboard-shortcuts').evaluate(element => {
+  await page.locator('#export-open').click(); await page.keyboard.press('End');
+  await expect(page.locator('#export-html')).toBeFocused();
+  // The focused item scrolls into the panel, which stays on the screen.
+  expect(await page.locator('#export-html').evaluate(element => {
     const r = element.getBoundingClientRect(), p = element.closest('#doc-menu')!.getBoundingClientRect();
     return r.top >= p.top && r.bottom <= p.bottom && r.bottom <= innerHeight;
   })).toBe(true);
 });
 
-test('Go to line shortcut does not open the relocated Tools panel', async ({ page }) => {
+test('Go to line shortcut does not open Documents', async ({ page }) => {
   await page.goto('/editor.html'); await expect(page.locator('#editor')).toBeEnabled();
   await page.locator('#editor').press('ControlOrMeta+g');
   await expect(page.locator('#goto-bar')).toBeVisible();

@@ -14,6 +14,7 @@ import type { EditorState } from './editor-state';
 import { testKnob } from './embed-api';
 import { editBlockGuidance } from './ownership';
 import type { createSinglePaneWorkspace } from './workspace';
+import { deleteDisabledReason, showDeleteReason } from './delete-reason';
 
 /** Controls that change the displayed document; New, Import and switching stay available. */
 export const OWNER_ONLY_CONTROLS = ['delete-draft', 'convert-cyrillic', 'convert-latin', 'clear', 'replace-one', 'replace-all'];
@@ -67,6 +68,7 @@ export function createEditAccess(state: EditorState, statusLine: StatusLine, dep
     // A quiet reader keeps its controls enabled; a click takes over editing first (below).
     const controlsBlocked = !!deps.rendered?.() || blocked && !(quietReader() && !state.transferFrozen);
     for (const id of OWNER_ONLY_CONTROLS) document.querySelector<HTMLButtonElement>('#' + id)!.disabled = controlsBlocked;
+    showDeleteReason(deleteDisabledReason({ viewMode, rendered: !!deps.rendered?.(), editBlock: state.editBlock, transferFrozen: state.transferFrozen }));
     document.documentElement.dataset.role = state.editBlock !== '' ? 'reader' : 'editor';
     // Temporary transfer freeze must not announce "another window is editing".
     const guidance = state.transferFrozen || quietReader() || state.deletedElsewhere ? '' : editBlockGuidance(state.editBlock, workspace.dirty());
@@ -119,6 +121,7 @@ export function createEditAccess(state: EditorState, statusLine: StatusLine, dep
     editor.setReadOnly(true);
     titleEditor.setReadOnly(true);
     for (const id of OWNER_ONLY_CONTROLS) document.querySelector<HTMLButtonElement>('#' + id)!.disabled = true;
+    showDeleteReason('');
     undo.disabled = true;
     redo.disabled = true;
     autosave.disabled = true;

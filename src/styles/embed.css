@@ -104,9 +104,11 @@ html[data-embed="1"] #editor {
 }
 
 .doc-menu #doc-search {
-  width: 100%;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
   min-height: 40px;
-  margin: 0 0 8px;
+  margin: 0;
   padding: 6px 10px;
   border: 1px solid var(--control-border);
   border-radius: 8px;

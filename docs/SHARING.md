@@ -1,6 +1,6 @@
 # Share links
 
-Status: #39 v1 is built: the **link format** (`src/editor/share-link.ts`), the **reading page** (`read.html`, `src/read/main.ts`) and **Documents → Share link…** (`src/ui/share-dialog.ts`). Plain and Markdown documents are supported, with source or rendered presentation. The design is in [#244](https://github.com/vchernoy/typebridge/issues/244).
+Status: #39 v1 is built: the **link format** (`src/editor/share-link.ts`), the **reading page** (`read.html`, `src/read/main.ts`) and **Share document** (formerly Documents → Share link…; `src/ui/share-dialog.ts`). Plain and Markdown documents are supported, with source or rendered presentation. The design is in [#244](https://github.com/vchernoy/typebridge/issues/244).
 
 ## What a link carries
 
@@ -49,7 +49,7 @@ Every link is untrusted input. Decoding never throws; it returns a reason (`miss
 
 ## Share link… (sender)
 
-**Share document** in the common title area (also **▾ Documents → Share link…**) shares the title and text shown in that window, including unsaved changes, like Export. The dialog:
+**Share document** in the common title area (the only Share entry; ▾ Documents no longer repeats it as Share link…, #459) shares the title and text shown in that window, including unsaved changes, like Export. The dialog:
 
 - says plainly: "Anyone with the link can read this document. The text travels inside the link itself; nothing is uploaded. The link also stays in your browser history and wherever you paste it."
 - offers a collapsed **Document preview** disclosure for the title and start of the text; rendered dependencies load only when opened, and collapsing destroys the preview runtime;

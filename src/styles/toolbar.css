@@ -42,6 +42,7 @@
   box-shadow: 0 12px 32px var(--menu-shadow);
 }
 .more-menu [role="menuitem"] {
+  white-space: nowrap;
   border: 0;
   background: transparent;
   text-align: left;
@@ -50,12 +51,6 @@
 .more-menu [role="menuitem"]:hover,
 .more-menu [role="menuitem"]:focus-visible {
   background: var(--button-background);
-}
-#doc-menu .more-menu {
-  position: static;
-  min-width: 0;
-  margin-top: 6px;
-  box-shadow: none;
 }
 #clear {
   color: var(--warning);

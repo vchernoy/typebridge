@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { accountTestServer } from '../server/src/test-account-server';
 import type { MemoryStore } from '../server/src/store';
 import { group, ORIGIN, serveAccount, signIn } from './account-helpers';
-import { closeSettings, documentAction, fillHostEditor, openSettings } from './settings-helpers';
+import { closeSettings, fillHostEditor, openSettings } from './settings-helpers';
 
 // Short links with the account's plan (#435): an owner who is signed in may choose Never
 // without an owner key. Authorization goes only with an expiry beyond the free ones.
@@ -12,7 +12,7 @@ const share = (page: import('@playwright/test').Page) => page.getByRole('dialog'
 
 async function openShortLinks(page: import('@playwright/test').Page): Promise<void> {
   await page.locator('#editor').fill('privet mir');
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await expect(share(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
   await page.locator('#share-short-toggle').click();
 }
@@ -125,8 +125,7 @@ test('editor windows on the host page use the host account for Never', async ({ 
   const frame = page.frameLocator('iframe').first();
   await expect(frame.locator('#editor')).toBeEnabled();
   await fillHostEditor(frame, 'Из окна');
-  await frame.locator('#doc-menu-open').click();
-  await frame.locator('#share-link').click();
+  await frame.locator('#share-open').click();
   await frame.locator('#share-short-toggle').click();
   await expect(frame.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days', 'Never']);
   await frame.locator('#share-short-expiry').selectOption('never');

@@ -1,9 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { decodeSharePayload, SHARE_PAYLOAD_MAX_CHARS, sharePayloadFromHash } from '../src/editor/share-link';
-import { documentAction } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
 
-// Documents → Share link… (#39): explains sharing, previews, and makes a link the reading
+// Share document (#39; Documents → Share link… until #459): explains sharing, previews, and makes a link the reading
 // page opens.
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Share link', exact: true });
 const linkField = (page: Page) => dialog(page).getByRole('textbox', { name: 'Link' });
@@ -13,7 +12,7 @@ test('collapsed reader options summarize defaults and leave phone Copy reachable
   await setText(page, 'Options fixture', '**Shared source**');
   await page.locator('#doc-menu-open').click();
   await page.locator('#document-format').selectOption('markdown');
-  await page.locator('#share-link').click();
+  await page.locator('#share-open').click();
   const sheet = dialog(page);
   const toggle = sheet.locator('#share-options-toggle');
   await expect(sheet.locator('#share-edit')).toBeHidden();
@@ -43,7 +42,7 @@ test('collapsed reader options summarize defaults and leave phone Copy reachable
   await expect(sheet.locator('#share-view')).toHaveValue('source');
   await page.screenshot({ path: '/tmp/351-reader-options-expanded.png', fullPage: true });
   await page.keyboard.press('Escape'); await expect(sheet).toHaveCount(0);
-  await expect(page.locator('#doc-menu-open')).toBeFocused();
+  await expect(page.locator('#share-open')).toBeFocused();
 });
 
 test('preview disclosure loads on demand and cancellation cannot revive a collapsed preview (#351)', async ({ browser }) => {
@@ -62,7 +61,7 @@ test('preview disclosure loads on demand and cancellation cannot revive a collap
     await setText(page, 'Disclosure', source);
     await page.locator('#doc-menu-open').click();
     await page.locator('#document-format').selectOption('markdown');
-    await page.locator('#share-link').click();
+    await page.locator('#share-open').click();
     const sheet = dialog(page);
     const toggle = sheet.locator('#share-preview-toggle');
     await expect(sheet.locator('.share-preview')).toBeHidden();
@@ -87,7 +86,7 @@ test('preview disclosure loads on demand and cancellation cannot revive a collap
     expect(requests).toHaveLength(1);
     await page.screenshot({ path: '/tmp/351-preview-expanded.png', fullPage: true });
     await page.keyboard.press('Escape'); await expect(sheet).toHaveCount(0);
-    await expect(page.locator('#doc-menu-open')).toBeFocused();
+    await expect(page.locator('#share-open')).toBeFocused();
   } finally { await context.close(); }
 });
 
@@ -114,7 +113,7 @@ async function decodeShown(page: Page) {
 test('Share link explains sharing, previews and makes a link the reading page opens', async ({ page, context }) => {
   const text = 'Привет!\nЭто текст для ссылки 🙂';
   await setText(page, 'Письмо', text);
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await expect(dialog(page)).toContainText('Anyone with the link can read this document.');
   await expect(dialog(page)).toContainText('nothing is uploaded');
   await expect(dialog(page)).toContainText('browser history');
@@ -132,12 +131,12 @@ test('Share link explains sharing, previews and makes a link the reading page op
   // Close returns to the document menu button.
   await dialog(page).getByRole('button', { name: 'Close' }).click();
   await expect(dialog(page)).toHaveCount(0);
-  await expect(page.locator('#doc-menu-open')).toBeFocused();
+  await expect(page.locator('#share-open')).toBeFocused();
 });
 
 test('the sender can turn off Edit a copy for readers', async ({ page }) => {
   await setText(page, 'Только чтение', 'Текст');
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   const before = await linkField(page).inputValue();
   await dialog(page).locator('#share-options-toggle').click();
   await dialog(page).getByLabel('Readers can edit a copy').uncheck();
@@ -170,7 +169,7 @@ test('a too-large regeneration cannot copy the previous link and a later toggle 
     };
   }, SHARE_PAYLOAD_MAX_CHARS);
   await setText(page, 'Граница', 'Текст');
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   const { decoded: initial } = await decodeShown(page);
   expect(initial.ok && initial.document.edit).toBe(true);
   await dialog(page).locator('#share-options-toggle').click();
@@ -189,7 +188,7 @@ test('a too-large regeneration cannot copy the previous link and a later toggle 
 
 test('Copy link copies or explains, and every control is reachable with Tab', async ({ page }) => {
   await setText(page, 'Копия', 'Текст');
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await dialog(page).getByRole('button', { name: 'Copy link' }).click();
   await expect(dialog(page).locator('.share-status')).toHaveText(/^(Link copied\.|Copy unavailable\. The link is selected; use your device’s copy command\.)$/);
   // Focus starts on Close; Tab cycles through the controls and wraps.
@@ -220,13 +219,13 @@ test('a long link is flagged and a too-large document is refused', async ({ page
   let seed = 7;
   for (let i = 0; i < 3000; i++) { seed = (seed * 48271) % 2147483647; varied += String.fromCharCode(0x0410 + (seed % 64)); }
   await setText(page, 'Длинный', varied);
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await expect(dialog(page).locator('.share-status')).toContainText('This link is long.');
   await dialog(page).getByRole('button', { name: 'Close' }).click();
   let huge = '';
   for (let i = 0; i < 60_000; i++) { seed = (seed * 48271) % 2147483647; huge += String.fromCharCode(0x4e00 + (seed % 20000)); }
   await setText(page, 'Огромный', huge);
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await expect(dialog(page)).toContainText('too large to share as a link');
   await expect(linkField(page)).toHaveCount(0);
 });
@@ -253,7 +252,7 @@ test('a slow regenerate never leaves a link that disagrees with the checkbox (#2
     };
   });
   await setText(page, 'Гонка', 'Текст');
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await dialog(page).locator('#share-options-toggle').click();
   const checkbox = dialog(page).getByLabel('Readers can edit a copy');
   await page.evaluate(() => { (window as unknown as { holdNextCompress: boolean }).holdNextCompress = true; });
@@ -282,7 +281,7 @@ for (const viewport of [{ width: 390, height: 640 }, { width: 320, height: 480 }
     await setText(page, 'Compound interest', text);
     await page.locator('#doc-menu-open').click();
     await page.locator('#document-format').selectOption('markdown');
-    await page.locator('#share-link').click();
+    await page.locator('#share-open').click();
     await expect(dialog(page)).toBeVisible();
     const link = linkField(page);
     const copy = dialog(page).getByRole('button', { name: 'Copy link' });
@@ -306,7 +305,7 @@ for (const viewport of [{ width: 390, height: 640 }, { width: 320, height: 480 }
     await copy.click();
     await expect(dialog(page).locator('.share-status')).toHaveText(/^(Link copied\.|Copy unavailable\. The link is selected; use your device’s copy command\.)$/);
     await dialog(page).getByRole('button', { name: 'Close' }).click();
-    await expect(page.locator('#doc-menu-open')).toBeFocused();
+    await expect(page.locator('#share-open')).toBeFocused();
   });
 }
 
@@ -317,7 +316,7 @@ test('mobile host window can reach and copy the generated link', async ({ page }
   await editor.locator('#editor').fill(('line\n').repeat(80));
   await editor.locator('#doc-menu-open').click();
   await editor.locator('#document-format').selectOption('markdown');
-  await editor.locator('#share-link').click();
+  await editor.locator('#share-open').click();
   const sheet = editor.getByRole('dialog', { name: 'Share link' });
   const copy = sheet.getByRole('button', { name: 'Copy link' });
   await expect(copy).toBeEnabled();
@@ -332,7 +331,7 @@ test('mobile host window can reach and copy the generated link', async ({ page }
   await copy.click();
   await expect(sheet.locator('.share-status')).toHaveText(/^(Link copied\.|Copy unavailable\. The link is selected; use your device’s copy command\.)$/);
   await sheet.getByRole('button', { name: 'Close' }).click();
-  await expect(editor.locator('#doc-menu-open')).toBeFocused();
+  await expect(editor.locator('#share-open')).toBeFocused();
 });
 
 
@@ -341,7 +340,7 @@ test('Markdown share preview follows the reader view and header X closes with fo
   await setText(page, 'Preview', text);
   await page.locator('#doc-menu-open').click();
   await page.locator('#document-format').selectOption('markdown');
-  await page.locator('#share-link').click();
+  await page.locator('#share-open').click();
   const sheet = dialog(page);
   await sheet.locator('#share-preview-toggle').click();
   const rendered = sheet.getByLabel('Rendered document preview');
@@ -372,7 +371,7 @@ test('Markdown share preview follows the reader view and header X closes with fo
   await expect(close).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(sheet).toHaveCount(0);
-  await expect(page.locator('#doc-menu-open')).toBeFocused();
+  await expect(page.locator('#share-open')).toBeFocused();
 });
 
 test('a failed rendered preview shows source while leaving the generated reader link intact', async ({ browser }) => {
@@ -382,13 +381,13 @@ test('a failed rendered preview shows source while leaving the generated reader 
   await setText(page, 'Fallback', '**Source remains available**');
   await page.locator('#doc-menu-open').click();
   await page.locator('#document-format').selectOption('markdown');
-  await page.locator('#share-link').click();
+  await page.locator('#share-open').click();
   await dialog(page).locator('#share-preview-toggle').click();
   await expect(dialog(page).getByLabel('Document source preview')).toContainText('Rendered preview unavailable. Source: **Source remains available**');
   expect((await decodeShown(page)).decoded).toMatchObject({ ok: true, document: { view: 'rendered' } });
   await page.keyboard.press('Escape');
   await expect(dialog(page)).toHaveCount(0);
-  await expect(page.locator('#doc-menu-open')).toBeFocused();
+  await expect(page.locator('#share-open')).toBeFocused();
   await context.close();
 });
 
@@ -401,9 +400,9 @@ for (const format of ['plain', 'markdown'] as const) {
     if (format === 'markdown') {
       await page.locator('#doc-menu-open').click();
       await page.locator('#document-format').selectOption('markdown');
-      await page.locator('#share-link').click();
+      await page.locator('#share-open').click();
     } else {
-      await documentAction(page, '#share-link');
+      await page.locator('#share-open').click();
     }
     await dialog(page).locator('#share-options-toggle').click();
     const checkbox = dialog(page).getByRole('checkbox', { name: 'Show title on the page', exact: true });

@@ -10,6 +10,7 @@ import { STORAGE_UNAVAILABLE, type StatusKind } from '../editor/status';
 import type { EditorState } from './editor-state';
 import { comparisonViewerHref } from './route';
 import type { Workspace } from './workspace';
+import { deleteDisabledReason, showDeleteReason } from './delete-reason';
 
 export type ViewerDeps = {
   clearSearch?: () => void;
@@ -56,6 +57,7 @@ export function createViewerMode(state: EditorState, deps: ViewerDeps) {
     deps.draftTitle.readOnly = true;
     deps.autosave.disabled = true;
     for (const id of VIEWER_DISABLED_CONTROLS) document.querySelector<HTMLButtonElement>('#' + id)!.disabled = true;
+    showDeleteReason(deleteDisabledReason({ viewMode: true, rendered: false, editBlock: '', transferFrozen: false }));
   }
   function showViewerStatus(): void {
     if (state.storageProblem) deps.setSaveStatus(state.storageProblem, 'failure');

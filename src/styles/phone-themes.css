@@ -134,6 +134,7 @@
   --accent: #8fa8ff;
   --brand: #a9c5ff;
   --warning: #f0b36a;
+  --danger: #ff9e94;
   --switch-border: var(--muted);
   --switch-active-knob: #151b29;
 }

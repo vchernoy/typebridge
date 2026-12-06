@@ -1,53 +1,35 @@
 /**
- * Documents → Tools (#351): Go to line, Clear text and Keyboard shortcuts. Opening focuses the
- * first item; Up/Down/Home/End move between items; Escape closes it and returns focus
- * to Tools; choosing an item or clicking outside closes it.
+ * Toolbar ⋯ Editing tools (#351; moved from Documents to the editing toolbar in #459): Go to
+ * line, Clear text and Keyboard shortcuts. Keyboard and Escape behaviour come from the shared
+ * popup menu; opening Documents closes it.
  */
-import { registerEscapeLayer } from './escape-layers';
+import { setupPopupMenu } from './popup-menu';
 
 export function setupMoreMenu(): void {
   const button = document.querySelector<HTMLButtonElement>('#more-open')!;
   const menu = document.querySelector<HTMLElement>('#more-menu')!;
-  const items = (): HTMLButtonElement[] => [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-  // Retain the menu positioning fallback; Documents uses an in-flow menu.
+  // Keep the menu on screen when the button sits near the left edge.
   function place(): void {
     menu.style.left = ''; menu.style.right = '';
     if (menu.getBoundingClientRect().left < 8) { menu.style.left = '0'; menu.style.right = 'auto'; }
   }
-  function open(): void {
-    menu.hidden = false;
-    place();
-    button.setAttribute('aria-expanded', 'true');
-    items()[0]?.focus();
-  }
-  function close(returnFocus: boolean): void {
-    if (menu.hidden) return;
-    menu.hidden = true;
-    button.setAttribute('aria-expanded', 'false');
-    if (returnFocus) button.focus();
-  }
-  button.addEventListener('click', () => { if (menu.hidden) open(); else close(true); });
-  registerEscapeLayer(menu, 21, () => close(true));
-  menu.addEventListener('keydown', event => {
-    if (event.isComposing || event.defaultPrevented) return;
-    const list = items();
-    const index = list.indexOf(document.activeElement as HTMLButtonElement);
-    const move = (to: number): void => { event.preventDefault(); list[(to + list.length) % list.length]?.focus(); };
-    if (event.key === 'ArrowDown') move(index + 1);
-    else if (event.key === 'ArrowUp') move(index - 1);
-    else if (event.key === 'Home') move(0);
-    else if (event.key === 'End') move(list.length - 1);
-    else if (event.key === 'Tab') close(false);
-  });
-  // Choosing a tool closes Documents and restores its opener; Go to line then
-  // moves focus to its field, and Clear text to the editor once confirmed.
-  for (const item of items()) item.addEventListener('click', () => {
-    close(false);
-    if (!document.querySelector<HTMLElement>('#doc-menu')!.hidden) document.querySelector<HTMLButtonElement>('#doc-menu-open')!.click();
-  });
-  document.querySelector('#doc-menu-open')!.addEventListener('click', () => close(false));
-  document.addEventListener('pointerdown', event => {
-    const target = event.target as Node | null;
-    if (!menu.hidden && target && !menu.contains(target) && !button.contains(target)) close(false);
-  });
+  const tools = setupPopupMenu(button, menu, { place });
+  document.querySelector('#doc-menu-open')?.addEventListener('click', () => tools.close(false));
+  // Focus mode hides the editing toolbar, so ⋯ moves to the Focus title bar beside Exit and back
+  // again (#459 review). Watching the body class covers every way in or out, host sync included.
+  const wrap = button.closest<HTMLElement>('.more-wrap');
+  const home = wrap?.parentElement;
+  const exitFocus = document.querySelector<HTMLElement>('#exit-focus');
+  if (!wrap || !home || !exitFocus) return;
+  const sync = (): void => {
+    const inFocus = document.body.classList.contains('focus-mode');
+    if ((wrap.parentElement === home) !== inFocus) return;
+    const hadFocus = wrap.contains(document.activeElement);
+    tools.close(false);
+    if (inFocus) exitFocus.before(wrap);
+    else home.append(wrap);
+    if (hadFocus) button.focus({ preventScroll: true });
+  };
+  sync();
+  new MutationObserver(sync).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 }
