@@ -92,7 +92,7 @@ test('names, descriptions, modal ownership and focus return remain usable (#137 
     expect(await dialog.evaluate(element => element.contains(element.ownerDocument.activeElement))).toBe(true);
   }
   await page.keyboard.press('Escape');
-  await expect(page.locator('#doc-menu-open')).toBeFocused();
+  await expect(page.locator('#more-open')).toBeFocused();
   await expect(page.locator('main')).not.toHaveAttribute('inert');
 });
 
@@ -115,18 +115,29 @@ test('forced colors keeps panel boundaries and keyboard focus visible (#137 U10)
   await page.emulateMedia({ forcedColors: 'active' });
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  await page.locator('#doc-menu-open').click();
+  const focusRing = (item: import('@playwright/test').Locator) => item.evaluate(element => {
+    const style = element.ownerDocument.defaultView!.getComputedStyle(element);
+    return { width: parseFloat(style.outlineWidth), style: style.outlineStyle };
+  });
+  const border = (menu: import('@playwright/test').Locator) => menu.evaluate(element => parseFloat(element.ownerDocument.defaultView!.getComputedStyle(element).borderTopWidth));
   await page.locator('#more-open').focus();
   await page.keyboard.press('Enter');
   const item = page.getByRole('menuitem', { name: 'Go to line…', exact: true });
   await expect(item).toBeFocused();
-  const focus = await item.evaluate(element => {
-    const style = element.ownerDocument.defaultView!.getComputedStyle(element);
-    return { width: parseFloat(style.outlineWidth), style: style.outlineStyle };
-  });
+  const focus = await focusRing(item);
   expect(focus.width).toBeGreaterThanOrEqual(2);
   expect(focus.style).not.toBe('none');
-  expect(await page.locator('#more-menu').evaluate(element => parseFloat(element.ownerDocument.defaultView!.getComputedStyle(element).borderTopWidth))).toBeGreaterThanOrEqual(1);
+  expect(await border(page.locator('#more-menu'))).toBeGreaterThanOrEqual(1);
+  // Documents → Export… (#459): the same visible focus and menu boundary.
+  await page.keyboard.press('Escape');
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#export-open').focus();
+  await page.keyboard.press('Enter');
+  const format = page.getByRole('menuitem', { name: 'TXT', exact: true });
+  await expect(format).toBeFocused();
+  expect((await focusRing(format)).width).toBeGreaterThanOrEqual(2);
+  expect(await border(page.locator('#export-menu'))).toBeGreaterThanOrEqual(1);
+  expect(await page.locator('#doc-group-danger').evaluate(element => parseFloat(getComputedStyle(element).borderTopWidth))).toBeGreaterThanOrEqual(1);
 });
 
 test('editing sends no entered text in network requests (#137 U10)', async ({ page }) => {

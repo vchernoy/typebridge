@@ -185,15 +185,25 @@ export async function selectDocument(page: Page, value: string | { label: string
   await closeDocuments(page);
 }
 
-/** Open the menu and click one of its actions; the action closes the menu. */
+/** Open the menu and click one of its actions; the action closes the menu. Export formats
+ * (#export-txt, #export-md, #export-json, #export-html) sit in Documents → Export… (#459). */
 export async function documentAction(page: Page, selector: string): Promise<void> {
+  if (/^#export-(txt|md|json|html)$/.test(selector)) return exportAction(page, selector);
   await openDocuments(page);
   await page.locator(selector).click();
 }
 
-/** Open Documents → Tools and choose an item (#351); the item closes the menu. */
-export async function moreAction(page: Page, selector: string): Promise<void> {
+/** Open Documents → Export… and choose a format by its item id (#459); the item closes Documents. */
+export async function exportAction(page: Page, selector: string): Promise<void> {
   await openDocuments(page);
+  const menu = page.locator('#export-menu');
+  if (await menu.isHidden()) await page.locator('#export-open').click();
+  await expect(menu).toBeVisible();
+  await page.locator(selector).click();
+}
+
+/** Open the toolbar ⋯ Editing tools menu and choose an item (#351, #459); the item closes it. */
+export async function moreAction(page: Page, selector: string): Promise<void> {
   const menu = page.locator('#more-menu');
   if (await menu.isHidden()) await page.locator('#more-open').click();
   await expect(menu).toBeVisible();

@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { decodeSharePayload, encodeSharePayload, sharePayloadFromHash } from '../src/editor/share-link';
-import { documentAction } from './settings-helpers';
 
 // Compact 3. share links (#421): brotli and one byte per Cyrillic letter, encoder loaded on demand.
 const source = await readFile(new URL('./fixtures/compact-share.md', import.meta.url), 'utf8');
@@ -20,7 +19,7 @@ async function shareRussianDocument(page: Page): Promise<string> {
   await page.locator('#doc-menu-open').click();
   await page.locator('#document-format').selectOption('markdown');
   await page.locator('#doc-menu-open').click();
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
   const field2 = dialog(page).getByRole('textbox', { name: 'Link' });
   await expect(field2).not.toHaveValue('');

@@ -34,14 +34,16 @@ test('Settings, menu and Find close one layer at a time in plan order (#132)', a
   await page.locator('#find-open').click();
   await page.locator('#settings-open').click();
   await page.locator('#doc-menu-open').click();
-  await page.locator('#more-open').click();
+  await page.locator('#export-open').click();
   await page.keyboard.press('Escape');
   await expect(page.locator('#settings-panel')).toBeHidden();
-  await expect(page.locator('#more-menu')).toBeVisible();
+  await expect(page.locator('#export-menu')).toBeVisible();
   await expect(page.locator('#find-bar')).toBeVisible();
+  // Documents → Export… (#459) closes first and keeps Documents open.
   await page.keyboard.press('Escape');
-  await expect(page.locator('#more-menu')).toBeHidden();
-  await expect(page.locator('#more-open')).toBeFocused();
+  await expect(page.locator('#export-menu')).toBeHidden();
+  await expect(page.locator('#export-open')).toBeFocused();
+  await expect(page.locator('#doc-menu')).toBeVisible();
   await expect(page.locator('#find-bar')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.locator('#doc-menu')).toBeHidden();
@@ -60,8 +62,7 @@ test('confirm dialog consumes Escape before Settings; next Escape closes Setting
   await expect(page.locator('#status')).toContainText('Saved locally');
   await page.locator('#settings-open').click();
   await expect(page.locator('#settings-panel')).toBeVisible();
-  // Open a confirm from More while Settings is open; Escape dismisses confirm first.
-  await page.locator('#doc-menu-open').click();
+  // Open a confirm from ⋯ Editing tools while Settings is open; Escape dismisses confirm first.
   await page.locator('#more-open').click();
   await page.locator('#clear').click();
   await expect(page.locator('.confirm-dialog')).toBeVisible();

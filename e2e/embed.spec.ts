@@ -1,6 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 import { encodeSharePayload, type SharedDocument } from '../src/editor/share-link';
-import { documentAction } from './settings-helpers';
 
 const link = async (doc: SharedDocument): Promise<string> => {
   const encoded = await encodeSharePayload(doc);
@@ -65,7 +64,7 @@ test('external links open outside the frame', async ({ page }) => {
 
 test('Share offers embed code that opens the same payload on the embed page', async ({ page }) => {
   await setText(page, 'Embed fixture', '**Embedded**');
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   const sheet = page.getByRole('dialog', { name: 'Share link', exact: true });
   const shareLink = sheet.getByRole('textbox', { name: 'Link' });
   await expect(shareLink).not.toHaveValue('');

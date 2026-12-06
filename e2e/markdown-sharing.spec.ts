@@ -75,7 +75,7 @@ test('share dialog sends real format and selected reader view', async ({ page })
   await page.locator('#editor').fill(markdown);
   await page.locator('#doc-menu-open').click();
   await page.locator('#document-format').selectOption('markdown');
-  await page.locator('#share-link').click();
+  await page.locator('#share-open').click();
   const dialog = page.getByRole('dialog', { name: 'Share link' });
   await expect(dialog).toBeVisible();
   const field = dialog.locator('#share-url');

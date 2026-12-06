@@ -48,7 +48,8 @@ test('the ▾ document menu opens the list and actions, and closes cleanly (#123
   await expect(page.locator('body')).not.toHaveClass(/focus-mode/);
   // An action closes it and gives keyboard focus back to ▾.
   await toggle.click();
-  await menu.getByRole('button', { name: 'Export as TXT' }).focus();
+  await menu.getByRole('button', { name: 'Export…' }).click();
+  await menu.getByRole('menuitem', { name: 'TXT' }).focus();
   await page.keyboard.press('Enter');
   await expect(menu).toBeHidden();
   await expect(toggle).toBeFocused();

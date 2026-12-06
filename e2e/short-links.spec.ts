@@ -1,7 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { handle, parseConfig, sha256Hex, type Deps } from '../server/src/api';
 import { MemoryStore } from '../server/src/store';
-import { documentAction } from './settings-helpers';
 
 // Short links (#425): the dialog uploads an encrypted copy; /s/#<id>.<key> opens it. The real API
 // handler answers the test API host, so the browser talks to the same code that is deployed.
@@ -55,7 +54,7 @@ async function openShare(page: Page, text: string): Promise<void> {
   await expect(field).toBeEnabled();
   await page.locator('#draft-title').fill('Короткая ссылка');
   await field.fill(text);
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
 }
 
@@ -145,7 +144,7 @@ test('Never appears only with an owner key, and changing options voids a made li
   await expect(page.locator('#share-short-url')).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(dialog(page)).toHaveCount(0);
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await page.locator('#share-short-toggle').click();
   await expect(page.locator('#share-short-made-toggle')).toHaveText('Short links made in this browser (1)');
   await page.locator('#share-short-made-toggle').click();
@@ -162,7 +161,7 @@ test('the Share dialog still opens when the browser refuses site storage', async
   await openShare(page, 'text');
   await page.keyboard.press('Escape');
   await page.evaluate(() => Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new DOMException('denied', 'SecurityError'); } }));
-  await documentAction(page, '#share-link');
+  await page.locator('#share-open').click();
   await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
   await page.locator('#share-short-toggle').click();
   await page.locator('#share-short-create').click();
