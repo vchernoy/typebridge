@@ -440,7 +440,7 @@ document.querySelector<HTMLButtonElement>('#clear')!.addEventListener('click', a
   const target = activeEditableSession();
   if (!target.field.value) return;
   const returnFocusField = target.field;
-  if (await askConfirmChoice({ title: 'Clear text?', message: 'Clear the text? You can undo this action.', confirmLabel: 'Clear text', cancelLabel: 'Keep editing', returnFocus: accepted => accepted ? returnFocusField : document.querySelector<HTMLButtonElement>('#doc-menu-open')! })) {
+  if (await askConfirmChoice({ title: 'Clear text?', message: 'Clear the text? You can undo this action.', confirmLabel: 'Clear text', cancelLabel: 'Keep editing', returnFocus: accepted => accepted ? returnFocusField : document.querySelector<HTMLButtonElement>('#more-open')! })) {
     if (!('contentRevision' in started) || !contentCommandStillCurrent(started as CommandGeneration & { contentRevision: number }, liveCommandState())) {
       announceAction('Clear cancelled — the pane or text changed.');
       return;
@@ -1231,9 +1231,9 @@ document.querySelector<HTMLButtonElement>('#new-from-template')!.addEventListene
     }
   });
 });
-// Share document / Documents → Share link: the shown title and text, like Export.
-for (const selector of ['#share-link', '#share-open']) document.querySelector<HTMLButtonElement>(selector)!.addEventListener('click', event => {
-  const opener = selector === '#share-open' ? event.currentTarget as HTMLElement : document.querySelector<HTMLButtonElement>('#doc-menu-open')!;
+// Share document: the shown title and text, like Export. Documents no longer repeats it (#459).
+document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('click', event => {
+  const opener = event.currentTarget as HTMLElement;
   void openShareDialog({
     surface: () => ({
     title: draftTitle.value.trim() || UNTITLED_TITLE,

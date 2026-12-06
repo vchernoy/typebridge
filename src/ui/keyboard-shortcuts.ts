@@ -4,7 +4,7 @@ import { openHostSettings, openSettingsTo } from './settings';
 
 export function setupKeyboardShortcuts(): void {
   const trigger = document.querySelector<HTMLButtonElement>('#keyboard-shortcuts')!;
-  const opener = document.querySelector<HTMLButtonElement>('#doc-menu-open')!;
+  const opener = document.querySelector<HTMLButtonElement>('#more-open')!;
   const shortcut = document.querySelector<HTMLSelectElement>('#translit-shortcut');
   const apple = isApplePlatform();
   const label = (key: keyof typeof SHORTCUTS): string => formatShortcut(SHORTCUTS[key], apple);

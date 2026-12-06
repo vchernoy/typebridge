@@ -22,7 +22,9 @@ export function setupSharedLibrary(database: () => IDBDatabase | undefined): { r
   const search = document.createElement('input'); search.type = 'search'; search.id = 'shared-search';
   search.placeholder = 'Search shared documents'; search.setAttribute('aria-label', 'Search shared documents and link parameters');
   const list = document.createElement('ul'); const status = document.createElement('p'); status.setAttribute('role', 'status');
-  section.append(summary, search, status, list); document.querySelector('#doc-menu')!.append(section);
+  section.append(summary, search, status, list);
+  // Documents → Shared group (#459), above the danger zone.
+  document.querySelector('#doc-group-shared')!.append(section);
   let generation = 0, filtering = false;
   let expanded: SharedGroup[] = [];
   let disclosures = new Map<HTMLDetailsElement, SharedGroup>();
