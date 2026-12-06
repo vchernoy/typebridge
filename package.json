@@ -32,9 +32,9 @@
   "private": true,
   "dependencies": {
     "@clerk/clerk-js": "6.46.1",
-    "@vchernoy/active-runtime": "0.18.1",
-    "@vchernoy/calc": "0.18.1",
-    "@vchernoy/remark-active": "0.18.1",
+    "@vchernoy/active-runtime": "0.18.2",
+    "@vchernoy/calc": "0.18.2",
+    "@vchernoy/remark-active": "0.18.2",
     "brotli": "1.3.3",
     "brotli-wasm": "3.0.1",
     "katex": "0.19.1"
