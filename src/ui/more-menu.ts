@@ -15,4 +15,21 @@ export function setupMoreMenu(): void {
   }
   const tools = setupPopupMenu(button, menu, { place });
   document.querySelector('#doc-menu-open')?.addEventListener('click', () => tools.close(false));
+  // Focus mode hides the editing toolbar, so ⋯ moves to the Focus title bar beside Exit and back
+  // again (#459 review). Watching the body class covers every way in or out, host sync included.
+  const wrap = button.closest<HTMLElement>('.more-wrap');
+  const home = wrap?.parentElement;
+  const exitFocus = document.querySelector<HTMLElement>('#exit-focus');
+  if (!wrap || !home || !exitFocus) return;
+  const sync = (): void => {
+    const inFocus = document.body.classList.contains('focus-mode');
+    if ((wrap.parentElement === home) !== inFocus) return;
+    const hadFocus = wrap.contains(document.activeElement);
+    tools.close(false);
+    if (inFocus) exitFocus.before(wrap);
+    else home.append(wrap);
+    if (hadFocus) button.focus({ preventScroll: true });
+  };
+  sync();
+  new MutationObserver(sync).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 }

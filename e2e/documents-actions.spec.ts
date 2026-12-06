@@ -213,3 +213,46 @@ test('a browser without Web Locks says why Delete… is disabled', async ({ page
   await expect(page.locator('#delete-draft')).toBeDisabled();
   await expect(page.locator('#delete-draft')).toHaveAccessibleDescription(/^Read-only: this browser cannot lock/);
 });
+
+test('Focus mode keeps Editing tools in its title bar; keyboard use returns focus to ⋯', async ({ page }) => {
+  await page.goto('/editor.html');
+  const editor = page.locator('#editor');
+  await expect(editor).toBeEnabled();
+  await editor.fill('Focus text');
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await page.locator('#focus-mode').click();
+  await expect(page.locator('body')).toHaveClass(/focus-mode/);
+  const tools = page.getByRole('button', { name: 'Editing tools' });
+  await expect(page.locator('.toolbar')).toBeHidden();
+  // ⋯ sits in the Focus title bar, just before Exit.
+  await expect(page.locator('.top-actions #more-open')).toBeVisible();
+  expect(await page.locator('#more-open').evaluate(el => el.closest('.more-wrap')!.nextElementSibling?.id)).toBe('exit-focus');
+
+  // Keyboard: open, move to Clear text…, keep editing; focus returns to ⋯.
+  await tools.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('menuitem', { name: 'Go to line…' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('menuitem', { name: 'Clear text…' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Clear text?', exact: true });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(tools).toBeFocused();
+  await expect(editor).toHaveValue('Focus text');
+  await expect(page.locator('body')).toHaveClass(/focus-mode/);
+
+  // Clear text… then confirm clears the text and stays in Focus mode.
+  await tools.click();
+  await page.getByRole('menuitem', { name: 'Clear text…' }).click();
+  await page.getByRole('dialog', { name: 'Clear text?', exact: true }).getByRole('button', { name: 'Clear text', exact: true }).click();
+  await expect(editor).toHaveValue('');
+  await expect(page.locator('body')).toHaveClass(/focus-mode/);
+
+  // Leaving Focus mode puts ⋯ back at the end of the editing toolbar.
+  await page.locator('#exit-focus').click();
+  await expect(page.locator('body')).not.toHaveClass(/focus-mode/);
+  await expect(page.locator('.toolbar #more-open')).toBeVisible();
+  await expect(page.locator('.top-actions #more-open')).toHaveCount(0);
+});
