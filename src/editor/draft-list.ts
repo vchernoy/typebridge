@@ -79,12 +79,13 @@ export function firstMarkdownHeading(text: string): string {
       container = false;
       continue;
     }
-    if (!line.trim() || /^ {0,3}(?:\*{3,}|_{3,})[ \t]*$/.test(line)) {
+    if (!line.trim() || /^ {0,3}([*_-])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) {
       paragraph = [];
       container = false;
       continue;
     }
-    if (/^ {0,3}(?:>|[-+*][ \t]|\d+[.)][ \t])/.test(line)) {
+    const orderedMarker = /^ {0,3}(\d{1,9})[.)][ \t]/.exec(line);
+    if (/^ {0,3}(?:>|[-+*][ \t])/.test(line) || (orderedMarker && (!paragraph.length || Number(orderedMarker[1]) === 1))) {
       paragraph = [];
       container = true;
       continue;
