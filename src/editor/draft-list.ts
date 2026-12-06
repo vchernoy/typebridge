@@ -81,6 +81,26 @@ export function draftListName(params: { title: string; text: string; format?: st
   return capName(derived) || title;
 }
 
+type NameSource = { id: string; title: string; text: string; format?: string };
+
+/** Page-local, current-document-only cache. Nothing is persisted or shared across windows. */
+export function createDraftListNameCache(derive: typeof draftListName = draftListName) {
+  const entries = new Map<string, NameSource & { name: string }>();
+  return {
+    get(source: NameSource): string {
+      const old = entries.get(source.id);
+      if (old && old.title === source.title && old.text === source.text && old.format === source.format) return old.name;
+      const name = derive(source);
+      entries.set(source.id, { ...source, name });
+      return name;
+    },
+    retain(ids: ReadonlySet<string>): void {
+      for (const id of entries.keys()) if (!ids.has(id)) entries.delete(id);
+    },
+    clear(): void { entries.clear(); },
+  };
+}
+
 /** Small badges for a list row, in display order (#459). */
 export function draftBadges(params: {
   unsaved: boolean;

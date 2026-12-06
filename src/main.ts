@@ -39,7 +39,7 @@ import { documentFormat, type DocumentFormat } from './editor/document-fields';
 import { createHeldEdits } from './view/held-edits';
 import { discardForHandoff } from './view/handoff-discard';
 import { installEmbedHooks } from './view/embed-hooks';
-import { draftBadges, draftEditedLabel, draftListName, draftMatchesQuery, draftTextPreview } from './editor/draft-list';
+import { draftBadges, draftEditedLabel, createDraftListNameCache, draftMatchesQuery, draftTextPreview } from './editor/draft-list';
 import {
   ACTIVE_DRAFT_KEY_BASE,
   AUTOSAVE_PREF_KEY,
@@ -89,6 +89,8 @@ import { parseEmbedMode } from './view/embed';
 import { notifyPrefsChanged, onPrefsChanged } from './view/prefs-sync';
 import { SIGNAL_POLL_INTERVAL_MS } from './view/signals';
 import { formatDocumentStats } from './editor/document-stats';
+const draftListNames = createDraftListNameCache();
+
 // Companion routing is parsed before any ordinary open/restore path (#159 W2).
 // Only an absent mode is ordinary boot; invalid mode/doc takes the no-write viewer path.
 const route = parseComparisonRoute(window.location.search);
@@ -641,25 +643,23 @@ function renderDrafts(): void {
   const visibleBase = state.viewMissing || state.drafts.some(d => d.id === state.active.id) ? state.drafts : [state.active, ...state.drafts];
   const displayTitle = draftTitle.value.trim() || UNTITLED_TITLE;
   const elsewhere = openDocumentIdsElsewhere();
-  const visible = visibleBase.filter(draft => {
+  draftListNames.retain(new Set(visibleBase.map(draft => draft.id)));
+  const named = visibleBase.map(draft => {
     const isCurrent = draft.id === state.active.id;
     const title = isCurrent ? displayTitle : draft.title;
     const text = isCurrent ? field.value : draft.text;
-    return draftMatchesQuery({
-      title, text, query: docSearchQuery,
-      name: draftListName({ title, text, format: documentFormat(isCurrent ? state.active : draft) }),
-    });
+    const name = draftListNames.get({ id: draft.id, title, text, format: documentFormat(isCurrent ? state.active : draft) });
+    return { draft, isCurrent, title, text, name };
   });
+  const visible = named.filter(({ title, text, name }) => draftMatchesQuery({ title, text, name, query: docSearchQuery }));
   const now = Date.now();
   const privateCurrent = state.storageCleared || newPrivateDocument(state.active);
-  draftSelect.setRows(visible.map(draft => {
-    const isCurrent = draft.id === state.active.id;
+  draftSelect.setRows(visible.map(({ draft, isCurrent, text, name }) => {
     const unsaved = isCurrent && workspace.dirty();
-    const text = isCurrent ? field.value : draft.text;
     const updatedAt = unsaved ? now : draft.updatedAt;
     return {
       id: draft.id,
-      name: draftListName({ title: isCurrent ? displayTitle : draft.title, text, format: documentFormat(isCurrent ? state.active : draft) }),
+      name,
       preview: draftTextPreview(text, 120),
       edited: draftEditedLabel(updatedAt, now),
       editedTitle: Number.isFinite(updatedAt) && updatedAt > 0 ? new Date(updatedAt).toLocaleString() : '',
@@ -1390,6 +1390,7 @@ function finishStorageClear(detail: { documentId?: string; failed?: true }): voi
 }
 function stopForClearReload(): void {
   handleStorageClear();
+  draftListNames.clear();
   reloadBackup.setSuppressed(true); // Suppress beforeunload, pagehide backup and visibility saves.
 }
 // The host calls this on every child before reloading itself (including a still-booting editor).
