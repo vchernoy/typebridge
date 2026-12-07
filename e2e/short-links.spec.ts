@@ -58,6 +58,15 @@ async function openShare(page: Page, text: string): Promise<void> {
   await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
 }
 
+/** Short links saved in this browser (the list behind Settings → Short links). */
+const savedLinks = (page: Page) => page.evaluate(() => (JSON.parse(localStorage.getItem('typebridge.shortLinks.v1') ?? '[]') as unknown[]).length);
+
+/** Opens Settings → Short links in the standalone editor (#481). */
+async function openShortLinkSettings(page: Page): Promise<void> {
+  await page.locator('#settings-open').click();
+  await expect(page.locator('#settings-short-links')).toBeVisible();
+}
+
 async function makeShortLink(page: Page, expiry?: string): Promise<string> {
   await page.locator('#share-short-toggle').click();
   if (expiry) await page.locator('#share-short-expiry').selectOption(expiry);
@@ -71,8 +80,22 @@ test('a short link uploads only ciphertext and opens on another page', async ({ 
   await openShare(page, 'Привет из короткой ссылки');
   // Opening the dialog sends nothing; only the explicit action does.
   expect(api.seen).toEqual([]);
-  await expect(page.locator('#share-short-toggle')).toHaveText('Short link (uploads an encrypted copy)');
+  // One link, two kinds (#481): the full link is the default and says nothing is uploaded; choosing
+  // Short link swaps the privacy text and the panel, still without sending anything.
+  await expect(page.locator('#share-kind-full')).toBeChecked();
+  await expect(page.locator('#share-privacy')).toContainText('nothing is uploaded');
+  await expect(page.locator('#share-short-create')).toBeHidden();
+  await dialog(page).getByLabel('Short link', { exact: true }).check();
+  await expect(page.locator('#share-privacy')).toContainText('Uploads an encrypted copy of this document');
+  await expect(page.locator('#share-url')).toBeHidden();
+  expect(api.seen).toEqual([]);
   const link = await makeShortLink(page);
+  // Create and copy: the link is copied, or selected with an explanation where the clipboard is refused.
+  await expect(page.locator('#share-short-status')).toContainText(/Copied\.|Copy unavailable: the link is selected/);
+  await dialog(page).getByLabel('Full link', { exact: true }).check();
+  await expect(page.locator('#share-url')).toBeVisible();
+  await expect(page.locator('#share-privacy')).toContainText('nothing is uploaded');
+  await dialog(page).getByLabel('Short link', { exact: true }).check();
   expect(link).toMatch(/^http:\/\/127\.0\.0\.1:4173\/s\/#[0-9A-Za-z]{10}\.[A-Za-z0-9_-]{22}$/);
   await expect(page.locator('#share-short-status')).toContainText('Expires');
 
@@ -90,6 +113,57 @@ test('a short link uploads only ciphertext and opens on another page', async ({ 
   await expect(reader.locator('#read-text')).toContainText('Привет из короткой ссылки');
   const get = api.seen.find((request) => request.method === 'GET')!;
   expect(get.url).not.toContain(key);
+});
+
+test('on a phone the short link gets its own row and can be read whole (#481)', async ({ page, context }) => {
+  await serveApi(context);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openShare(page, 'text');
+  await makeShortLink(page);
+  const field = dialog(page).locator('#share-short-url');
+  const box = await field.boundingBox();
+  const row = await dialog(page).locator('.share-short-row').boundingBox();
+  expect(box!.width).toBeGreaterThan(row!.width - 2);
+  const copy = await dialog(page).getByRole('button', { name: 'Copy short link' }).boundingBox();
+  expect(copy!.y).toBeGreaterThanOrEqual(box!.y + box!.height);
+  expect(await dialog(page).evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test('an upload that finishes after switching back to Full link leaves the clipboard alone (#482)', async ({ page, context }) => {
+  await serveApi(context);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await context.route(`${API_HOST}/api/v1/s?**`, async (route) => { await held; await route.fallback(); });
+  await page.addInitScript(() => {
+    const writes: string[] = [];
+    Object.defineProperty(window, 'clipboardWrites', { value: writes });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { writes.push(text); } } });
+  });
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Uploading encrypted copy…');
+  await dialog(page).getByLabel('Full link', { exact: true }).check();
+  await dialog(page).getByRole('button', { name: 'Copy link' }).click();
+  await expect(dialog(page).locator('.share-full-panel .share-status')).toHaveText('Link copied.');
+  const full = await page.locator('#share-url').inputValue();
+  release();
+  await expect.poll(() => savedLinks(page)).toBe(1);
+  // The finished short link is kept for later, but the full link stays on the clipboard.
+  expect(await page.evaluate(() => (window as unknown as { clipboardWrites: string[] }).clipboardWrites)).toEqual([full]);
+  await dialog(page).getByLabel('Short link', { exact: true }).check();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready');
+});
+
+test('embed copy feedback stays visible while Short link is chosen (#482)', async ({ page, context }) => {
+  await serveApi(context);
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } }));
+  await openShare(page, 'text');
+  await dialog(page).getByLabel('Short link', { exact: true }).check();
+  await dialog(page).locator('#share-embed-toggle').click();
+  await dialog(page).getByRole('button', { name: 'Copy embed code' }).click();
+  await expect(dialog(page).locator('.share-embed-status')).toBeVisible();
+  await expect(dialog(page).locator('.share-embed-status')).toHaveText('Embed code copied.');
 });
 
 test('expired, deleted and damaged short links explain themselves', async ({ page, context }) => {
@@ -125,9 +199,19 @@ test('Never appears only with an owner key, and changing options voids a made li
   await openShare(page, 'text');
   await page.locator('#share-short-toggle').click();
   await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days']);
-  await page.locator('#share-short-owner-toggle').click();
-  await page.locator('#share-short-owner-key').fill(OWNER_KEY);
-  await page.locator('#share-short-owner-save').click();
+  await expect(dialog(page).locator('.share-short-manage')).toContainText('Settings → Short links');
+  // The owner key lives in Settings → Short links, not in the Share dialog (#481).
+  await expect(dialog(page).getByText('Owner key')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await openShortLinkSettings(page);
+  await expect(page.locator('#settings-short-links-empty')).toBeVisible();
+  await page.locator('#settings-owner-key-toggle').click();
+  await page.locator('#settings-owner-key').fill(OWNER_KEY);
+  await page.locator('#settings-owner-key-save').click();
+  await expect(page.locator('#settings-short-links-status')).toHaveText('Owner key saved in this browser.');
+  await page.locator('#settings-close').click();
+  await page.locator('#share-open').click();
+  await page.locator('#share-short-toggle').click();
   await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days', 'Never']);
   await page.locator('#share-short-expiry').selectOption('never');
   await page.locator('#share-short-create').click();
@@ -137,23 +221,26 @@ test('Never appears only with an owner key, and changing options voids a made li
   expect(await page.evaluate(() => localStorage.getItem('typebridge.shortLinkOwnerKey.v1'))).toBe(OWNER_KEY);
 
   // A reader option changes the long link, so the short link made from the old one is withdrawn,
-  // but it stays deletable from the list of links made in this browser, also after reopening.
+  // but it stays deletable from Settings → Short links.
   const made = [...api.store.rows.keys()][0];
   await dialog(page).locator('#share-options-toggle').click();
   await dialog(page).locator('#share-edit').uncheck();
   await expect(page.locator('#share-short-url')).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(dialog(page)).toHaveCount(0);
-  await page.locator('#share-open').click();
-  await page.locator('#share-short-toggle').click();
-  await expect(page.locator('#share-short-made-toggle')).toHaveText('Short links made in this browser (1)');
-  await page.locator('#share-short-made-toggle').click();
-  await expect(page.locator('#share-short-made-list li')).toContainText(`/s/#${made}`);
-  await expect(page.locator('#share-short-made-list li')).toContainText('Never expires.');
+  await openShortLinkSettings(page);
+  const item = page.locator('#settings-short-links-list li');
+  await expect(item).toContainText(`/s/#${made}`);
+  await expect(item).toContainText('Never expires.');
   await page.getByRole('button', { name: `Delete short link ${made}` }).click();
-  await expect(page.locator('#share-short-status')).toHaveText('Short link deleted. It no longer opens.');
+  await expect(page.locator('#settings-short-links-status')).toHaveText('Short link deleted. It no longer opens.');
   expect(api.store.rows.size).toBe(0);
-  await expect(page.locator('#share-short-made-toggle')).toBeHidden();
+  await expect(page.locator('#settings-short-links-list')).toBeHidden();
+  await expect(page.locator('#settings-short-links-empty')).toBeVisible();
+  // Clearing the key removes Never again.
+  await page.locator('#settings-owner-key').fill('');
+  await page.locator('#settings-owner-key-save').click();
+  await expect(page.locator('#settings-short-links-status')).toHaveText('Owner key removed from this browser.');
 });
 
 test('the Share dialog still opens when the browser refuses site storage', async ({ page, context }) => {
@@ -182,7 +269,7 @@ test('an upload that finishes after an option change stays deletable', async ({ 
   await dialog(page).locator('#share-options-toggle').click();
   await dialog(page).locator('#share-edit').uncheck();
   release();
-  await expect(page.locator('#share-short-made-toggle')).toHaveText('Short links made in this browser (1)');
+  await expect.poll(() => savedLinks(page)).toBe(1);
   await expect(page.locator('#share-short-url')).toBeHidden();
   expect(api.store.rows.size).toBe(1);
 });
@@ -216,7 +303,7 @@ test('the /s/ page acts only on the link currently in the address bar', async ({
   await openShare(page, 'первый документ');
   const first = await makeShortLink(page);
   await page.locator('#share-short-create').click();
-  await expect(page.locator('#share-short-made-toggle')).toHaveText('Short links made in this browser (2)');
+  await expect.poll(() => savedLinks(page)).toBe(2);
   const reader = await context.newPage();
   // Hold the first download until the second link has been opened in the same tab.
   const firstId = new URL(first).hash.slice(1, 11);
@@ -239,4 +326,20 @@ test('a wrong owner key is reported, not silently ignored', async ({ page, conte
   await page.locator('#share-short-toggle').click();
   await page.locator('#share-short-create').click();
   await expect(page.locator('#share-short-status')).toContainText('owner key was not accepted');
+});
+
+test('host Settings lists a short link made in an editor window (#481)', async ({ page, context }) => {
+  await serveApi(context);
+  await page.goto('/');
+  const editor = page.frameLocator('.host-window iframe').first();
+  await expect(editor.locator('#editor')).toBeEnabled();
+  await editor.locator('#editor').fill('from a window');
+  await editor.locator('#share-open').click();
+  await editor.locator('#share-short-toggle').click();
+  await editor.locator('#share-short-create').click();
+  await expect(editor.locator('#share-short-status')).toContainText('Short link ready');
+  const id = new URL(await editor.locator('#share-short-url').inputValue()).hash.slice(1, 11);
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.locator('#settings-open').click();
+  await expect(page.locator('#settings-short-links-list li')).toContainText(`/s/#${id}`);
 });

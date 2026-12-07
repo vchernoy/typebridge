@@ -198,8 +198,9 @@ test('Copy link copies or explains, and every control is reachable with Tab', as
     await page.keyboard.press('Tab');
     order.push(await page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent || ''));
   }
-  // The e2e build configures the short-link API (#425), so its disclosure follows Copy link.
-  expect(order).toEqual(['share-url', 'share-copy', 'share-short-toggle', 'share-embed-toggle', 'share-options-toggle', 'share-preview-toggle']);
+  // Options come before the link (#481). The e2e build configures the short-link API (#425), so the
+  // Full/Short choice is one radio group (one Tab stop, on the checked Full link) before the field.
+  expect(order).toEqual(['share-options-toggle', 'share-kind-full', 'share-url', 'share-copy', 'share-embed-toggle', 'share-preview-toggle']);
   await dialog(page).locator('#share-options-toggle').focus();
   await page.keyboard.press('Enter');
   await dialog(page).getByRole('button', { name: 'Close' }).focus();
@@ -208,7 +209,7 @@ test('Copy link copies or explains, and every control is reachable with Tab', as
     await page.keyboard.press('Tab');
     expanded.push(await page.evaluate(() => document.activeElement?.id || ''));
   }
-  expect(expanded).toEqual(['share-url', 'share-copy', 'share-short-toggle', 'share-embed-toggle', 'share-options-toggle', 'share-edit', 'share-heading', 'share-preview-toggle', 'confirm-dialog-close']);
+  expect(expanded).toEqual(['share-options-toggle', 'share-edit', 'share-heading', 'share-kind-full', 'share-url', 'share-copy', 'share-embed-toggle', 'share-preview-toggle', 'confirm-dialog-close']);
   await page.keyboard.press('Escape');
   await expect(dialog(page)).toHaveCount(0);
 });
@@ -221,6 +222,8 @@ test('a long link is flagged and a too-large document is refused', async ({ page
   await setText(page, 'Длинный', varied);
   await page.locator('#share-open').click();
   await expect(dialog(page).locator('.share-status')).toContainText('This link is long.');
+  // The e2e build has short links (#425), so the warning points to them first (#481).
+  await expect(dialog(page).locator('.share-status')).toContainText('choose Short link above');
   await dialog(page).getByRole('button', { name: 'Close' }).click();
   let huge = '';
   for (let i = 0; i < 60_000; i++) { seed = (seed * 48271) % 2147483647; huge += String.fromCharCode(0x4e00 + (seed % 20000)); }
@@ -446,6 +449,9 @@ for (const format of ['plain', 'markdown'] as const) {
     await expect(heading).toHaveText('This shared document cannot be opened');
     await expect(heading).not.toHaveClass(/visually-hidden/);
     await reader.goto(hidden.url.pathname + hidden.url.hash);
+    // The Markdown renderer mounts a hidden stage before settling its layout. Wait for the
+    // document under test to be visibly ready before interacting with the adjacent Edit link.
+    if (format === 'markdown') await expect(reader.getByRole('heading', { name: 'Own heading', exact: true })).toBeVisible();
     await reader.getByRole('link', { name: 'Edit', exact: true }).click();
     await expect(reader.locator('.host-status')).toHaveText('Saved as a new document in your Documents.');
     const after = await readStoredDocs(reader, true);

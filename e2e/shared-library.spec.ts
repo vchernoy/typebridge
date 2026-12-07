@@ -109,7 +109,12 @@ test('global clear reloads old readers without automatically restoring the erase
   const editor = await context.newPage(); await editor.goto('/editor.html'); await expect(editor.locator('#editor')).toBeEnabled();
   await editor.locator('#settings-open').click();
   await editor.locator('#clear-local-data').click();
-  await editor.getByRole('button', { name: 'Clear local data', exact: true }).click();
+  // The old editor is still enabled before reload begins; wait for the new document.
+  await Promise.all([
+    editor.waitForEvent('load'),
+    editor.getByRole('button', { name: 'Clear local data', exact: true }).click(),
+  ]);
+  await expect(editor.getByText('All local data was cleared', { exact: true })).toBeVisible();
   await expect(editor.locator('#editor')).toBeEnabled();
   await expect(page.locator('#read-text')).toHaveText('Exact received text\n', { useInnerText: false });
   await page.getByText('Local shared library', { exact: true }).click();
