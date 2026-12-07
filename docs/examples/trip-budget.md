@@ -10,7 +10,8 @@ input travel = 40 in 0..120
 input roomRate = 80 in 40..140
 rooms = ceil(travelers / 2)
 lodging = rooms * nights * roomRate
-total = lodging + travelers * travel
+travelCost = travelers * travel
+total = lodging + travelCost
 perPerson = total / travelers
 ```
 
@@ -36,6 +37,11 @@ Only the three listed rates are accepted; the menu and number field stay in sync
 - Lodging: :value[lodging]{format=fixed:2}
 - **Trip total: :value[total]{format=fixed:2}**
 - **Per traveler: :value[perPerson]{format=fixed:2}**
+
+:::pie[Trip costs]{labels=both format=fixed:2}
+::slice[Lodging]{value=lodging}
+::slice[Travel]{value=travelCost}
+:::
 
 Try Flight and Hotel: for two travelers and three nights the total is 660.00,
 or 330.00 each. Calc owns the defaults (Train and Guesthouse), regardless of

@@ -1,16 +1,16 @@
 # Active Markdown examples
 
-Use TypeBridge with the published ActiveMD 0.16.1 controls. Copy a calculator into
+Use TypeBridge with the ActiveMD version pinned in [package.json](../../package.json). Copy a calculator into
 the editor, choose Documents → Format → Markdown, then open Preview. Share it as
 a rendered page to let recipients use the same controls.
 
 - [Delivery choices](delivery-choices.md): radio buttons, a dropdown and number
   field synchronized to one delivery input, with named constants and formatted option labels.
 - [Trip budget](trip-budget.md): radio travel choices and a lodging dropdown,
-  with readable numeric fields, a slider and dependent per-person costs.
+  with readable numeric fields, a slider, dependent per-person costs and a live lodging/travel pie.
 - [Phone plans](phone-plans.md): a form-like comparison; monthly data use and
   both plans' prices drive the two bills, a conditional verdict and the
-  break-even point.
+  break-even point. A scoped Calc block keeps the Basic bill’s intermediate local.
 - [Quick quiz](quick-quiz.md): numeric, single- and multiple-choice questions
   with Check, Retry and a score; one answer follows a live calculator value.
 
