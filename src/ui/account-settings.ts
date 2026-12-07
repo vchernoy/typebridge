@@ -21,6 +21,9 @@ const RECOVERY_TEXT =
   'This recovery code unlocks your account’s encrypted documents. Save it somewhere safe, such as a password manager. It is shown only now, and nobody, including TypeBridge, can recover your documents without it or another unlock method you add.';
 const RECOVERY_REPLACEMENT_TEXT =
   'The new code replaces the one used for unlocking through this server. Someone who kept the old code and a copy of your encrypted keys can still read your documents, including future saves. Replacing the code does not revoke that access.';
+/** What replacing or removing an unlock method does not do (#447): the master key stays the same. */
+const NOT_REVOKED_TEXT =
+  'Someone who kept the old one and a copy of your encrypted keys can still read your documents, including future saves. This does not revoke that access.';
 const PASSPHRASE_MIN = 12;
 const METHOD_LABELS: Record<UnlockMethod, string> = {
   'recovery-code': 'Recovery code',
@@ -154,7 +157,14 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
     run(opener, async () => {
       let problem = '';
       for (;;) {
-        const first = field('account-new-passphrase', 'New passphrase', 'password', `At least ${PASSPHRASE_MIN} characters. Anyone who knows it can open your account’s documents.`);
+        const first = field(
+          'account-new-passphrase',
+          'New passphrase',
+          'password',
+          replacing
+            ? `At least ${PASSPHRASE_MIN} characters. Anyone who knows it can open your account’s documents. The new passphrase replaces the old one for unlocking through this server; someone who kept the old one and a copy of your encrypted keys can still read your documents.`
+            : `At least ${PASSPHRASE_MIN} characters. Anyone who knows it can open your account’s documents.`,
+        );
         const second = field('account-repeat-passphrase', 'Repeat passphrase', 'password');
         const content = el('div', { className: 'account-dialog' }, ...first.nodes, ...second.nodes, errorLine(problem));
         setTimeout(() => first.input.focus(), 0);
@@ -191,7 +201,7 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
     run(opener, async () => {
       if (
         replacing &&
-        !(await askConfirmChoice({ title: 'Replace passkey?', message: 'The new passkey will unlock this account; the old one will no longer unlock it on any device.', confirmLabel: 'Replace passkey', cancelLabel: 'Keep', returnFocus: opener }))
+        !(await askConfirmChoice({ title: 'Replace passkey?', message: `The new passkey replaces the old one for unlocking through this server. ${NOT_REVOKED_TEXT}`, confirmLabel: 'Replace passkey', cancelLabel: 'Keep', returnFocus: opener }))
       )
         return;
       try {
@@ -215,7 +225,7 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
   const remove = (opener: HTMLElement, method: UnlockMethod) =>
     run(opener, async () => {
       const label = METHOD_LABELS[method];
-      if (!(await askConfirmChoice({ title: `Remove ${label.toLowerCase()}?`, message: `${label} will no longer unlock this account on any device.`, confirmLabel: 'Remove', cancelLabel: 'Keep', returnFocus: opener }))) return;
+      if (!(await askConfirmChoice({ title: `Remove ${label.toLowerCase()}?`, message: `${label} will no longer unlock this account through this server. ${NOT_REVOKED_TEXT}`, confirmLabel: 'Remove', cancelLabel: 'Keep', returnFocus: opener }))) return;
       await account.removeMethod(method);
       return `${label} removed.`;
     });
