@@ -449,6 +449,9 @@ for (const format of ['plain', 'markdown'] as const) {
     await expect(heading).toHaveText('This shared document cannot be opened');
     await expect(heading).not.toHaveClass(/visually-hidden/);
     await reader.goto(hidden.url.pathname + hidden.url.hash);
+    // The Markdown renderer mounts a hidden stage before settling its layout. Wait for the
+    // document under test to be visibly ready before interacting with the adjacent Edit link.
+    if (format === 'markdown') await expect(reader.getByRole('heading', { name: 'Own heading', exact: true })).toBeVisible();
     await reader.getByRole('link', { name: 'Edit', exact: true }).click();
     await expect(reader.locator('.host-status')).toHaveText('Saved as a new document in your Documents.');
     const after = await readStoredDocs(reader, true);
