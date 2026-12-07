@@ -11,6 +11,8 @@ describe('Markdown names without a # heading', () => {
     ['~~~\ncode\n~~~\nAfter tildes', 'After tildes'],
     ['<!-- note\nstill note -->\nAfter comment', 'After comment'],
     ['<!-- one line -->\nAfter comment', 'After comment'],
+    ['<!--\n```\n-->\nVisible title', 'Visible title'],
+    ['```\n<!--\n```\nAfter code with a comment opener', 'After code with a comment opener'],
     ['<div align="center">\n</div>\nAfter tags', 'After tags'],
     ['::grid{cols=2}\nAfter directive', 'After directive'],
     ['***\n\n===\nAfter rules', 'After rules'],

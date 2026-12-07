@@ -87,6 +87,11 @@ export function firstMarkdownTextLine(text: string): string {
   let comment = false;
   for (; i < lines.length; i++) {
     const line = lines[i]!;
+    // Inside a comment, backticks are comment text; inside a code fence, `<!--` is code.
+    if (!fence && (comment || /^\s*<!--/.test(line))) {
+      comment = !line.includes('-->');
+      continue;
+    }
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (marker) {
       if (!fence) fence = marker;
@@ -94,10 +99,6 @@ export function firstMarkdownTextLine(text: string): string {
       continue;
     }
     if (fence) continue;
-    if (comment || /^\s*<!--/.test(line)) {
-      comment = !line.includes('-->');
-      continue;
-    }
     if (/^\s*(<\/?[A-Za-z][^>]*>\s*)+$/.test(line) || /^\s*::/.test(line)) continue;
     if (/^\s*([=\-*_]\s*)+$/.test(line)) continue;
     const body = line.replace(/^\s*(>\s*)*([-*+]\s+|\d{1,9}[.)]\s+)?(\[[ xX]\]\s+)?/, '').trim();
