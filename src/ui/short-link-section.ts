@@ -6,7 +6,7 @@
 import { sharePayloadFromHash } from '../editor/share-link';
 import type { ShortLinkAccountApi } from '../view/embed-api';
 import {
-  createShortLink, deleteShortLink, forgetCreatedShortLink, listCreatedShortLinks, readOwnerKey, rememberCreatedShortLink, writeOwnerKey,
+  createShortLink, deleteShortLink, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
   DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, type CreateFailure, type ShortExpiry,
 } from '../editor/short-link';
 
@@ -16,7 +16,7 @@ const FAILURES: Record<CreateFailure, string> = {
   'not-compact': 'A short link is unavailable for this document right now. Use the long link above.',
   'too-large': 'This document is too large for a short link. Use the long link above.',
   'rate-limited': 'Too many short links were made from this network just now. Try again in a minute.',
-  'owner-key': 'The owner key was not accepted. Check it under Owner key, or clear it.',
+  'owner-key': 'The owner key was not accepted. Check it in Settings → Account → Owner key, or clear it.',
   'signed-out': 'Your sign-in has ended. Sign in again in Settings → Account, or choose a shorter expiry.',
   expiry: 'This expiry is not available. Choose another.',
   offline: 'The server could not be reached. Check your connection, or use the long link above.',
@@ -63,7 +63,11 @@ export function createShortLinkSection(deps: {
   };
   fillExpiry();
   // Asked only when Short link is chosen, and only of a signed-in account (one API request).
+  let activated = false;
   const activate = (): void => {
+    fillExpiry();
+    if (activated) return;
+    activated = true;
     const account = deps.account?.();
     if (!account) return;
     void account.expiries().then((choices) => {
@@ -114,75 +118,6 @@ export function createShortLinkSection(deps: {
   status.id = 'share-short-status';
   status.setAttribute('aria-live', 'polite');
 
-  // Owner key: lets the site owner make links that never expire. Kept only in this browser.
-  const owner = document.createElement('details');
-  owner.className = 'share-short-owner';
-  const ownerSummary = document.createElement('summary');
-  ownerSummary.id = 'share-short-owner-toggle';
-  ownerSummary.textContent = 'Owner key';
-  const ownerHint = document.createElement('p');
-  ownerHint.textContent = 'For the owner of this TypeBridge site: the owner key allows links that never expire. It is kept only in this browser and is never put in a link.';
-  const ownerLabel = document.createElement('label');
-  ownerLabel.htmlFor = 'share-short-owner-key';
-  ownerLabel.textContent = 'Owner key';
-  const ownerInput = document.createElement('input');
-  ownerInput.type = 'password';
-  ownerInput.id = 'share-short-owner-key';
-  ownerInput.autocomplete = 'off';
-  ownerInput.spellcheck = false;
-  ownerInput.value = readOwnerKey();
-  const ownerSave = document.createElement('button');
-  ownerSave.type = 'button';
-  ownerSave.id = 'share-short-owner-save';
-  ownerSave.textContent = 'Save key';
-  ownerSave.addEventListener('click', () => {
-    const value = ownerInput.value.trim();
-    status.textContent = writeOwnerKey(value)
-      ? value ? 'Owner key saved in this browser.' : 'Owner key removed from this browser.'
-      : 'The owner key could not be saved: this browser blocks site storage.';
-    fillExpiry();
-  });
-  owner.append(ownerSummary, ownerHint, ownerLabel, ownerInput, ownerSave);
-
-  // Every short link made in this browser stays deletable here, whatever happened to the dialog
-  // since (#431 review): the list is rebuilt from the saved delete tokens.
-  const madeDisclosure = document.createElement('details');
-  madeDisclosure.className = 'share-short-made';
-  const madeSummary = document.createElement('summary');
-  madeSummary.id = 'share-short-made-toggle';
-  const madeList = document.createElement('ul');
-  madeList.id = 'share-short-made-list';
-  madeDisclosure.append(madeSummary, madeList);
-  const deleteRecord = async (id: string, deleteToken: string, button: HTMLButtonElement): Promise<boolean> => {
-    button.disabled = true;
-    const deleted = await deleteShortLink(id, deleteToken);
-    button.disabled = false;
-    if (!deleted) { status.textContent = 'The short link could not be deleted right now. Try again.'; return false; }
-    forgetCreatedShortLink(id);
-    if (made?.id === id) invalidate();
-    status.textContent = 'Short link deleted. It no longer opens.';
-    renderMade();
-    return true;
-  };
-  const renderMade = (): void => {
-    const records = listCreatedShortLinks();
-    madeDisclosure.hidden = records.length === 0;
-    madeSummary.textContent = `Short links made in this browser (${records.length})`;
-    madeList.replaceChildren(...records.map((record) => {
-      const item = document.createElement('li');
-      const label = document.createElement('span');
-      const created = new Date(record.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-      label.textContent = `…/s/#${record.id} · made ${created} · ${describeExpiry(record.expiresAt)}`;
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = 'Delete';
-      button.setAttribute('aria-label', `Delete short link ${record.id}`);
-      button.addEventListener('click', () => { void deleteRecord(record.id, record.deleteToken, button); });
-      item.append(label, ' ', button);
-      return item;
-    }));
-  };
-
   let generation = 0;
   let made: { id: string; deleteToken: string } | undefined;
   const invalidate = (): void => {
@@ -222,9 +157,9 @@ export function createShortLinkSection(deps: {
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
     const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
+    if (kept) window.dispatchEvent(new Event('typebridge-short-links-changed'));
     if (current !== generation) {
       if (outcome.ok && !kept) void deleteShortLink(outcome.id, outcome.deleteToken);
-      renderMade();
       return;
     }
     create.disabled = false;
@@ -234,7 +169,6 @@ export function createShortLinkSection(deps: {
     result.hidden = false;
     const ready = `Short link ready. ${describeExpiry(outcome.expiresAt)}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
     status.textContent = ready;
-    renderMade();
     // Create and copy: one action from choosing an expiry to a link on the clipboard (#481). If
     // the person switched back to Full link meanwhile, keep the result but leave their clipboard
     // and focus alone (#482 review).
@@ -261,11 +195,22 @@ export function createShortLinkSection(deps: {
     }
   });
 
+  const deleteRecord = async (id: string, deleteToken: string, button: HTMLButtonElement): Promise<void> => {
+    button.disabled = true;
+    const deleted = await deleteShortLink(id, deleteToken);
+    button.disabled = false;
+    if (!deleted) { status.textContent = 'The short link could not be deleted right now. Try again.'; return; }
+    forgetCreatedShortLink(id);
+    window.dispatchEvent(new Event('typebridge-short-links-changed'));
+    invalidate();
+    status.textContent = 'Short link deleted. It no longer opens.';
+    create.focus();
+  };
+
   remove.addEventListener('click', () => {
     if (made) void deleteRecord(made.id, made.deleteToken, remove);
   });
 
-  renderMade();
-  section.append(createRow, result, status, madeDisclosure, owner);
+  section.append(createRow, result, status);
   return { element: section, invalidate, activate };
 }

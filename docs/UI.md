@@ -143,3 +143,5 @@ so the final document content remains reachable above the input panel (#374).
 Loading saved inputs returns keyboard focus from the retired Load control to Reset,
 including browsers that retain focus on hidden controls; an explicit focus move to
 another control while the document remounts is preserved.
+
+Settings → Account includes Owner key and Short links made in this browser whenever short links are available, with no sign-in required. Share keeps only the current short link’s create/copy/delete controls; saved links remain manageable after closing Share (#483).

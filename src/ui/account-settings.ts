@@ -13,6 +13,7 @@ import { PasskeyCancelledError, PasskeyUnsupportedError } from '../account/passk
 import { askConfirmChoice } from './confirm-dialog';
 import { button, el, errorLine, field } from './account-fields';
 import { accountDocuments } from '../account/documents';
+import { accountSettingsGroup } from './account-settings-group';
 import { exposeHostPageApi } from '../view/embed-api';
 
 export const ACCOUNT_ABOUT_TEXT =
@@ -65,20 +66,13 @@ export function installAccountSettings(): void {
 
 export function setupAccountSettings(account: Account | null, panel: HTMLElement | null = document.querySelector('#settings-panel')): void {
   if (!account || !panel) return;
-  const heading = el('h3', { id: 'settings-account-title', textContent: 'Account', tabIndex: -1 });
-  const group = el('div', { id: 'settings-account', className: 'settings-group' });
-  group.setAttribute('role', 'group');
-  group.setAttribute('aria-labelledby', heading.id);
+  const group = accountSettingsGroup(panel);
   const about = el('p', { className: 'setting-note', textContent: ACCOUNT_ABOUT_TEXT });
   const summary = el('p', { id: 'account-summary' });
   const actions = el('div', { className: 'account-actions' });
   const status = el('p', { id: 'account-status' });
   status.setAttribute('role', 'status');
-  group.append(heading, about, summary, actions, status);
-  // First in the panel after its header: it holds the account's sign-in, not a preference.
-  const head = panel.querySelector('.settings-head');
-  if (head) head.after(group);
-  else panel.prepend(group);
+  group.querySelector('#settings-account-title')!.after(about, summary, actions, status);
 
   let busy = false;
   /** Runs one action at a time; reports failures in the status line, never the entered text. */

@@ -329,13 +329,12 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     const shortChoice = choice('share-short-toggle', 'Short link', false);
     linkLabel.className = 'visually-hidden';
     linkLabel.textContent = 'Full link address';
-    let activated = false;
     const show = (): void => {
       const isShort = shortChoice.checked;
       privacy.textContent = isShort ? SHORT_LINK_PRIVACY_TEXT : SHARE_PRIVACY_TEXT;
       fullPanel.hidden = isShort;
       short.element.hidden = !isShort;
-      if (isShort && !activated) { activated = true; short.activate(); }
+      if (isShort) short.activate();
     };
     full.addEventListener('change', show);
     shortChoice.addEventListener('change', show);

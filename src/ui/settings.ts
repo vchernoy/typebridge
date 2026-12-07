@@ -17,6 +17,7 @@ let embedded = false;
 function open(): void {
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   panel.hidden = false;
+  panel.dispatchEvent(new Event('typebridge-settings-open'));
   openButton.setAttribute('aria-expanded', 'true');
   closeButton.focus();
 }

@@ -228,6 +228,7 @@ const { setFocusMode, restoreFocusMode, resetLayout, applyFocusModeOnly } = setu
 setupSettings({ embedded });
 // Embedded windows use the host page's Settings, which owns the account (#435).
 if (!embedded && import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN) void import('./ui/account-settings').then((module) => module.installAccountSettings());
+if (!embedded && import.meta.env.VITE_SHORT_LINK_API) void import('./ui/short-link-settings').then(module => module.installShortLinkSettings());
 let docSearchQuery = '';
 setupSharedLibrary(() => state.db);
 setupRememberSharedPreference();
