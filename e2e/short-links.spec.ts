@@ -406,3 +406,35 @@ test('Settings refreshes when a closed Share upload finishes (#483)', async ({ p
   release();
   await expect(page.locator('#share-short-made-toggle')).toHaveText('Short links made in this browser (1)');
 });
+
+
+test('a slow deletion cannot withdraw a newer short link when storage is blocked (#483 review)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await openShare(page, 'synthetic document');
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key: string, value: string) {
+      if (key === 'typebridge.shortLinks.v1') throw new DOMException('full', 'QuotaExceededError');
+      setItem.call(this, key, value);
+    };
+  });
+  const first = await makeShortLink(page);
+  const id = new URL(first).hash.slice(1, 11);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await context.route(`${API_HOST}/api/v1/s/${id}`, async route => { await held; await route.fallback(); });
+  await page.locator('#share-short-delete').click();
+  await expect(page.locator('#share-short-delete')).toBeDisabled();
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready');
+  await expect(page.locator('#share-short-url')).not.toHaveValue(first);
+  const second = await page.locator('#share-short-url').inputValue();
+  release();
+  await expect.poll(() => api.store.rows.size).toBe(1);
+  await expect(page.locator('#share-short-url')).toBeVisible();
+  await expect(page.locator('#share-short-url')).toHaveValue(second);
+  await expect(page.locator('#share-short-delete')).toBeEnabled();
+  await page.locator('#share-short-delete').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Short link deleted. It no longer opens.');
+  expect(api.store.rows.size).toBe(0);
+});
