@@ -331,3 +331,14 @@ test('a list refresh while moving through the rows keeps the highlight, so Enter
   await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
   await expect(documentRow(page, first)).toHaveAttribute('data-active', 'true');
 });
+
+test('an untitled Markdown document without a # heading is listed under its first line of text', async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await openDocuments(page);
+  await page.locator('#document-format').selectOption('markdown');
+  const id = await saveText(page, '```\ncode first\n```\nQueue recovery\n===\n\nBody');
+  await openDocuments(page);
+  await expect(documentRow(page, id).locator('.doc-row-title')).toHaveText('Queue recovery');
+  await expect(page.locator('#draft-title')).toHaveValue('Untitled document');
+});
