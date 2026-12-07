@@ -6,12 +6,12 @@ sliders, radio buttons, and dropdowns. Share a rendered link so readers can chan
 inputs and see the results update in their browser. Try a [copyable calculator](docs/examples/README.md).
 
 TypeBridge also supports plain text and optional Russian transliteration. Type
-`privet` to get `привет`. No account, backend, analytics or text uploads. MIT licensed.
+`privet` to get `привет`. No analytics. Text leaves the browser only when you choose to: an encrypted short link, or the optional, invite-only encrypted account. MIT licensed.
 See [LICENSE](LICENSE).
 
 ## Current capabilities
 
-Implemented on `main`: live transliteration and literal input; selected-text conversion in both directions; custom mapping rules with JSON import/export; Find & Replace with optional regex; Undo/Redo saved with documents; document creation, naming and deletion; TXT/Markdown/JSON backup and import; Focus Mode; resizing; word/character counts and saved System/Light/Dark appearance.
+Implemented on `main`: live transliteration and literal input; selected-text conversion in both directions; custom mapping rules with JSON import/export; Find & Replace with optional regex; Undo/Redo saved with documents; document creation, naming and deletion; TXT/Markdown/JSON backup and import; Interactive HTML export; Focus Mode; resizing; word/character counts and saved System/Light/Dark appearance.
 
 Documents and history use IndexedDB. Settings and custom rules use localStorage; tab selection and Find/Replace strings use sessionStorage. Revision checks preserve conflicting tab edits as copies. With autosave enabled, each edit is also recorded in IndexedDB as a change record, so a crash before the next full save can be recovered as a copy; a temporary emergency journal in localStorage (text and title, visible to other tabs) is written only while those records cannot protect the latest edit, for example before the first save or when IndexedDB is unusable ([architecture](docs/ARCHITECTURE.md), #37). On pagehide or beforeunload the tab attempts a reload snapshot in its sessionStorage (text, title and Undo history). These copies are cleared once the edit is saved; clearing IndexedDB alone does not remove them. These are browser-local copies, subject to quota, eviction and browser lifecycle limits: export important work. See [architecture](docs/ARCHITECTURE.md) and [settings lifetimes](docs/SETTINGS-PERSISTENCE.md).
 
@@ -21,7 +21,7 @@ GitHub Pages deployment is enabled for main. Successful Actions deployment is no
 
 ## Active Markdown and calculators
 
-TypeBridge bundles the published ActiveMD **0.9.0** packages, including readable
+TypeBridge bundles the ActiveMD versions pinned in [package.json](package.json), including readable
 `:edit{input=price}` and `:slider[Quantity]{input=quantity step=1}` controls,
 native numeric radio groups and dropdowns. Use named Calc constants in defaults, ranges,
 choice values and numeric control attributes. Quote attribute expressions with spaces. Existing `:input[name]` syntax remains
@@ -42,7 +42,7 @@ are not provided by this upgrade.
 
 ## Workspace
 
-The top bar holds the editable document title, ▾ Documents menu, compact save state, Latin/Кириллица typing switch, Focus and Settings. The editing toolbar offers Undo/Redo, selected-text conversion, Find and Copy; its ⋯ menu contains Go to line and Clear text. Find/Replace and Go to line open on demand. Settings groups the shortcut, mapping rules, Autosave and Tab indents.
+The top bar holds the editable document title with its per-document Autosave checkbox, ▾ Documents menu, compact save state, Edit/Preview, Share, Latin/Кириллица typing switch, Focus and Settings. The editing toolbar offers Undo/Redo, selected-text conversion, Find and Copy; its ⋯ menu contains Go to line, Clear text and Keyboard shortcuts. Find/Replace and Go to line open on demand. Settings groups the shortcut, mapping rules, Saving (Private session), Editor, Appearance and Defaults.
 
 Focus mode keeps the same title, document menu, save state and typing switch above the editor, plus Exit focus. On phones controls wrap to fit; larger text may need extra rows. The detailed status line under the editor retains storage and conflict warnings. See the [current UI](docs/UI.md).
 
@@ -65,6 +65,5 @@ Rendered Markdown bundles [Fira Math 0.3.4](src/view/fonts/README.md), licensed 
 
 ## Standalone export prototype
 
-The [standalone HTML research/prototype](docs/STANDALONE-EXPORT.md) has a separate
-build and downloadable PR artifact for offline testing. It is not an editor export
-menu or a change to production Pages; its current scope exports source/defaults.
+Documents → Export… → **Interactive HTML** downloads a self-contained page with the
+document and its live controls; see [standalone export](docs/STANDALONE-EXPORT.md).

@@ -22,22 +22,22 @@ Current follow-ups and priorities are listed once, in [ROADMAP.md](ROADMAP.md); 
 
 ## #257 private mode: step 2a model/log
 
-The four-field model/log foundation shipped in #265 (`c0f9be4`), Refs #257, #255, #37. Step 2b shipped in #266 (`1a749b0`). New-private-document traces (3) and clear local data (4) remain later PRs.
+The four-field model/log foundation shipped in #265 (`c0f9be4`), Refs #257, #255, #37. Step 2b shipped in #266 (`1a749b0`). Steps 3 (new private documents leave no trace) and 4 (clear local data) shipped later; see below.
 
 ## #257 step 2b: document search UI
 
-Shipped in #266: Find/Replace bound to document fields and independent histories; title history captured/restored; viewer queries in memory only; privacy toggles preserve fields; old search-content keys removed. Host layout stores ids/geometry with no live title strings. Refs #257, #255. Steps 3–4 are later PRs.
+Shipped in #266: Find/Replace bound to document fields and independent histories; title history captured/restored; viewer queries in memory only; privacy toggles preserve fields; old search-content keys removed. Host layout stores ids/geometry with no live title strings. Refs #257, #255. Steps 3–4 shipped later.
 
 ### Private mode step 2c — carried residuals
 
-Implemented in this change, pending review/CI: missing comparison viewers retain the requested document ID and accept recreation at revision 1 (#261), including missed-signal reconciliation on focus; pending startup restore refreshes the writable boundary after its revision bump (#263); storage preference sync uses the same-target/reversal guard. Refs #257. Steps 3–4 remain separate.
+Shipped: missing comparison viewers retain the requested document ID and accept recreation at revision 1 (#261), including missed-signal reconciliation on focus; pending startup restore refreshes the writable boundary after its revision bump (#263); storage preference sync uses the same-target/reversal guard. Refs #257. Steps 3–4 shipped separately.
 
 
 ### Private mode step 3 — new private documents leave no trace
 
-Implemented in this change, pending independent review and CI: private revision-zero documents omit rows/logs/ownership records, active hints, positions, backups, and host-layout IDs. Their local picker labels them Private / Not saved; other windows learn no new document. Saving opts into normal ownership and metadata. New tests inspect IndexedDB, session/local storage, BroadcastChannel messages, host layout, second-tab pickers, reload/close, and resuming saving. Step 4 remains later work. Refs #257, #255.
+Shipped: private revision-zero documents omit rows/logs/ownership records, active hints, positions, backups, and host-layout IDs. Their local picker labels them Private / Not saved; other windows learn no new document. Saving opts into normal ownership and metadata. New tests inspect IndexedDB, session/local storage, BroadcastChannel messages, host layout, second-tab pickers, reload/close, and resuming saving. Step 4 remains later work. Refs #257, #255.
 
 
 ### Private mode step 4 — clear local data
 
-Implemented in this change, pending independent review and CI, Refs #257/#255: separately confirmed per-document and all-content clearing; settings/private preference retained; old connections and in-flight writes invalidated; cross-tab notices and session cleanup; successful global clear reloads all pages (including the host), consuming a content-free one-shot notice; per-document clear retains only the initiating private scratch copy. Clearing uses existing document deletion and database versionchange mechanisms. Unit and browser checks inspect data/metadata, cancel/failure behavior, second tabs/viewers, host layout, resaving a kept scratch document, delayed appends before per-document deletion, partial metadata failures/retry, held recovery/startup/switch, two successive clears and a held transaction during clear-all. Old pages never reopen cleared storage; existing per-path guards remain defence in depth.
+Shipped, Refs #257/#255: separately confirmed per-document and all-content clearing; settings/private preference retained; old connections and in-flight writes invalidated; cross-tab notices and session cleanup; successful global clear reloads all pages (including the host), consuming a content-free one-shot notice; per-document clear retains only the initiating private scratch copy. Clearing uses existing document deletion and database versionchange mechanisms. Unit and browser checks inspect data/metadata, cancel/failure behavior, second tabs/viewers, host layout, resaving a kept scratch document, delayed appends before per-document deletion, partial metadata failures/retry, held recovery/startup/switch, two successive clears and a held transaction during clear-all. Old pages never reopen cleared storage; existing per-path guards remain defence in depth.
