@@ -103,13 +103,59 @@
   padding-inline-start: 1.2em;
   overflow-wrap: anywhere;
 }
-.share-short-disclosure[open],
 .share-short-owner[open] {
   display: grid;
   gap: 8px;
 }
-.share-short-row[hidden] {
+/* One link, two kinds (#481): Full link or Short link, in one row. */
+.share-kind {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.share-kind-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.share-short-panel,
+.share-short-result,
+.share-full-panel {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+:is(.share-short-panel, .share-short-result, .share-full-panel)[hidden] {
   display: none;
+}
+.share-short-create-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.share-short-create-row select {
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.share-text-button {
+  justify-self: start;
+  min-height: 32px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
 }
 .share-dialog {
   display: grid;
@@ -126,34 +172,20 @@
   background: var(--background);
   overflow-wrap: anywhere;
 }
-:is(
-    .share-preview-disclosure,
-    .share-reader-options,
-    .share-embed-disclosure,
-    .share-short-disclosure,
-    .share-short-owner,
-    .share-short-made
-  )
+:is(.share-preview-disclosure, .share-reader-options, .share-embed-disclosure, .share-short-owner, .share-short-made)
   > summary {
   min-height: 44px;
   padding-block: 10px;
   cursor: pointer;
 }
-:is(
-    .share-preview-disclosure,
-    .share-reader-options,
-    .share-embed-disclosure,
-    .share-short-disclosure,
-    .share-short-owner,
-    .share-short-made
-  )
+:is(.share-preview-disclosure, .share-reader-options, .share-embed-disclosure, .share-short-owner, .share-short-made)
   > summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .share-option-values,
 .share-embed-hint,
-.share-short-privacy {
+#share-privacy {
   display: block;
   color: var(--muted);
   font-size: 0.85rem;
@@ -187,8 +219,13 @@
   min-height: 44px;
   font: inherit;
 }
+.share-short-row input {
+  /* A short link (about 60 characters) can be read whole: on a phone it gets its own row (#481). */
+  flex-basis: 16em;
+}
 .share-status:empty,
-.share-short-status:empty {
+.share-short-status:empty,
+.share-embed-status:empty {
   display: none;
 }
 

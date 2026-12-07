@@ -1,6 +1,7 @@
 /**
  * Share dialog → Short link (#425): an explicit, opt-in upload of an encrypted copy. Shown only
- * when the short-link API is configured. Nothing is sent until Create short link is pressed.
+ * when the short-link API is configured and the person chooses Short link (#481). Nothing is sent
+ * until Create and copy is pressed.
  */
 import { sharePayloadFromHash } from '../editor/share-link';
 import type { ShortLinkAccountApi } from '../view/embed-api';
@@ -34,22 +35,17 @@ export function createShortLinkSection(deps: {
   base: () => string;
   /** The signed-in account's allowance (#435), if this build has accounts. */
   account?: () => ShortLinkAccountApi | null;
-}): { element: HTMLElement; invalidate: () => void } {
-  const section = document.createElement('details');
-  section.className = 'share-short-disclosure';
-  const summary = document.createElement('summary');
-  summary.id = 'share-short-toggle';
-  summary.textContent = 'Short link (uploads an encrypted copy)';
-  const privacy = document.createElement('p');
-  privacy.className = 'share-short-privacy';
-  privacy.textContent = SHORT_LINK_PRIVACY_TEXT;
+}): { element: HTMLElement; invalidate: () => void; activate: () => void } {
+  // The dialog shows this panel when Short link is chosen; the privacy text is the dialog's.
+  const section = document.createElement('div');
+  section.className = 'share-short-panel';
+  section.hidden = true;
 
   const expiryLabel = document.createElement('label');
-  expiryLabel.className = 'share-option';
-  expiryLabel.textContent = 'Expires after: ';
+  expiryLabel.htmlFor = 'share-short-expiry';
+  expiryLabel.textContent = 'Expires in';
   const expiry = document.createElement('select');
   expiry.id = 'share-short-expiry';
-  expiryLabel.append(expiry);
   // Expiries beyond the free ones: from the owner key, or from the signed-in account's plan.
   let accountChoices: ShortExpiry[] = [];
   const fillExpiry = (): void => {
@@ -66,26 +62,28 @@ export function createShortLinkSection(deps: {
     expiry.value = choices.map(String).includes(previous) ? previous : String(DEFAULT_EXPIRY_DAYS);
   };
   fillExpiry();
-  // Asked only when the section is opened, and only of a signed-in account (one API request).
-  section.addEventListener('toggle', () => {
-    if (!section.open) return;
+  // Asked only when Short link is chosen, and only of a signed-in account (one API request).
+  const activate = (): void => {
     const account = deps.account?.();
     if (!account) return;
     void account.expiries().then((choices) => {
       accountChoices = choices ?? [];
       fillExpiry();
     });
-  });
+  };
 
   const create = document.createElement('button');
   create.type = 'button';
   create.id = 'share-short-create';
-  create.textContent = 'Create short link';
+  create.textContent = 'Create and copy';
+  const createRow = document.createElement('div');
+  createRow.className = 'share-short-create-row';
+  createRow.append(expiryLabel, expiry, create);
 
   const linkLabel = document.createElement('label');
   linkLabel.htmlFor = 'share-short-url';
   linkLabel.className = 'visually-hidden';
-  linkLabel.textContent = 'Short link';
+  linkLabel.textContent = 'Short link address';
   const link = document.createElement('input');
   link.type = 'text';
   link.id = 'share-short-url';
@@ -95,15 +93,21 @@ export function createShortLinkSection(deps: {
   const copy = document.createElement('button');
   copy.type = 'button';
   copy.id = 'share-short-copy';
-  copy.textContent = 'Copy short link';
+  copy.textContent = 'Copy';
+  copy.setAttribute('aria-label', 'Copy short link');
+  // Deleting is secondary: a small text button, not a peer of Copy (#481).
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.id = 'share-short-delete';
-  remove.textContent = 'Delete short link';
+  remove.className = 'text-button share-text-button';
+  remove.textContent = 'Delete this link';
   const result = document.createElement('div');
-  result.className = 'share-short-row';
+  result.className = 'share-short-result';
   result.hidden = true;
-  result.append(linkLabel, link, copy, remove);
+  const resultRow = document.createElement('div');
+  resultRow.className = 'share-short-row';
+  resultRow.append(linkLabel, link, copy);
+  result.append(resultRow, remove);
 
   const status = document.createElement('p');
   status.className = 'share-short-status';
@@ -228,8 +232,22 @@ export function createShortLinkSection(deps: {
     made = { id: outcome.id, deleteToken: outcome.deleteToken };
     link.value = outcome.url;
     result.hidden = false;
-    status.textContent = `Short link ready. ${describeExpiry(outcome.expiresAt)}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
+    const ready = `Short link ready. ${describeExpiry(outcome.expiresAt)}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
+    status.textContent = ready;
     renderMade();
+    // Create and copy: one action from choosing an expiry to a link on the clipboard (#481). If
+    // the person switched back to Full link meanwhile, keep the result but leave their clipboard
+    // and focus alone (#482 review).
+    if (section.hidden) return;
+    try {
+      await navigator.clipboard.writeText(outcome.url);
+      if (current === generation) status.textContent = `${ready} Copied.`;
+    } catch {
+      if (current !== generation || section.hidden) return;
+      link.focus();
+      link.select();
+      status.textContent = `${ready} Copy unavailable: the link is selected; use your device’s copy command.`;
+    }
   });
 
   copy.addEventListener('click', async () => {
@@ -248,6 +266,6 @@ export function createShortLinkSection(deps: {
   });
 
   renderMade();
-  section.append(summary, privacy, expiryLabel, create, result, status, madeDisclosure, owner);
-  return { element: section, invalidate };
+  section.append(createRow, result, status, madeDisclosure, owner);
+  return { element: section, invalidate, activate };
 }

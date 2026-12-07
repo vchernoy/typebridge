@@ -8,10 +8,11 @@ import { type ShareView, encodeSharePayload, shareLinkLength, shareUrl } from '.
 import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
 import { askConfirmChoice } from './confirm-dialog';
 import { shortLinksAvailable } from '../editor/short-link';
-import { createShortLinkSection } from './short-link-section';
+import { createShortLinkSection, SHORT_LINK_PRIVACY_TEXT } from './short-link-section';
 
 export const SHARE_PRIVACY_TEXT = 'Anyone with the link can read this document. The text travels inside the link itself; nothing is uploaded. The link also stays in your browser history and wherever you paste it.';
 const LONG_LINK_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; if it does not open for the reader, export the document as a file instead.';
+const LONG_LINK_SHORT_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; choose Short link above for a link of about 60 characters, or export the document as a file.';
 const TOO_LARGE_TEXT = 'This document is too large to share as a link. Export it as a file instead (▾ Documents → Export).';
 const PREVIEW_CHARS = 280;
 
@@ -164,6 +165,8 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const linkLabel = document.createElement('label');
   linkLabel.htmlFor = 'share-url';
   linkLabel.textContent = 'Link';
+  // With short links available, the label names the full link for screen readers; the visible
+  // choice above says which link this is.
   const link = document.createElement('input');
   link.type = 'text';
   link.id = 'share-url';
@@ -216,7 +219,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const status = document.createElement('p');
   status.className = 'share-status';
   status.setAttribute('aria-live', 'polite');
-  const lengthNote = (): string => (shareLinkLength(link.value) === 'long' ? LONG_LINK_TEXT : '');
+  const lengthNote = (): string => (shareLinkLength(link.value) === 'long' ? (shortLinksAvailable() ? LONG_LINK_SHORT_TEXT : LONG_LINK_TEXT) : '');
   status.textContent = lengthNote();
 
   // Regenerating is async: only the latest request may write the link, and Copy link waits for
@@ -266,29 +269,82 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     }
   });
 
+  // Embed copying reports next to its own button: the link status sits in the full-link panel,
+  // which is hidden while Short link is chosen (#482 review).
+  const embedStatus = document.createElement('p');
+  embedStatus.className = 'share-embed-status';
+  embedStatus.setAttribute('aria-live', 'polite');
   copyEmbed.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(embedCode.value);
-      status.textContent = 'Embed code copied.';
+      embedStatus.textContent = 'Embed code copied.';
     } catch {
       embedCode.focus();
       embedCode.select();
-      status.textContent = 'Copy unavailable. The embed code is selected; use your device’s copy command.';
+      embedStatus.textContent = 'Copy unavailable. The embed code is selected; use your device’s copy command.';
     }
   });
 
   const row = document.createElement('div');
   row.className = 'share-link-row';
   row.append(link, copy);
-  embedDisclosure.append(embedSummary, embedHint, embedLabel, embedCode, copyEmbed);
-  content.append(privacy, linkLabel, row, status, ...(short ? [short.element] : []), embedDisclosure);
+  const fullPanel = document.createElement('div');
+  fullPanel.className = 'share-full-panel';
+  fullPanel.append(row, status);
+  embedDisclosure.append(embedSummary, embedHint, embedLabel, embedCode, copyEmbed, embedStatus);
+
+  // What the link contains comes first: parameters and reader options change it (#481).
   if (snapshot && (!deps.explainMissingInputs || snapshot.values.length)) content.append(inputLabel, inputSummary);
   else if (format === 'markdown' && deps.explainMissingInputs && !snapshot) {
     inputSummary.textContent = 'Current parameters are unavailable. Open Rendered view to load parameters before sharing.';
     content.append(inputSummary);
   }
   content.append(readerOptions);
-  content.append(previewDisclosure);
+
+  // One link, two kinds (#481): the full link (default, nothing uploaded) or a short link, which
+  // uploads an encrypted copy only when the person asks. The privacy text follows the choice.
+  privacy.id = 'share-privacy';
+  if (short) {
+    const kind = document.createElement('fieldset');
+    kind.className = 'share-kind';
+    // One compact row, so Copy link stays on a short phone screen without scrolling (#351); the
+    // privacy text right below says what each kind means.
+    const legend = document.createElement('legend');
+    legend.className = 'visually-hidden';
+    legend.textContent = 'Link';
+    kind.append(legend);
+    const choice = (id: string, label: string, checked: boolean): HTMLInputElement => {
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'share-kind';
+      input.id = id;
+      input.checked = checked;
+      const wrapper = document.createElement('label');
+      wrapper.className = 'share-kind-option';
+      wrapper.append(input, ' ', label);
+      kind.append(wrapper);
+      return input;
+    };
+    const full = choice('share-kind-full', 'Full link', true);
+    const shortChoice = choice('share-short-toggle', 'Short link', false);
+    linkLabel.className = 'visually-hidden';
+    linkLabel.textContent = 'Full link address';
+    let activated = false;
+    const show = (): void => {
+      const isShort = shortChoice.checked;
+      privacy.textContent = isShort ? SHORT_LINK_PRIVACY_TEXT : SHARE_PRIVACY_TEXT;
+      fullPanel.hidden = isShort;
+      short.element.hidden = !isShort;
+      if (isShort && !activated) { activated = true; short.activate(); }
+    };
+    full.addEventListener('change', show);
+    shortChoice.addEventListener('change', show);
+    content.append(kind, privacy, linkLabel, fullPanel, short.element);
+    show();
+  } else {
+    content.append(privacy, linkLabel, fullPanel);
+  }
+  content.append(embedDisclosure, previewDisclosure);
   try {
     await askConfirmChoice({ title: 'Share link', message: content, cancelLabel: 'Close', closeInHeader: true, returnFocus: deps.returnFocus() });
   } finally {
