@@ -1,0 +1,8 @@
+input travelers = 2 in 1..8
+input nights = 3 in 1..14
+input travel = 40 in 0..120
+input roomRate = 80 in 40..140
+rooms = ceil(travelers / 2)
+lodging = rooms * nights * roomRate
+total = lodging + travelers * travel
+perPerson = total / travelers
