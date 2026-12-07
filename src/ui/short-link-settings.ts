@@ -65,10 +65,11 @@ export function installShortLinkSettings(): void {
       status.textContent = 'The short link could not be deleted right now. Try again.';
       return;
     }
+    const restoreFocus = document.activeElement === button;
     forgetCreatedShortLink(id);
     status.textContent = 'Short link deleted. It no longer opens.';
     refresh();
-    madeSummary.focus();
+    if (restoreFocus) madeSummary.focus();
   };
   const refresh = (): void => {
     const records = listCreatedShortLinks();

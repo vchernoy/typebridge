@@ -200,11 +200,12 @@ export function createShortLinkSection(deps: {
     const deleted = await deleteShortLink(id, deleteToken);
     button.disabled = false;
     if (!deleted) { status.textContent = 'The short link could not be deleted right now. Try again.'; return; }
+    const restoreFocus = document.activeElement === button;
     forgetCreatedShortLink(id);
     window.dispatchEvent(new Event('typebridge-short-links-changed'));
     invalidate();
     status.textContent = 'Short link deleted. It no longer opens.';
-    create.focus();
+    if (restoreFocus) create.focus();
   };
 
   remove.addEventListener('click', () => {
