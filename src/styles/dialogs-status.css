@@ -224,7 +224,8 @@
   flex-basis: 16em;
 }
 .share-status:empty,
-.share-short-status:empty {
+.share-short-status:empty,
+.share-embed-status:empty {
   display: none;
 }
 

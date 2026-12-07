@@ -120,6 +120,43 @@ test('on a phone the short link gets its own row and can be read whole (#481)', 
   expect(await dialog(page).evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
 });
 
+test('an upload that finishes after switching back to Full link leaves the clipboard alone (#482)', async ({ page, context }) => {
+  await serveApi(context);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await context.route(`${API_HOST}/api/v1/s?**`, async (route) => { await held; await route.fallback(); });
+  await page.addInitScript(() => {
+    const writes: string[] = [];
+    Object.defineProperty(window, 'clipboardWrites', { value: writes });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { writes.push(text); } } });
+  });
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Uploading encrypted copy…');
+  await dialog(page).getByLabel('Full link', { exact: true }).check();
+  await dialog(page).getByRole('button', { name: 'Copy link' }).click();
+  await expect(dialog(page).locator('.share-full-panel .share-status')).toHaveText('Link copied.');
+  const full = await page.locator('#share-url').inputValue();
+  release();
+  await expect(page.locator('#share-short-made-toggle')).toHaveText('Short links made in this browser (1)');
+  // The finished short link is kept for later, but the full link stays on the clipboard.
+  expect(await page.evaluate(() => (window as unknown as { clipboardWrites: string[] }).clipboardWrites)).toEqual([full]);
+  await dialog(page).getByLabel('Short link', { exact: true }).check();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready');
+});
+
+test('embed copy feedback stays visible while Short link is chosen (#482)', async ({ page, context }) => {
+  await serveApi(context);
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } }));
+  await openShare(page, 'text');
+  await dialog(page).getByLabel('Short link', { exact: true }).check();
+  await dialog(page).locator('#share-embed-toggle').click();
+  await dialog(page).getByRole('button', { name: 'Copy embed code' }).click();
+  await expect(dialog(page).locator('.share-embed-status')).toBeVisible();
+  await expect(dialog(page).locator('.share-embed-status')).toHaveText('Embed code copied.');
+});
+
 test('expired, deleted and damaged short links explain themselves', async ({ page, context }) => {
   const api = await serveApi(context);
   await openShare(page, 'text');

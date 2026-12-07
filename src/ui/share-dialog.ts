@@ -269,14 +269,19 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     }
   });
 
+  // Embed copying reports next to its own button: the link status sits in the full-link panel,
+  // which is hidden while Short link is chosen (#482 review).
+  const embedStatus = document.createElement('p');
+  embedStatus.className = 'share-embed-status';
+  embedStatus.setAttribute('aria-live', 'polite');
   copyEmbed.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(embedCode.value);
-      status.textContent = 'Embed code copied.';
+      embedStatus.textContent = 'Embed code copied.';
     } catch {
       embedCode.focus();
       embedCode.select();
-      status.textContent = 'Copy unavailable. The embed code is selected; use your device’s copy command.';
+      embedStatus.textContent = 'Copy unavailable. The embed code is selected; use your device’s copy command.';
     }
   });
 
@@ -286,7 +291,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const fullPanel = document.createElement('div');
   fullPanel.className = 'share-full-panel';
   fullPanel.append(row, status);
-  embedDisclosure.append(embedSummary, embedHint, embedLabel, embedCode, copyEmbed);
+  embedDisclosure.append(embedSummary, embedHint, embedLabel, embedCode, copyEmbed, embedStatus);
 
   // What the link contains comes first: parameters and reader options change it (#481).
   if (snapshot && (!deps.explainMissingInputs || snapshot.values.length)) content.append(inputLabel, inputSummary);

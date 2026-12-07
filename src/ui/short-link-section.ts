@@ -235,12 +235,15 @@ export function createShortLinkSection(deps: {
     const ready = `Short link ready. ${describeExpiry(outcome.expiresAt)}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
     status.textContent = ready;
     renderMade();
-    // Create and copy: one action from choosing an expiry to a link on the clipboard (#481).
+    // Create and copy: one action from choosing an expiry to a link on the clipboard (#481). If
+    // the person switched back to Full link meanwhile, keep the result but leave their clipboard
+    // and focus alone (#482 review).
+    if (section.hidden) return;
     try {
       await navigator.clipboard.writeText(outcome.url);
       if (current === generation) status.textContent = `${ready} Copied.`;
     } catch {
-      if (current !== generation) return;
+      if (current !== generation || section.hidden) return;
       link.focus();
       link.select();
       status.textContent = `${ready} Copy unavailable: the link is selected; use your device’s copy command.`;
