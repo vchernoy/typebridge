@@ -1,6 +1,7 @@
 import { installEditorSharedReuse } from './view/editor-shared-reuse';
 import { sharedCopyRecoveryExclusions } from './read/shared-copy-recovery';
 import { setupSharedLibrary, setupRememberSharedPreference } from './ui/shared-library';
+import { setupShortLinkSettings } from './ui/short-link-settings';
 import { clearedNoticeText, installStorageClearReload, takeClearedNotice } from './ui/storage-clear-reload';
 import { clearDocumentMetadata, notifyStorageClear, onStorageClear } from './editor/clear-data';
 import { setupClearLocalData } from './ui/clear-local-data';
@@ -228,6 +229,8 @@ const { setFocusMode, restoreFocusMode, resetLayout, applyFocusModeOnly } = setu
 setupSettings({ embedded });
 // Embedded windows use the host page's Settings, which owns the account (#435).
 if (!embedded && import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN) void import('./ui/account-settings').then((module) => module.installAccountSettings());
+// Settings → Short links (#481): the links made in this browser and the owner key.
+if (!embedded) setupShortLinkSettings();
 let docSearchQuery = '';
 setupSharedLibrary(() => state.db);
 setupRememberSharedPreference();

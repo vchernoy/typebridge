@@ -50,6 +50,44 @@
   font-size: 0.9rem;
   color: var(--muted);
 }
+/* Settings → Short links (#481): links made in this browser, and the owner key. */
+.short-link-list {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding-inline-start: 1.2em;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.short-link-list button {
+  min-height: 32px;
+}
+.short-link-owner > summary {
+  min-height: 44px;
+  padding-block: 10px;
+  cursor: pointer;
+}
+.short-link-owner[open] {
+  display: grid;
+  gap: 8px;
+}
+.short-link-owner-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.short-link-owner-row input {
+  flex: 1 1 12em;
+  min-width: 0;
+  min-height: 44px;
+  font: inherit;
+}
+.short-link-owner-row button {
+  min-height: 44px;
+}
+#settings-short-links-status:empty {
+  display: none;
+}
 .shortcut-panel label {
   margin-right: 8px;
 }
