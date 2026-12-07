@@ -71,7 +71,10 @@ describe('auto-name from the first heading (#459)', () => {
   test('markdown placeholder documents use their heading', () => {
     expect(draftListName({ title: 'Untitled document 2', text: 'Some text\n# ActivePress: plan', format: 'markdown' }))
       .toBe('ActivePress: plan');
+    // Without a # heading, the first line of text, as for plain text.
     expect(draftListName({ title: 'Untitled document', text: 'No heading here', format: 'markdown' }))
+      .toBe('No heading here');
+    expect(draftListName({ title: 'Untitled document', text: '```\ncode\n```', format: 'markdown' }))
       .toBe('Untitled document');
   });
 

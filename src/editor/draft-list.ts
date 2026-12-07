@@ -71,15 +71,52 @@ export function firstMarkdownHeading(text: string): string {
 }
 
 /**
+ * First line of Markdown text that reads as text, like a word processor naming an untitled
+ * document. Skips front matter, fenced code, HTML comments, `<tag>` lines, ActiveMD `::`
+ * directives and lines of only `=`, `-`, `*` or `_` (setext underlines and rules), and drops
+ * leading `>` and list markers. A setext heading (`Title` over `===`) gives its own text. '' when none.
+ */
+export function firstMarkdownTextLine(text: string): string {
+  const lines = text.split(/\r\n|\r|\n/);
+  let i = 0;
+  if (/^---\s*$/.test(lines[0] ?? '')) {
+    const end = lines.findIndex((line, n) => n > 0 && /^(---|\.\.\.)\s*$/.test(line));
+    if (end > 0) i = end + 1;
+  }
+  let fence = '';
+  let comment = false;
+  for (; i < lines.length; i++) {
+    const line = lines[i]!;
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = '';
+      continue;
+    }
+    if (fence) continue;
+    if (comment || /^\s*<!--/.test(line)) {
+      comment = !line.includes('-->');
+      continue;
+    }
+    if (/^\s*(<\/?[A-Za-z][^>]*>\s*)+$/.test(line) || /^\s*::/.test(line)) continue;
+    if (/^\s*([=\-*_]\s*)+$/.test(line)) continue;
+    const body = line.replace(/^\s*(>\s*)*([-*+]\s+|\d{1,9}[.)]\s+)?(\[[ xX]\]\s+)?/, '').trim();
+    if (body) return body;
+  }
+  return '';
+}
+
+/**
  * Name shown in the Documents list (#459). A document still carrying a placeholder
- * name is shown under its first Markdown heading (Markdown) or first non-empty line
- * (plain text), capped to a short length. Display only: the stored title is unchanged.
+ * name is shown under its first Markdown heading, or else its first line of text (Markdown),
+ * or its first non-empty line (plain text), capped to a short length. Display only: the stored
+ * title is unchanged.
  */
 export function draftListName(params: { title: string; text: string; format?: string }): string {
   const title = params.title.trim() || UNTITLED_TITLE;
   if (!isPlaceholderTitle(title)) return title;
   const derived = params.format === 'markdown'
-    ? firstMarkdownHeading(params.text)
+    ? firstMarkdownHeading(params.text) || firstMarkdownTextLine(params.text)
     : params.text.split(/\r\n|\r|\n/).find(line => line.trim()) ?? '';
   return capName(derived) || title;
 }
