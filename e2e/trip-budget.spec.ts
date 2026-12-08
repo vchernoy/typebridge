@@ -22,11 +22,14 @@ for (const surface of ['editor', 'reader'] as const) {
     const root = page.locator(surface === 'editor' ? '#rendered-document' : '#read-text');
     const total = root.locator('output[data-active-value="total"]');
     await expect(total).toHaveText('320.00');
+    const pie = root.locator('.active-pie');
+    await expect(pie.locator('.active-chart-share')).toHaveText(['240.00 (75.0%)', '80.00 (25.0%)']);
     const flight = root.getByRole('radio', { name: 'Flight — 120', exact: true });
     await flight.check();
     await root.getByRole('combobox', { name: 'Room rate per night' }).selectOption('140');
     await expect(root.getByRole('spinbutton', { name: 'Room rate', exact: true })).toHaveValue('140');
     await expect(total).toHaveText('660.00');
+    await expect(pie.locator('.active-chart-share')).toHaveText(['420.00 (63.6%)', '240.00 (36.4%)']);
     await expect(root.locator('output[data-active-value="perPerson"]')).toHaveText('330.00');
     await root.getByRole('spinbutton', { name: 'Room rate', exact: true }).fill('40');
     await expect(root.getByRole('combobox', { name: 'Room rate per night' })).toHaveValue('40');
