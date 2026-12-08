@@ -188,3 +188,7 @@ Each attachment owns the shared numeric-state panel only while its stop callback
 Ordinary Edit/Rendered cancellation retires the attachment, pending load and subscriptions without freezing cached permissions. Privacy, failed preference proof, active storage timeout and actual storage failure use a separate permanent freeze path. Cancelled read completions cannot freeze a replacement using the same document cache.
 
 The optional document `inputEpoch` metadata is assigned on creation/recreation and advanced when entering document-private mode (including the flag-only fallback). Normal source saves preserve the stored epoch, rather than restoring stale metadata from a source snapshot. Legacy missing epochs are an empty baseline. Input mounts and cached snapshots retain their epoch; a private cycle or deletion/recreation retires old writers even if numeric CAS did not change or an advisory notification was missed. This is document policy metadata, not source content, Undo/Redo, a source-owner fence or a share/export field.
+
+### Editor startup
+
+The source textarea starts disabled in HTML, before the editor module loads. Boot enables it only after document restoration (or the existing storage-unavailable fallback), then applies ownership access. This prevents early typing from being replaced by startup and makes the enabled editor a reliable readiness signal for embedded hosts.
