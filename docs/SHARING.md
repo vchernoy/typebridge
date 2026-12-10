@@ -261,7 +261,19 @@ it was made with, not the reader's changed parameters. **Or make a new link** fo
 usual options, for a different expiry or current parameters. `/s/` keeps the link for this in
 `sessionStorage` (`typebridge.openedShortLink.v1`: the link, the payload it opened and its
 expiry), so it is offered only in that tab, only for the same document and only until it expires.
-The full link row also has **Share…** where the browser offers a share sheet.
+The full link row also has **Share…**. **Share…** appears only on touch devices
+(`pointer: coarse`) whose browser has a share sheet: desktop browsers often lack it or refuse it,
+and Copy link covers them. If the sheet is refused (other than cancelled), the link is copied instead.
+
+### Longer short links from the reading page
+
+The reading page has no Settings, so when **Short link** is chosen and nobody is signed in, the
+dialog offers **Sign in for longer links** under the expiry list. Nothing about the account is
+loaded or sent before it is pressed: a reader who only reads never contacts the sign-in service or
+the account API. With a session already in this browser (signed in on the editor), it completes
+without asking anything; otherwise it asks for the email code as in Settings → Account. The list
+then shows the expiries the plan allows (Never for the owner plan). A saved owner key still adds
+Never on its own, and then no sign-in is offered.
 A newly created editable copy uses the link’s parameters when Private session is
 off. The copy keeps its own input state from then on. If a matching local document
 is reused, it keeps its own inputs. Reset restores authored defaults. During

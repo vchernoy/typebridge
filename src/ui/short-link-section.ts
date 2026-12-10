@@ -58,15 +58,52 @@ export function createShortLinkSection(deps: {
     expiry.value = choices.map(String).includes(previous) ? previous : String(DEFAULT_EXPIRY_DAYS);
   };
   fillExpiry();
+  // Reading page: no Settings, so the dialog offers sign-in itself for the plan's expiries. Nothing
+  // loads or is sent until it is pressed; with a session already in this browser it asks nothing.
+  const signInRow = document.createElement('p');
+  signInRow.className = 'share-short-sign-in';
+  signInRow.hidden = true;
+  const signInButton = document.createElement('button');
+  signInButton.type = 'button';
+  signInButton.id = 'share-short-sign-in';
+  signInButton.className = 'text-button share-text-button';
+  signInButton.textContent = 'Sign in for longer links';
+  const signInStatus = document.createElement('span');
+  signInStatus.className = 'share-short-sign-in-status';
+  signInStatus.setAttribute('aria-live', 'polite');
+  signInRow.append(signInButton, signInStatus);
+  const loadAccountChoices = async (account: ShortLinkAccountApi): Promise<ShortExpiry[] | null> => {
+    const choices = await account.expiries().catch(() => null);
+    accountChoices = choices ?? [];
+    fillExpiry();
+    return choices;
+  };
+  signInButton.addEventListener('click', async () => {
+    const account = deps.account?.();
+    if (!account?.signIn) return;
+    signInButton.disabled = true;
+    signInStatus.textContent = '';
+    try {
+      if (!(await account.signIn())) { signInStatus.textContent = 'Sign-in did not finish.'; return; }
+      const choices = await loadAccountChoices(account);
+      if (choices === null) { signInStatus.textContent = 'Signed in, but your plan could not be read. Try again.'; return; }
+      signInRow.hidden = true;
+      status.textContent = choices.some((choice) => !isFree(choice)) ? 'Signed in. Your plan’s expiries are now in the list.' : 'Signed in. Your plan allows these expiries.';
+    } catch {
+      signInStatus.textContent = 'Sign-in did not finish.';
+    } finally {
+      signInButton.disabled = false;
+    }
+  });
   // Asked only when Short link is chosen, and only of a signed-in account (one API request).
   const activate = (): void => {
     // The owner key may have been saved in Settings since this dialog was built.
     fillExpiry();
     const account = deps.account?.();
     if (!account) return;
-    void account.expiries().then((choices) => {
-      accountChoices = choices ?? [];
-      fillExpiry();
+    void loadAccountChoices(account).then((choices) => {
+      // Not signed in (or the plan is unreadable): offer sign-in where this dialog can do it.
+      signInRow.hidden = choices !== null || !account.signIn || readOwnerKey() !== '';
     });
   };
 
@@ -206,6 +243,6 @@ export function createShortLinkSection(deps: {
     if (made) void deleteMade(made.id, made.deleteToken);
   });
 
-  section.append(createRow, result, status, manage);
+  section.append(createRow, signInRow, result, status, manage);
   return { element: section, invalidate, activate };
 }
