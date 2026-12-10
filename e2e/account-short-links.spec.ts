@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { accountTestServer } from '../server/src/test-account-server';
 import type { MemoryStore } from '../server/src/store';
+import { encodeSharePayload } from '../src/editor/share-link';
 import { group, ORIGIN, serveAccount, signIn } from './account-helpers';
 import { closeSettings, fillHostEditor, openSettings } from './settings-helpers';
 
@@ -132,4 +133,31 @@ test('editor windows on the host page use the host account for Never', async ({ 
   await frame.locator('#share-short-create').click();
   await expect(frame.locator('#share-short-status')).toContainText('Short link ready. Never expires.');
   expect([...(server.deps.store as MemoryStore).rows.values()].map((row) => row.meta.ownerId)).toEqual(['owner']);
+});
+
+test('the reading page offers sign-in for the plan\'s expiries and contacts nothing before it', async ({ page, context }) => {
+  const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, env: { ACCOUNT_UNLIMITED_USERS: 'user_owner' } });
+  const { requests } = await serveAccount(context, 'user_owner', ORIGIN, server);
+  const signInRequests: string[] = [];
+  page.on('request', (request) => { if (request.url().startsWith('https://signin.typebridge.test/')) signInRequests.push(request.url()); });
+  const made = await encodeSharePayload({ title: 'Reader', text: 'privet', format: 'plain' });
+  if (!made.ok) throw new Error('Could not make test link');
+  await page.goto('/read.html#doc=' + made.payload);
+  await page.locator('#read-share').click();
+  await page.locator('#share-short-toggle').click();
+  await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days']);
+  const signInButton = share(page).getByRole('button', { name: 'Sign in for longer links' });
+  await expect(signInButton).toBeVisible();
+  expect(requests).toEqual([]);
+  expect(signInRequests).toEqual([]);
+
+  await signInButton.click();
+  await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days', 'Never']);
+  await expect(signInButton).toBeHidden();
+  await expect(page.locator('#share-short-status')).toHaveText('Signed in. Your plan’s expiries are now in the list.');
+  await page.locator('#share-short-expiry').selectOption('never');
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready. Never expires.');
+  const rows = [...(server.deps.store as MemoryStore).rows.values()];
+  expect(rows.map((row) => row.meta.ownerId)).toEqual(['owner']);
 });

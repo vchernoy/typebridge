@@ -1,5 +1,6 @@
 import { openShareDialog } from '../ui/share-dialog';
 import { openedShortFor } from '../editor/short-link';
+import { readerShortLinkAccount } from './short-link-account';
 import { inspectInputSnapshot } from '../editor/input-snapshot';
 import { prepareSharedInputs } from './shared-inputs';
 import { setupSharedEdit } from './edit-shared';
@@ -24,6 +25,7 @@ let readyToShare = false;
 let sharing = false;
 const shareButton = document.querySelector<HTMLButtonElement>('#read-share')!;
 let focusInputReset: string | undefined;
+const shortLinkAccount = readerShortLinkAccount();
 function stopLive(): void { readyToShare = false; shareButton.hidden = true; document.querySelector('#reader-input-state')?.setAttribute('hidden', ''); viewGeneration++; inputs?.destroy(); inputs = undefined; live?.destroy(); live = undefined; }
 
 const title = document.querySelector<HTMLElement>('#read-title')!;
@@ -134,6 +136,7 @@ shareButton.addEventListener('click', () => {
     inputs: accepted && accepted.ok ? accepted.snapshot : undefined }),
     editLocked: !shared.edit,
     openedShort: openedShortFor(sharePayloadFromHash(hash)),
+    shortLinkAccount: () => shortLinkAccount,
     base: () => new URL('/', location.href).toString(), returnFocus: () => shareButton, current: () => generation === viewGeneration && hash === location.hash })
     .finally(() => { sharing = false; });
 });

@@ -40,11 +40,12 @@ export function openedShortExpiry(expiresAt: number | null, locale?: string): st
 }
 
 /**
- * A Share… button for the device's own share sheet (Messages, mail, messengers), where the
- * browser has one. Cancelling the sheet is not an error.
+ * A Share… button for the device's own share sheet (Messages, mail, messengers), only on touch
+ * devices: desktop browsers often lack the sheet or refuse it, and Copy link already covers them.
+ * Cancelling the sheet is not an error; any other refusal copies the link instead.
  */
 function systemShareButton(id: string, url: () => string, title: string, status: HTMLElement): HTMLButtonElement | undefined {
-  if (typeof navigator.share !== 'function') return undefined;
+  if (typeof navigator.share !== 'function' || !matchMedia('(pointer: coarse)').matches) return undefined;
   const button = document.createElement('button');
   button.type = 'button';
   button.id = id;
@@ -52,10 +53,17 @@ function systemShareButton(id: string, url: () => string, title: string, status:
   button.addEventListener('click', async () => {
     const target = url();
     if (!target) return;
+    status.textContent = '';
     try {
       await navigator.share({ title, url: target });
     } catch (error) {
-      if ((error as { name?: string } | null)?.name !== 'AbortError') status.textContent = 'Sharing is unavailable here. Copy the link instead.';
+      if ((error as { name?: string } | null)?.name === 'AbortError') return;
+      try {
+        await navigator.clipboard.writeText(target);
+        status.textContent = 'Link copied.';
+      } catch {
+        status.textContent = 'Sharing is unavailable here. Use Copy link.';
+      }
     }
   });
   return button;

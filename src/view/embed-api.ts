@@ -87,6 +87,11 @@ export type HostPageApi = {
 export interface ShortLinkAccountApi {
   expiries(): Promise<ShortExpiry[] | null>;
   token(): Promise<string | null>;
+  /**
+   * Signs in from the Share dialog (reading page, which has no Settings). Returns at once when
+   * this browser already has a session. Absent where Settings → Account does the signing in.
+   */
+  signIn?(): Promise<boolean>;
 }
 
 export type TestKnobs = {

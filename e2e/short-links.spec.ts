@@ -371,8 +371,8 @@ test('re-sharing a page opened from a short link offers that same link first', a
   await opened.getByRole('button', { name: 'Copy link' }).click();
   await expect(opened.locator('.share-status')).toHaveText('Link copied.');
   expect(await reader.evaluate(() => (window as unknown as { clipboardWrites: string[] }).clipboardWrites)).toEqual([link]);
-  await opened.locator('#share-opened-system').click();
-  expect(await reader.evaluate(() => (window as unknown as { shared?: ShareData }).shared?.url)).toBe(link);
+  // Share… (the device's share sheet) is offered only on touch devices; on desktop Copy link covers it.
+  await expect(opened.locator('#share-opened-system')).toHaveCount(0);
 
   // A page opened from a full link has no short link to offer.
   await reader.keyboard.press('Escape');
@@ -383,4 +383,32 @@ test('re-sharing a page opened from a short link offers that same link first', a
   await plain.reload();
   await plain.locator('#read-share').click();
   await expect(dialog(plain).locator('.share-opened')).toHaveCount(0);
+});
+
+test('on a touch device Share… opens the share sheet, and a refused sheet copies the link', async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  await serveApi(context);
+  const page = await context.newPage();
+  await openShare(page, 'Shared on a phone');
+  const link = await makeShortLink(page, '1');
+  const reader = await context.newPage();
+  await reader.addInitScript(() => {
+    const w = window as unknown as { clipboardWrites: string[]; shared: ShareData[]; refuse: boolean };
+    w.clipboardWrites = []; w.shared = []; w.refuse = false;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { w.clipboardWrites.push(text); } } });
+    Object.defineProperty(navigator, 'share', { value: async (data: ShareData) => {
+      if (w.refuse) throw new DOMException('Refused', 'NotAllowedError');
+      w.shared.push(data);
+    } });
+  });
+  await reader.goto(link);
+  await reader.locator('#read-share').click();
+  const opened = dialog(reader).locator('.share-opened');
+  await opened.locator('#share-opened-system').click();
+  expect(await reader.evaluate(() => (window as unknown as { shared: ShareData[] }).shared.map((data) => data.url))).toEqual([link]);
+  await reader.evaluate(() => { (window as unknown as { refuse: boolean }).refuse = true; });
+  await opened.locator('#share-opened-system').click();
+  await expect(opened.locator('.share-status')).toHaveText('Link copied.');
+  expect(await reader.evaluate(() => (window as unknown as { clipboardWrites: string[] }).clipboardWrites)).toEqual([link]);
+  await context.close();
 });
