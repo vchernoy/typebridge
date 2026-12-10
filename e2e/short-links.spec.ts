@@ -471,3 +471,29 @@ test('link previews are offered only with an owner key or a signed-in account', 
   await page.locator('#share-short-toggle').click();
   await expect(dialog(page).getByLabel('Show title in link previews')).toBeHidden();
 });
+
+test('a preview link whose token cannot be kept is deleted if the dialog moves on during the card upload (#520 review)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  // The owner key can be read, but the list of made links cannot be written.
+  await page.addInitScript((key) => {
+    localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key);
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name: string, value: string) {
+      if (name === 'typebridge.shortLinks.v1') throw new DOMException('denied', 'QuotaExceededError');
+      return setItem.call(this, name, value);
+    };
+  }, OWNER_KEY);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await context.route(`${API_HOST}/api/v1/s/*/preview-image`, async (route) => { await held; await route.fallback(); });
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await dialog(page).getByLabel('Show title in link previews').check();
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Uploading the link card…');
+  expect(api.store.rows.size).toBe(1);
+  await page.locator('#share-short-preview-title').fill('Changed while uploading');
+  release();
+  await expect.poll(() => api.store.rows.size).toBe(0);
+  await expect(page.locator('#share-short-url')).toBeHidden();
+});

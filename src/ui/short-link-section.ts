@@ -314,7 +314,12 @@ export function createShortLinkSection(deps: {
       status.textContent = 'Uploading the link card…';
       const png = await cardFor(linkPreview);
       const uploaded = png ? await uploadPreviewImage(outcome.id, outcome.deleteToken, png) : false;
-      if (current !== generation) return;
+      // Moved on during the card upload: as above, a link whose delete token this browser could not
+      // keep is deleted now, while the token is still in hand (#520 review).
+      if (current !== generation) {
+        if (!kept) void deleteShortLink(outcome.id, outcome.deleteToken);
+        return;
+      }
       if (!uploaded) cardNote = ' The card image could not be uploaded; sites show the title with the TypeBridge logo.';
     }
     link.value = outcome.url;
