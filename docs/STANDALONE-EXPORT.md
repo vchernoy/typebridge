@@ -119,7 +119,7 @@ Hidden branches and calc definitions remain in the embedded source; hiding conte
 is not access control: an exported quiz carries its answers inside the file's embedded
 source, unlike a shared page's HTML. Collections and external media
 are not added. The template bundles the ActiveMD version pinned in [package.json](../package.json), with heading
-anchors, matching footnote ids, quizzes with Check/Retry and seeded variants, pie charts (with slice colors), bar charts, flowcharts and visuals, percent formats and
+anchors, matching footnote ids, quizzes with Start/Check/Retake and seeded variants, pie charts (with slice colors), bar charts, flowcharts and visuals, percent formats and
 slider readout options. Unpublished upstream fixes
 are not silently bundled.
 
