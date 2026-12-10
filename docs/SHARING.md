@@ -97,7 +97,7 @@ for provider requirements, fragment disclosure and the remaining published-artic
 
 ## Reading page
 
-`/#doc=…` forwards to `/read.html#doc=…`; the fragment stays in the browser. Pasting a share link into a tab that already shows TypeBridge at `/` forwards too, since only the fragment changes. The page shows the title and document, with a quiet **Edit** hyperlink beside the title when the sender allowed editing, and **Written with TypeBridge** below the document. It honors the sender’s source/rendered view choice without a reading toolbar. Source presentation preserves the text, line breaks and spaces as written. Rendered Markdown dynamically loads active-md and inserts only its sanitized output, with KaTeX `trust: false` and MathML output. Raw HTML is dropped, dangerous links are filtered, and remote images are links that require a click. If rendering fails, the page automatically shows the source with a notice. Accepted numeric inputs can be saved in a separate local record. Local saves leave source and existing links unchanged. You can explicitly include a snapshot of accepted inputs in a new link. See [Shared reader inputs](#shared-reader-inputs-324). Editable Preview inputs are stored separately when permitted, as described below. Only `{{…}}` placeholders inside math and `:value[…]` bindings are live; typed-in numbers stay as written, including numbers in a second `aligned` block. For example, `{{final | fixed:2}}` updates with the same formatting as `:value[final]{format=fixed:2}`. It opens offline once TypeBridge itself (`/` or the editor) has been opened in that browser, which installs offline support; the reading page does not install it, so opening only share links does not.
+`/#doc=…` forwards to `/read.html#doc=…`; the fragment stays in the browser. Pasting a share link into a tab that already shows TypeBridge at `/` forwards too, since only the fragment changes. The page shows the title and document, with **Share** (the primary action) and, when the sender allowed editing, an **Edit** link drawn as a secondary button, top right and kept in view while scrolling, and **Written with TypeBridge** below the document. It honors the sender’s source/rendered view choice without a reading toolbar. Source presentation preserves the text, line breaks and spaces as written. Rendered Markdown dynamically loads active-md and inserts only its sanitized output, with KaTeX `trust: false` and MathML output. Raw HTML is dropped, dangerous links are filtered, and remote images are links that require a click. If rendering fails, the page automatically shows the source with a notice. Accepted numeric inputs can be saved in a separate local record. Local saves leave source and existing links unchanged. You can explicitly include a snapshot of accepted inputs in a new link. See [Shared reader inputs](#shared-reader-inputs-324). Editable Preview inputs are stored separately when permitted, as described below. Only `{{…}}` placeholders inside math and `:value[…]` bindings are live; typed-in numbers stay as written, including numbers in a second `aligned` block. For example, `{{final | fixed:2}}` updates with the same formatting as `:value[final]{format=fixed:2}`. It opens offline once TypeBridge itself (`/` or the editor) has been opened in that browser, which installs offline support; the reading page does not install it, so opening only share links does not.
 
 Markdown titles typeset inline `$…$` in the visible page heading, including with a source body. Titles do not interpret Markdown or live `{{…}}` bindings; display fences and invalid TeX remain plain text. The browser tab, title input, Documents list, share preview and export names keep the original plain title, with the same 150-character limit. Plain documents are unchanged.
 
@@ -238,6 +238,19 @@ Existing recipient-local saved state wins as a whole, including an empty Reset r
 values. The original URL/library item never changes; re-sharing creates a new immutable
 variant. Library grouping/search recognizes its incoming parameters, never local sidecars.
 Older clients reject version-2 links explicitly; source-only/plain paths load no renderer.
+
+### Re-sharing a page opened from a short link
+
+When the reading page was opened from a short link (`/s/#…`), the Share dialog first offers
+**The short link you opened**: the same link, with Copy link and, where the browser has one, the
+device's share sheet (**Share…**, `navigator.share`). It shows when that link expires ("Never
+expires" when it does not), read from the API's `X-Expires-At` header when the page was opened.
+Nothing is uploaded and no expiry is asked: it is the same link, with the document and options
+it was made with, not the reader's changed parameters. **Or make a new link** follows with the
+usual options, for a different expiry or current parameters. `/s/` keeps the link for this in
+`sessionStorage` (`typebridge.openedShortLink.v1`: the link, the payload it opened and its
+expiry), so it is offered only in that tab, only for the same document and only until it expires.
+The full link row also has **Share…** where the browser offers a share sheet.
 A newly created editable copy uses the link’s parameters when Private session is
 off. The copy keeps its own input state from then on. If a matching local document
 is reused, it keeps its own inputs. Reset restores authored defaults. During

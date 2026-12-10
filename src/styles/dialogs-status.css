@@ -211,6 +211,27 @@
   /* A short link (about 60 characters) can be read whole: on a phone it gets its own row (#481). */
   flex-basis: 16em;
 }
+/* Reading page opened from a short link: that same link first, then the options for a new one. */
+.share-opened {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.share-opened-heading {
+  margin: 0;
+  font-weight: 600;
+}
+.share-opened-note {
+  margin: 0;
+  color: var(--muted);
+}
+.share-opened input {
+  flex-basis: 16em;
+}
+.share-link-row button {
+  min-height: 44px;
+}
 .share-status:empty,
 .share-short-status:empty,
 .share-embed-status:empty {

@@ -78,7 +78,9 @@ for (const surface of ['editor', 'reader']) for (const theme of ['light', 'dark'
         });
         expect(linkContrast).toBeGreaterThanOrEqual(4.5);
         await link.hover();
-        await expect(link).toHaveCSS('text-decoration-thickness', '2px');
+        // Edit is drawn as a secondary, outlined button (top right); the footer stays a text link.
+        if (selector === '.read-edit') await expect(link).toHaveCSS('border-top-style', 'solid');
+        else await expect(link).toHaveCSS('text-decoration-thickness', '2px');
         await link.focus();
         await expect(link).toHaveCSS('outline-style', 'solid');
       }

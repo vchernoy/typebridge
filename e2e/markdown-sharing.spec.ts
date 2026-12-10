@@ -114,7 +114,7 @@ test('rendered links with editing disabled offer only the attribution link outsi
   await page.goto('/read.html#doc=' + result.payload);
   await expect(page.locator('#read-text output')).toHaveText('6');
   await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeHidden();
-  await expect(page.locator('.read-heading a:visible, .read-footer a:visible')).toHaveCount(1);
+  await expect(page.locator('.read-actions a:visible, .read-heading a:visible, .read-footer a:visible')).toHaveCount(1);
   await expect(page.locator('.read-footer')).toHaveText('Written with TypeBridge');
 });
 
