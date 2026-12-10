@@ -1,11 +1,12 @@
 import { openShareDialog } from '../ui/share-dialog';
+import { openedShortFor } from '../editor/short-link';
 import { inspectInputSnapshot } from '../editor/input-snapshot';
 import { prepareSharedInputs } from './shared-inputs';
 import { setupSharedEdit } from './edit-shared';
 import { setupRememberShared } from './remember-shared';
 /**
  * Reading page for share links (#39): `/#doc=…` forwards here (inline script in index.html).
- * It shows the title, text and a quiet Edit link. Valid links are remembered locally when permitted.
+ * It shows the title and text, with Share and Edit top right. Valid links are remembered locally when permitted.
  * Edit reuses a safe exact copy or saves a new document and opens it in the
  * full editor. Source text is never parsed as HTML; only the lazy renderer’s sanitized output is inserted.
  */
@@ -132,6 +133,7 @@ shareButton.addEventListener('click', () => {
   void openShareDialog({ surface: () => ({ ...shared,
     inputs: accepted && accepted.ok ? accepted.snapshot : undefined }),
     editLocked: !shared.edit,
+    openedShort: openedShortFor(sharePayloadFromHash(hash)),
     base: () => new URL('/', location.href).toString(), returnFocus: () => shareButton, current: () => generation === viewGeneration && hash === location.hash })
     .finally(() => { sharing = false; });
 });

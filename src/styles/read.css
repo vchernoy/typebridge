@@ -8,12 +8,6 @@ body.read-page {
   background: var(--background);
   color: var(--text);
 }
-.read-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-}
 .read-heading .read-title {
   min-width: 0;
 }
@@ -36,7 +30,7 @@ body.read-page {
   flex: 1;
   width: min(100%, 760px);
   margin: 0 auto;
-  padding: 16px 20px 32px;
+  padding: 0 20px 32px;
   box-sizing: border-box;
 }
 .read-title {
@@ -79,7 +73,9 @@ body.read-page {
   color: var(--accent);
   text-underline-offset: 0.15em;
 }
-.read-edit:hover,
+.read-edit:hover {
+  background: var(--surface);
+}
 .read-footer a:hover {
   text-decoration-thickness: 2px;
 }
@@ -106,17 +102,52 @@ body.read-page {
   max-width: 100%;
 }
 
+/*
+ * Page actions (reading page): top right and kept in view while scrolling. Share is the one
+ * primary action; Edit stays a link (it opens the editor) drawn as a secondary, outlined button.
+ */
+.read-actions {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin: 0 -20px;
+  padding: 8px 20px;
+  background: var(--background);
+}
+.read-actions:not(:has(> :not([hidden]))) {
+  display: none;
+}
+.read-edit,
 #read-share {
+  box-sizing: border-box;
   min-width: 44px;
   min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
   flex-shrink: 0;
+}
+.read-edit {
+  background: transparent;
+}
+#read-share {
+  background: var(--accent);
+  color: var(--background);
+  cursor: pointer;
+}
+#read-share:hover {
+  filter: brightness(1.1);
 }
 #read-share[hidden] {
   display: none;
 }
-.read-heading {
-  flex-wrap: wrap;
-}
 .read-heading .read-title {
-  flex: 1 1 12rem;
+  margin-top: 8px;
 }

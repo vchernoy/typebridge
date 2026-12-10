@@ -60,7 +60,9 @@ describe('short links', () => {
 
     const link = parseShortFragment(new URL(made.url).hash)!;
     const opened = await openShortLink(link, { api: API }, fetchImpl);
-    expect(opened).toEqual({ ok: true, payload });
+    // Made with a 3-day expiry: the server's X-Expires-At comes back with the payload.
+    expect(opened).toEqual({ ok: true, payload, expiresAt: made.expiresAt });
+    expect(opened.ok && typeof opened.expiresAt).toBe('number');
     const decoded = await decodeSharePayload(opened.ok ? opened.payload : undefined, { inputSnapshots: true });
     expect(decoded.ok && decoded.document.title).toBe('Заметка');
   });

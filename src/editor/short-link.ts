@@ -154,7 +154,7 @@ export async function openShortLink(
   link: { id: string; key: string },
   options: { api?: string } = {},
   fetchImpl: Fetch = fetch,
-): Promise<{ ok: true; payload: string } | { ok: false; reason: OpenFailure }> {
+): Promise<{ ok: true; payload: string; expiresAt: number | null } | { ok: false; reason: OpenFailure }> {
   const api = options.api ?? SHORT_LINK_API;
   if (!api) return { ok: false, reason: 'failed' };
   let response: Response;
@@ -174,7 +174,39 @@ export async function openShortLink(
   }
   const plain = await decryptShort(new Uint8Array(body), link.key);
   if (typeof plain === 'string') return { ok: false, reason: plain };
-  return { ok: true, payload: `3.${toBase64Url(plain)}` };
+  // No X-Expires-At means the link never expires; an unreadable value is treated the same way.
+  const header = response.headers.get('X-Expires-At');
+  const expiresAt = header !== null && /^[0-9]{1,16}$/.test(header) ? Number(header) : null;
+  return { ok: true, payload: `3.${toBase64Url(plain)}`, expiresAt };
+}
+
+/** sessionStorage key: the short link this tab last opened, for the reading page's Share (#425). */
+export const OPENED_SHORT_STORAGE = 'typebridge.openedShortLink.v1';
+export type OpenedShortLink = { url: string; payload: string; expiresAt: number | null };
+
+/** Remembers, for this tab only, which short link carried `payload`. */
+export function rememberOpenedShort(record: OpenedShortLink, storage?: Pick<Storage, 'setItem'>): void {
+  try {
+    (storage ?? globalThis.sessionStorage).setItem(OPENED_SHORT_STORAGE, JSON.stringify(record));
+  } catch {
+    /* Without storage, Share simply offers new links. */
+  }
+}
+
+/** The short link this tab opened, if it carried exactly `payload` and has not expired. */
+export function openedShortFor(payload: string | undefined, now = Date.now(), storage?: Pick<Storage, 'getItem'>): OpenedShortLink | undefined {
+  if (!payload) return undefined;
+  try {
+    const record = JSON.parse((storage ?? globalThis.sessionStorage).getItem(OPENED_SHORT_STORAGE) ?? 'null') as Partial<OpenedShortLink> | null;
+    if (!record || record.payload !== payload || typeof record.url !== 'string') return undefined;
+    if (record.expiresAt !== null && (typeof record.expiresAt !== 'number' || record.expiresAt <= now)) return undefined;
+    const url = new URL(record.url);
+    const origin = globalThis.location?.origin;
+    if ((origin && url.origin !== origin) || url.pathname !== '/s/' || !parseShortFragment(url.hash)) return undefined;
+    return { url: url.toString(), payload, expiresAt: record.expiresAt };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Deletes a short link made in this browser. */

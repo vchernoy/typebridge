@@ -29,7 +29,37 @@ export type ShareDialogDeps = {
   /** Received links may retain a disabled Edit hint that recipients cannot enable. */
   editLocked?: boolean;
   explainMissingInputs?: boolean;
+  /** The short link this page was opened from (reading page): offered first, as it is. */
+  openedShort?: { url: string; expiresAt: number | null };
 };
+
+/** "Never expires", or the date and time it stops working, in the reader's own format. */
+export function openedShortExpiry(expiresAt: number | null, locale?: string): string {
+  if (expiresAt === null) return 'Never expires.';
+  return `Expires ${new Date(expiresAt).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })}.`;
+}
+
+/**
+ * A Share… button for the device's own share sheet (Messages, mail, messengers), where the
+ * browser has one. Cancelling the sheet is not an error.
+ */
+function systemShareButton(id: string, url: () => string, title: string, status: HTMLElement): HTMLButtonElement | undefined {
+  if (typeof navigator.share !== 'function') return undefined;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = id;
+  button.textContent = 'Share…';
+  button.addEventListener('click', async () => {
+    const target = url();
+    if (!target) return;
+    try {
+      await navigator.share({ title, url: target });
+    } catch (error) {
+      if ((error as { name?: string } | null)?.name !== 'AbortError') status.textContent = 'Sharing is unavailable here. Copy the link instead.';
+    }
+  });
+  return button;
+}
 
 /** A short preview of what the reader sees first. */
 export function sharePreview(text: string): string {
@@ -288,10 +318,63 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const row = document.createElement('div');
   row.className = 'share-link-row';
   row.append(link, copy);
+  const systemFull = systemShareButton('share-system', () => (copy.disabled ? '' : link.value), title, status);
+  if (systemFull) row.append(systemFull);
   const fullPanel = document.createElement('div');
   fullPanel.className = 'share-full-panel';
   fullPanel.append(row, status);
   embedDisclosure.append(embedSummary, embedHint, embedLabel, embedCode, copyEmbed, embedStatus);
+
+  // Opened from a short link: that same link comes first, as it is. It keeps the document, options
+  // and expiry it was made with, so nothing is asked; a new link (below) is for anything else.
+  if (deps.openedShort) {
+    const opened = deps.openedShort;
+    const block = document.createElement('section');
+    block.className = 'share-opened';
+    block.setAttribute('aria-labelledby', 'share-opened-heading');
+    const heading = document.createElement('p');
+    heading.id = 'share-opened-heading';
+    heading.className = 'share-opened-heading';
+    heading.textContent = 'The short link you opened';
+    const note = document.createElement('p');
+    note.className = 'share-opened-note';
+    note.textContent = `${openedShortExpiry(opened.expiresAt)} It shows the document as it was shared, without your changes to parameters.`;
+    const field = document.createElement('input');
+    field.type = 'text';
+    field.id = 'share-opened-url';
+    field.readOnly = true;
+    field.spellcheck = false;
+    field.value = opened.url;
+    field.setAttribute('aria-labelledby', 'share-opened-heading');
+    field.addEventListener('focus', () => { field.select(); });
+    const openedStatus = document.createElement('p');
+    openedStatus.className = 'share-status';
+    openedStatus.setAttribute('aria-live', 'polite');
+    const copyOpened = document.createElement('button');
+    copyOpened.type = 'button';
+    copyOpened.id = 'share-opened-copy';
+    copyOpened.textContent = 'Copy link';
+    copyOpened.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(opened.url);
+        openedStatus.textContent = 'Link copied.';
+      } catch {
+        field.focus();
+        field.select();
+        openedStatus.textContent = 'Copy unavailable. The link is selected; use your device’s copy command.';
+      }
+    });
+    const openedRow = document.createElement('div');
+    openedRow.className = 'share-link-row';
+    openedRow.append(field, copyOpened);
+    const systemOpened = systemShareButton('share-opened-system', () => opened.url, title, openedStatus);
+    if (systemOpened) openedRow.append(systemOpened);
+    const newHeading = document.createElement('p');
+    newHeading.className = 'share-opened-heading';
+    newHeading.textContent = 'Or make a new link';
+    block.append(heading, note, openedRow, openedStatus);
+    content.append(block, newHeading);
+  }
 
   // What the link contains comes first: parameters and reader options change it (#481).
   if (snapshot && (!deps.explainMissingInputs || snapshot.values.length)) content.append(inputLabel, inputSummary);

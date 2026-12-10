@@ -343,3 +343,44 @@ test('host Settings lists a short link made in an editor window (#481)', async (
   await page.locator('#settings-open').click();
   await expect(page.locator('#settings-short-links-list li')).toContainText(`/s/#${id}`);
 });
+
+test('re-sharing a page opened from a short link offers that same link first', async ({ page, context }) => {
+  await serveApi(context);
+  await openShare(page, 'Shared once');
+  const link = await makeShortLink(page, '7');
+  const reader = await context.newPage();
+  await reader.addInitScript(() => {
+    (window as unknown as { clipboardWrites: string[] }).clipboardWrites = [];
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { (window as unknown as { clipboardWrites: string[] }).clipboardWrites.push(text); } } });
+    Object.defineProperty(navigator, 'share', { value: async (data: ShareData) => { (window as unknown as { shared?: ShareData }).shared = data; } });
+  });
+  await reader.goto(link);
+  await expect(reader).toHaveURL(/\/read\.html#doc=3\./);
+  // Share is the primary action, top right, after Edit; both stay in view while scrolling.
+  const share = reader.locator('#read-share');
+  await expect(share).toBeVisible();
+  const [shareBox, editBox] = [(await share.boundingBox())!, (await reader.locator('#edit-copy').boundingBox())!];
+  expect(shareBox.x).toBeGreaterThan(editBox.x);
+  await share.click();
+  const sheet = dialog(reader);
+  await expect(sheet.locator('#share-opened-url')).toHaveValue(link);
+  await expect(sheet.locator('.share-opened-note')).toContainText('Expires');
+  // Nothing is uploaded to copy the same link; no expiry is asked for it.
+  const opened = sheet.locator('.share-opened');
+  await expect(opened.locator('select')).toHaveCount(0);
+  await opened.getByRole('button', { name: 'Copy link' }).click();
+  await expect(opened.locator('.share-status')).toHaveText('Link copied.');
+  expect(await reader.evaluate(() => (window as unknown as { clipboardWrites: string[] }).clipboardWrites)).toEqual([link]);
+  await opened.locator('#share-opened-system').click();
+  expect(await reader.evaluate(() => (window as unknown as { shared?: ShareData }).shared?.url)).toBe(link);
+
+  // A page opened from a full link has no short link to offer.
+  await reader.keyboard.press('Escape');
+  const full = reader.url();
+  const plain = await context.newPage();
+  await plain.goto(full.replace(/^.*\/read\.html/, '/read.html'));
+  await plain.evaluate(() => sessionStorage.clear());
+  await plain.reload();
+  await plain.locator('#read-share').click();
+  await expect(dialog(plain).locator('.share-opened')).toHaveCount(0);
+});

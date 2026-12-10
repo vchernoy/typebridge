@@ -5,7 +5,7 @@
  */
 import '../style.css';
 import '../styles/read.css';
-import { openShortLink, parseShortFragment, type OpenFailure } from '../editor/short-link';
+import { openShortLink, parseShortFragment, rememberOpenedShort, type OpenFailure } from '../editor/short-link';
 
 const title = document.querySelector<HTMLElement>('#short-title')!;
 const message = document.querySelector<HTMLElement>('#short-message')!;
@@ -35,6 +35,8 @@ async function open(): Promise<void> {
   // Another short link may have been opened in this tab meanwhile: only the current one may act.
   if (location.hash !== hash) return;
   if (!opened.ok) return fail(opened.reason);
+  // The reading page's Share can then offer this same short link instead of making a new one.
+  rememberOpenedShort({ url: location.href, payload: opened.payload, expiresAt: opened.expiresAt });
   location.replace(new URL(`/read.html#doc=${opened.payload}`, location.href).toString());
 }
 
