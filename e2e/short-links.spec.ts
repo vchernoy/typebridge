@@ -412,3 +412,45 @@ test('on a touch device Share… opens the share sheet, and a refused sheet copi
   expect(await reader.evaluate(() => (window as unknown as { clipboardWrites: string[] }).clipboardWrites)).toEqual([link]);
   await context.close();
 });
+
+test('an owner can publish a link preview; crawlers see it and browsers open the document (#514)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
+  await openShare(page, 'Secret body text');
+  await page.locator('#share-short-toggle').click();
+  const toggle = dialog(page).getByLabel('Show title in link previews');
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await expect(page.locator('#share-short-preview-title')).toHaveValue('Короткая ссылка');
+  await page.locator('#share-short-preview-description').fill('A public line about it');
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready');
+  const link = await page.locator('#share-short-url').inputValue();
+  expect(link).toMatch(new RegExp(`^${API_HOST.replace(/\./g, '\\.')}/p/[0-9A-Za-z]{10}#[A-Za-z0-9_-]{22}$`));
+  const post = api.seen.find((request) => request.method === 'POST')!;
+  expect(new URL(post.url).searchParams.get('previewTitle')).toBe('Короткая ссылка');
+  expect(post.body!.toString('latin1')).not.toContain('Secret');
+
+  // A crawler gets the preview without the fragment; the key never reaches the server.
+  // (Without the fragment the page cannot open anything and says so.)
+  const crawler = await context.newPage();
+  await crawler.goto(link.split('#')[0]);
+  await expect(crawler.locator('meta[property="og:title"]')).toHaveAttribute('content', 'Короткая ссылка · TypeBridge');
+  await expect(crawler.locator('meta[property="og:description"]')).toHaveAttribute('content', 'A public line about it');
+  await expect(crawler.locator('#m')).toHaveText('This link is incomplete. Ask the sender for the whole link.');
+  const key = link.split('#')[1];
+  expect(api.seen.some((request) => request.url.includes(key))).toBe(false);
+
+  // A browser follows on to /s/ with the key and shows the document.
+  const reader = await context.newPage();
+  await reader.goto(link);
+  await expect(reader).toHaveURL(/\/read\.html#doc=3\./);
+  await expect(reader.locator('#read-text')).toContainText('Secret body text');
+});
+
+test('link previews are offered only with an owner key or a signed-in account', async ({ page, context }) => {
+  await serveApi(context);
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await expect(dialog(page).getByLabel('Show title in link previews')).toBeHidden();
+});

@@ -5,6 +5,7 @@
  *   GET    /api/v1/s/<id>                                    → 200 the blob
  *   DELETE /api/v1/s/<id>   X-Delete-Token: <token>          → 204
  *   PATCH  /api/v1/s/<id>?expires=<days>|never  owner only   → 200 {expiresAt}
+ *   GET    /p/<id>                                           → 200 HTML link-preview page (#514)
  *   GET    /api/v1/me      Authorization: Bearer <session JWT>
  *                          → 200 {userId, plan, shortLinkExpiries}   (#435, invite-only)
  *   …      /api/v1/account/…  signed-in account storage, see account-api.ts         (#435)
@@ -16,7 +17,8 @@
  * Nothing here logs request bodies, tokens or keys.
  */
 
-import type { Store } from './store';
+import type { LinkPreview, Store } from './store';
+import { previewPage } from './preview-page';
 import { bearerToken, verifySessionToken, type AuthConfig, type AuthResult, type KeySource } from './auth';
 import { handleAccount, type AccountConfig } from './account-api';
 import { planFor, shortLinkExpiries } from './plans';
@@ -146,7 +148,7 @@ async function isOwnerKey(config: Config, request: Request): Promise<boolean> {
  * the owner plan), 'anyone' (no Authorization, or a signed-in user on the free plan), or a
  * Response refusing a key or token that does not check out.
  */
-async function linkAuthority(deps: Deps, request: Request): Promise<'owner' | 'anyone' | Response> {
+async function linkAuthority(deps: Deps, request: Request): Promise<'owner' | 'member' | 'anyone' | Response> {
   const { config } = deps;
   if (!request.headers.has('Authorization')) return 'anyone';
   if (await isOwnerKey(config, request)) return 'owner';
@@ -154,7 +156,25 @@ async function linkAuthority(deps: Deps, request: Request): Promise<'owner' | 'a
   if (bearerToken(request) === undefined || !deps.auth?.config.issuer) return fail(config, request, 401, 'bad_owner_key');
   const user = await signedIn(deps, request);
   if (user instanceof Response) return user;
-  return planFor(user.userId, deps.account?.config) === 'owner' ? 'owner' : 'anyone';
+  return planFor(user.userId, deps.account?.config) === 'owner' ? 'owner' : 'member';
+}
+
+/** Longest public preview title and description, in characters (#514). */
+export const PREVIEW_TITLE_MAX = 120;
+export const PREVIEW_DESCRIPTION_MAX = 200;
+
+/** Plain text on one line: control and format characters dropped, whitespace collapsed. */
+function previewText(raw: string | null): string {
+  return (raw ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+}
+
+/** The opt-in preview from the query (#514), none when no title is given, or an error code. */
+function parsePreview(url: URL): { preview: LinkPreview | null } | { error: string } {
+  const title = previewText(url.searchParams.get('previewTitle'));
+  const description = previewText(url.searchParams.get('previewDescription'));
+  if (title === '') return description === '' ? { preview: null } : { error: 'bad_preview' };
+  if ([...title].length > PREVIEW_TITLE_MAX || [...description].length > PREVIEW_DESCRIPTION_MAX) return { error: 'bad_preview' };
+  return { preview: { title, description } };
 }
 
 /** Resolves the requested expiry to a timestamp (null = never), or an error code. */
@@ -201,6 +221,10 @@ async function create(deps: Deps, request: Request, url: URL): Promise<Response>
   const owner = authority === 'owner';
   const expiry = resolveExpiry(deps, url.searchParams.get('expires'), owner);
   if ('error' in expiry) return fail(config, request, 400, expiry.error);
+  // Public preview text is only for signed-in users and the owner: anonymous links cannot publish it.
+  const preview = parsePreview(url);
+  if ('error' in preview) return fail(config, request, 400, preview.error);
+  if (preview.preview && authority === 'anyone') return fail(config, request, 403, 'preview_not_allowed');
   const declared = Number(request.headers.get('Content-Length') ?? '0');
   if (declared > config.maxBlobBytes) return fail(config, request, 413, 'too_large');
   if (!owner && deps.limiter && !(await deps.limiter.allow('upload', clientKey(request)))) {
@@ -215,7 +239,7 @@ async function create(deps: Deps, request: Request, url: URL): Promise<Response>
   for (let attempt = 0; attempt < 5; attempt++) {
     const id = makeId(deps.randomBytes);
     const inserted = await deps.store.insert(
-      { id, ownerId: owner ? 'owner' : null, createdAt: deps.now(), expiresAt: expiry.expiresAt, size: bytes.length, deleteTokenHash },
+      { id, ownerId: owner ? 'owner' : null, createdAt: deps.now(), expiresAt: expiry.expiresAt, size: bytes.length, deleteTokenHash, preview: preview.preview },
       bytes,
     );
     if (inserted) return json(config, request, 201, { id, deleteToken, expiresAt: expiry.expiresAt });
@@ -304,9 +328,36 @@ async function update(deps: Deps, request: Request, url: URL, id: string): Promi
   return json(config, request, 200, { expiresAt: expiry.expiresAt });
 }
 
+/**
+ * The link-preview page for /p/<id> (#514): crawlers read its Open Graph tags; browsers go on to
+ * /s/#<id>.<key> with the key from their own fragment, which never reaches this server. Unknown,
+ * expired or preview-less ids get the generic card, and /s/ explains the link.
+ */
+async function previewLink(deps: Deps, request: Request, id: string): Promise<Response> {
+  const { config } = deps;
+  if (deps.limiter && !(await deps.limiter.allow('read', clientKey(request)))) return new Response('Too many requests', { status: 429, headers: { 'Retry-After': '60' } });
+  const meta = ID_PATTERN.test(id) ? await deps.store.getMeta(id) : null;
+  const live = meta && (meta.expiresAt === null || meta.expiresAt > deps.now()) ? meta : null;
+  const page = await previewPage({ site: config.allowedOrigin, id: ID_PATTERN.test(id) ? id : '', preview: live?.preview ?? null });
+  return new Response(page.html, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': page.csp,
+      // Short, so a deleted link's preview disappears quickly from here; social sites keep their own copies.
+      'Cache-Control': 'public, max-age=300',
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Robots-Tag': 'noindex',
+    },
+  });
+}
+
 export async function handle(request: Request, deps: Deps): Promise<Response> {
   const { config } = deps;
   const url = new URL(request.url);
+  const preview = /^\/p\/([^/]+)$/.exec(url.pathname);
+  if (preview && (request.method === 'GET' || request.method === 'HEAD')) return previewLink(deps, request, preview[1]);
   const origin = request.headers.get('Origin');
   // Browsers send Origin on cross-origin calls; refuse other sites outright.
   if (origin !== null && origin !== config.allowedOrigin) return fail(config, request, 403, 'origin_not_allowed');

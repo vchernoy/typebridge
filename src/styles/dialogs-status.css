@@ -393,3 +393,25 @@
 .account-error[hidden] {
   display: none;
 }
+
+/* Short link → Show title in link previews (#514): public text, so it is opt-in and explained. */
+.share-short-preview {
+  display: grid;
+  gap: 6px;
+}
+:is(.share-short-preview, .share-short-preview-fields)[hidden] {
+  display: none;
+}
+.share-short-preview-note {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.share-short-preview-fields {
+  display: grid;
+  gap: 4px;
+}
+.share-short-preview-fields input {
+  min-width: 0;
+  min-height: 44px;
+  font: inherit;
+}

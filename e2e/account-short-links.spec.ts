@@ -151,6 +151,8 @@ test('the reading page offers sign-in for the plan\'s expiries and contacts noth
   await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days']);
   const signInButton = share(page).getByRole('button', { name: 'Sign in for longer links' });
   await expect(signInButton).toBeVisible();
+  const preview = share(page).getByLabel('Show title in link previews');
+  await expect(preview).toBeHidden();
   expect(requests).toEqual([]);
   expect(signInRequests).toEqual([]);
 
@@ -173,6 +175,8 @@ test('the reading page offers sign-in for the plan\'s expiries and contacts noth
   await expect(share(page)).toBeVisible();
   await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days', 'Never']);
   await expect(signInButton).toBeHidden();
+  await expect(preview).toBeVisible();
+  await expect(preview).not.toBeChecked();
   await expect(page.locator('#share-short-status')).toHaveText('Signed in. Your plan’s expiries are now in the list.');
   await page.locator('#share-short-expiry').selectOption('never');
   await page.locator('#share-short-create').click();

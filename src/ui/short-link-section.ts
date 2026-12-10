@@ -7,7 +7,8 @@ import { sharePayloadFromHash } from '../editor/share-link';
 import type { ShortLinkAccountApi } from '../view/embed-api';
 import {
   createShortLink, deleteShortLink, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
-  DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, type CreateFailure, type ShortExpiry,
+  DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, PREVIEW_DESCRIPTION_MAX, PREVIEW_TITLE_MAX, SHORT_LINK_PREVIEW_BASE,
+  type CreateFailure, type LinkPreviewText, type ShortExpiry,
 } from '../editor/short-link';
 import { describeShortLinkExpiry as describeExpiry } from './short-link-settings';
 
@@ -20,6 +21,7 @@ const FAILURES: Record<CreateFailure, string> = {
   'owner-key': 'The owner key was not accepted. Check it in Settings → Short links, or clear it.',
   'signed-out': 'Your sign-in has ended. Sign in again in Settings → Account, or choose a shorter expiry.',
   expiry: 'This expiry is not available. Choose another.',
+  preview: 'The link preview was not accepted. Sign in again, or shorten the preview text.',
   offline: 'The server could not be reached. Check your connection, or use the long link above.',
   failed: 'The short link could not be made right now. Try again, or use the long link above.',
 };
@@ -32,6 +34,8 @@ export function createShortLinkSection(deps: {
   /** The signed-in account's allowance (#435), if this build has accounts. */
   account?: () => ShortLinkAccountApi | null;
   requestSignIn: (run: () => Promise<() => void>) => void;
+  /** The document title, offered as the public preview title (#514). */
+  title?: () => string;
 }): { element: HTMLElement; invalidate: () => void; activate: () => void } {
   // The dialog shows this panel when Short link is chosen; the privacy text is the dialog's.
   const section = document.createElement('div');
@@ -73,10 +77,64 @@ export function createShortLinkSection(deps: {
   signInStatus.className = 'share-short-sign-in-status';
   signInStatus.setAttribute('aria-live', 'polite');
   signInRow.append(signInButton, signInStatus);
+  // Opt-in public preview (#514): only for the owner key or a signed-in account, which the server
+  // also requires. Off by default; its text is public, unlike the encrypted document.
+  let signedIn = false;
+  const preview = document.createElement('div');
+  preview.className = 'share-short-preview';
+  preview.hidden = true;
+  const previewToggle = document.createElement('input');
+  previewToggle.type = 'checkbox';
+  previewToggle.id = 'share-short-preview';
+  const previewLabel = document.createElement('label');
+  previewLabel.className = 'share-option';
+  previewLabel.append(previewToggle, ' Show title in link previews');
+  const previewNote = document.createElement('p');
+  previewNote.className = 'share-short-preview-note';
+  previewNote.id = 'share-short-preview-note';
+  previewNote.textContent = 'Sites and chats where the link is posted show this title and description. They are stored on the TypeBridge server as plain text and are public; the document itself stays encrypted.';
+  previewToggle.setAttribute('aria-describedby', previewNote.id);
+  const previewFields = document.createElement('div');
+  previewFields.className = 'share-short-preview-fields';
+  previewFields.hidden = true;
+  const textField = (id: string, label: string, max: number) => {
+    const wrap = document.createElement('label');
+    wrap.htmlFor = id;
+    wrap.textContent = label;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.id = id;
+    input.maxLength = max;
+    input.spellcheck = true;
+    previewFields.append(wrap, input);
+    return input;
+  };
+  const previewTitle = textField('share-short-preview-title', 'Preview title', PREVIEW_TITLE_MAX);
+  const previewDescription = textField('share-short-preview-description', 'Preview description (optional)', PREVIEW_DESCRIPTION_MAX);
+  previewToggle.addEventListener('change', () => {
+    previewFields.hidden = !previewToggle.checked;
+    if (previewToggle.checked && previewTitle.value.trim() === '') previewTitle.value = (deps.title?.() ?? '').slice(0, PREVIEW_TITLE_MAX);
+  });
+  preview.append(previewLabel, previewNote, previewFields);
+  const showPreviewOption = (): void => {
+    preview.hidden = !SHORT_LINK_PREVIEW_BASE || !(signedIn || readOwnerKey() !== '');
+    if (preview.hidden) { previewToggle.checked = false; previewFields.hidden = true; }
+  };
+  const chosenPreview = (): LinkPreviewText | undefined | 'empty' => {
+    if (preview.hidden || !previewToggle.checked) return undefined;
+    const title = previewTitle.value.trim();
+    return title === '' ? 'empty' : { title, description: previewDescription.value.trim() };
+  };
+
+  const applyAccountChoices = (choices: ShortExpiry[] | null): void => {
+    accountChoices = choices ?? [];
+    signedIn = choices !== null;
+    fillExpiry();
+    showPreviewOption();
+  };
   const loadAccountChoices = async (account: ShortLinkAccountApi): Promise<ShortExpiry[] | null> => {
     const choices = await account.expiries().catch(() => null);
-    accountChoices = choices ?? [];
-    fillExpiry();
+    applyAccountChoices(choices);
     return choices;
   };
   signInButton.addEventListener('click', () => {
@@ -84,24 +142,23 @@ export function createShortLinkSection(deps: {
     if (!account?.signIn) return;
     const signIn = account.signIn.bind(account);
     deps.requestSignIn(async () => {
-      let signedIn = false;
+      let authenticated = false;
       let choices: ShortExpiry[] | null = null;
       try {
-        signedIn = await signIn();
-        if (signedIn) choices = await account.expiries();
+        authenticated = await signIn();
+        if (authenticated) choices = await account.expiries();
       } catch {
         // The restored dialog reports the outcome and lets the reader try again.
       }
       return () => {
         if (choices === null) {
-          signInStatus.textContent = signedIn
+          signInStatus.textContent = authenticated
             ? 'Signed in, but your plan could not be read. Try again.'
             : 'Sign-in did not finish.';
           signInButton.focus();
           return;
         }
-        accountChoices = choices;
-        fillExpiry();
+        applyAccountChoices(choices);
         signInRow.hidden = true;
         status.textContent = choices.some((choice) => !isFree(choice))
           ? 'Signed in. Your plan’s expiries are now in the list.'
@@ -114,6 +171,7 @@ export function createShortLinkSection(deps: {
   const activate = (): void => {
     // The owner key may have been saved in Settings since this dialog was built.
     fillExpiry();
+    showPreviewOption();
     const account = deps.account?.();
     if (!account) return;
     void loadAccountChoices(account).then((choices) => {
@@ -197,11 +255,18 @@ export function createShortLinkSection(deps: {
     create.disabled = true;
     status.textContent = 'Uploading encrypted copy…';
     const expires: ShortExpiry = expiry.value === 'never' ? 'never' : Number(expiry.value);
+    const linkPreview = chosenPreview();
+    if (linkPreview === 'empty') {
+      create.disabled = false;
+      status.textContent = 'Enter a preview title, or turn off the link preview.';
+      previewTitle.focus();
+      return;
+    }
     // A saved owner key goes with every link, as before. The account's session token goes only
-    // with an expiry beyond the free ones, so a signed-in person's free links stay anonymous.
+    // with an expiry beyond the free ones or a public preview, so other free links stay anonymous.
     const ownerKey = readOwnerKey() || undefined;
     let sessionToken: string | undefined;
-    if (!ownerKey && !isFree(expires)) {
+    if (!ownerKey && (!isFree(expires) || linkPreview)) {
       // The sign-in service may fail to refresh the token (offline): nothing is uploaded then.
       sessionToken = await Promise.resolve(deps.account?.()?.token()).then((token) => token ?? undefined, () => undefined);
       if (!sessionToken) {
@@ -213,7 +278,7 @@ export function createShortLinkSection(deps: {
     }
     // The dialog may have moved on while the token was fetched: then upload nothing.
     if (current !== generation) return;
-    const outcome = await createShortLink({ payload, base: deps.base(), expires, ownerKey, sessionToken });
+    const outcome = await createShortLink({ payload, base: deps.base(), expires, ownerKey, sessionToken, preview: linkPreview });
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
     const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
@@ -258,6 +323,8 @@ export function createShortLinkSection(deps: {
     if (made) void deleteMade(made.id, made.deleteToken);
   });
 
-  section.append(createRow, signInRow, result, status, manage);
+  // Changing the preview makes a different link.
+  for (const control of [previewToggle, previewTitle, previewDescription]) control.addEventListener('input', () => { if (made) invalidate(); });
+  section.append(preview, createRow, signInRow, result, status, manage);
   return { element: section, invalidate, activate };
 }

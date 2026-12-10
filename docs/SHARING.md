@@ -106,6 +106,32 @@ its own post; `noindex` still keeps the pages out of search results. Sites cache
 posted before this change may keep the bare preview until the site refetches it (Facebook: Sharing
 Debugger → Scrape Again).
 
+### Opt-in preview with the document's title (#514)
+
+A short link can carry its own card. With an owner key saved, or signed in (the reading page offers
+sign-in), **Short link** shows **Show title in link previews**, off by default. Checked, it offers a
+**Preview title** (prefilled with the document title, up to 120 characters) and an optional
+**Preview description** (empty unless typed, up to 200). Its note says what this means: the title
+and description are stored on the TypeBridge server as plain text and are public. The document
+itself stays encrypted as before.
+
+Such a link reads `https://api.typebridge.net/p/<id>#<key>`: the id is in the path, so crawlers
+can ask for the card, and the key stays in the fragment. The short-link Worker answers `/p/<id>`
+with a small page holding the card's Open Graph and Twitter tags. Its one inline script (allowed by
+a CSP hash) sends the browser on to `/s/#<id>.<key>` on the site, which opens the document as any
+short link does. A link without a preview, or one that is unknown, expired or deleted, gets the
+generic card, and `/s/` explains the problem. The card is cached for 5 minutes on our side; social
+sites keep their own copies.
+
+The server accepts preview text only with the owner key or a signed-in session, as one line of
+plain text: control and format characters are dropped, and the text is HTML-escaped on output.
+Anonymous links cannot publish a preview. The preview is stored with the link (`preview_title`,
+`preview_description`; migration `0003_link_previews.sql`) and is deleted or expires with it.
+`VITE_SHORT_LINK_PREVIEW_BASE` can point preview links at another host serving the same Worker;
+by default they use the API's origin. Re-sharing from a page opened through `/p/` offers the `/s/`
+form of the link. Per-document images and managing a preview in Settings → Short links are later
+steps of #514.
+
 ## Reading page
 
 `/#doc=…` forwards to `/read.html#doc=…`; the fragment stays in the browser. Pasting a share link into a tab that already shows TypeBridge at `/` forwards too, since only the fragment changes. The page shows the title and document, with **Share** (the primary action) and, when the sender allowed editing, an **Edit** link drawn as a secondary button, top right and kept in view while scrolling, and **Written with TypeBridge** below the document. It honors the sender’s source/rendered view choice without a reading toolbar. Source presentation preserves the text, line breaks and spaces as written. Rendered Markdown dynamically loads active-md and inserts only its sanitized output, with KaTeX `trust: false` and MathML output. Raw HTML is dropped, dangerous links are filtered, and remote images are links that require a click. If rendering fails, the page automatically shows the source with a notice. Accepted numeric inputs can be saved in a separate local record. Local saves leave source and existing links unchanged. You can explicitly include a snapshot of accepted inputs in a new link. See [Shared reader inputs](#shared-reader-inputs-324). Editable Preview inputs are stored separately when permitted, as described below. Only `{{…}}` placeholders inside math and `:value[…]` bindings are live; typed-in numbers stay as written, including numbers in a second `aligned` block. For example, `{{final | fixed:2}}` updates with the same formatting as `:value[final]{format=fixed:2}`. It opens offline once TypeBridge itself (`/` or the editor) has been opened in that browser, which installs offline support; the reading page does not install it, so opening only share links does not.

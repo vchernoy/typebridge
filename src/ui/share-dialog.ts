@@ -270,6 +270,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     longUrl: () => link.value,
     base: deps.base,
     account: deps.shortLinkAccount,
+    title: () => deps.surface().title,
     requestSignIn: (run) => {
       // Clerk uses the same confirmation queue. Release Share before opening its prompts.
       signIn = run;

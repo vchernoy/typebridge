@@ -13,6 +13,12 @@ async function writeMarkdown(page: Page): Promise<void> {
   await page.locator('#document-format').selectOption('markdown');
   await page.locator('#doc-menu-open').click();
   await page.locator('#document-view-preview').click();
+  await startQuiz(page);
+}
+
+/** The quiz hides its questions, radios included, until Start (ActiveMD 0.21.0). */
+async function startQuiz(page: Page): Promise<void> {
+  await page.locator('.active-doc').getByRole('button', { name: 'Start' }).click();
 }
 
 const html = (page: Page) => page.locator('html');
@@ -56,6 +62,7 @@ test('Style restyles the app and rendered documents, persists, reaches shared pa
   await page.reload();
   await expect(page.locator('#editor')).toBeEnabled();
   await expect(html(page)).toHaveAttribute('data-active-style', 'notebook');
+  await startQuiz(page);
   await expect(radio(page)).toHaveCSS('appearance', 'none');
 
   // The reader's own choice also applies on a shared reading page, app included.
@@ -63,6 +70,7 @@ test('Style restyles the app and rendered documents, persists, reaches shared pa
   if (!encoded.ok) throw new Error('Share encoding failed');
   const reader = await page.context().newPage();
   await reader.goto('/read.html#doc=' + encoded.payload);
+  await reader.locator('#read-text').getByRole('button', { name: 'Start' }).click();
   await expect(reader.locator('#read-text').getByRole('button', { name: 'Check' })).toBeEnabled();
   await expect(reader.locator('html')).toHaveAttribute('data-active-style', 'notebook');
   await expect(reader.locator('#read-text input[type="radio"]').first()).toHaveCSS('appearance', 'none');
