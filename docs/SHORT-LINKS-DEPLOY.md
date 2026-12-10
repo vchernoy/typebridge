@@ -102,7 +102,19 @@ TypeBridge uses its own Clerk application, separate from other projects.
 - **In `server/wrangler.toml`:** `AUTH_ISSUER` is the application's Frontend API URL. Put your Clerk user id (`user_…`) in `AUTH_ALLOWED_USERS`, and in `ACCOUNT_UNLIMITED_USERS` for the owner plan (no quota, and links that never expire), then run `npx wrangler@4 deploy`.
 - **In the app:** the Pages build sets `VITE_ACCOUNT_API` and `VITE_ACCOUNT_SIGN_IN=clerk:<publishable key>` in `.github/workflows/ci.yml`. The publishable key is public.
 - **What the page loads and sends:** the page loads the Clerk library only when someone chooses Settings → Account → Sign in. That copy comes from this site's own bundle, without Clerk's remotely hosted code, and with Clerk's telemetry off. Sign-in asks for an email address and then the emailed code, in TypeBridge's own dialogs. Only Clerk receives them.
-- **Development keys:** a development instance (`pk_test_…`, Frontend API on `*.clerk.accounts.dev`) works for trying it out. For production, add `typebridge.net` as the production domain in Clerk. Add its DNS records in Cloudflare as **DNS only**. Then change both `AUTH_ISSUER` and the publishable key to the production ones (`https://clerk.typebridge.net`, `pk_live_…`).
+- **Development and production keys:** a development instance (`pk_test_…`, Frontend API on `*.clerk.accounts.dev`) works for trying it out. The public site uses the production instance: `typebridge.net` is its domain, its DNS records are in Cloudflare as **DNS only**, `AUTH_ISSUER` is `https://clerk.typebridge.net` and the Pages build uses its `pk_live_…` key. In the production instance, sign-in is by email code only (password, passkeys and other methods off) and **Access mode** is **Invite-only**. Users are not copied between instances.
+- **Moving to another Clerk instance:** each user gets a new id there, and account data is stored under the Clerk user id. Short links are not tied to a user and are unaffected; account encryption does not use the user id, so the data can be moved. Back up D1, then move the rows (replace `OLD` and `NEW`), then deploy the Worker with the new `AUTH_ISSUER` and ids, then the site with the new key:
+
+  ```sh
+  npx wrangler@4 d1 export typebridge-short-links --remote --output backup.sql
+  npx wrangler@4 d1 execute typebridge-short-links --remote --command "
+  UPDATE account_keys SET user_id = 'NEW' WHERE user_id = 'OLD';
+  UPDATE account_key_tombstones SET user_id = 'NEW' WHERE user_id = 'OLD';
+  UPDATE account_docs SET owner_id = 'NEW' WHERE owner_id = 'OLD';
+  UPDATE account_tombstones SET owner_id = 'NEW' WHERE owner_id = 'OLD';"
+  ```
+
+  Stored objects in R2 keep their old paths; the database rows point to them, so nothing in R2 moves.
 
 ### Encrypted account storage
 
