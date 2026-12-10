@@ -264,7 +264,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   // it, so a copied link always matches the checkbox (#247 review).
   // The field is emptied meanwhile, so no stale link can be copied by hand either.
   // Short links (#425) appear only when the API is configured; any option change voids a made link.
-  const short = shortLinksAvailable() ? createShortLinkSection({ longUrl: () => link.value, base: deps.base, account: deps.shortLinkAccount }) : undefined;
+  const short = shortLinksAvailable() ? createShortLinkSection({ longUrl: () => link.value, base: deps.base, account: deps.shortLinkAccount, title: () => deps.surface().title }) : undefined;
   let generation = 0;
   const regenerate = (): void => {
     short?.invalidate();

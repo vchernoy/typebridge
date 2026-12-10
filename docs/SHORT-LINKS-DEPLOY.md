@@ -77,6 +77,7 @@ Once the API answers, the app's Short link action is enabled by building with `V
 
 - **New settings.** Edit `[vars]` in `wrangler.toml`, then run `npx wrangler@4 deploy`.
 - **New owner key** (for example, if the old one leaked). Repeat step 4 and deploy. The old key stops working at once; existing links keep their expiry.
+- **Link previews (#514).** Apply `server/migrations/0003_link_previews.sql` with the `d1 migrations apply` command from step 3, then `npx wrangler@4 deploy`, **before** the site build that offers *Show title in link previews* goes live. Links without a preview work either way; one with a preview fails to upload until the columns exist. The Worker then also answers `GET https://api.typebridge.net/p/<id>` with the preview page.
 - **Taking down a reported link.** `curl -X DELETE -H "Authorization: Bearer <owner key>" https://api.typebridge.net/api/v1/s/<id>`.
 
 ## Sign-in (optional, #435)
