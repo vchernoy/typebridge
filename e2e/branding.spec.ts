@@ -51,3 +51,21 @@ test('approved branding images are precached for offline use', async ({ page, co
   }
   await context.setOffline(false);
 });
+
+// Shared links get a generic preview card in social posts and chats. Crawlers read the served HTML
+// without running scripts and never see the #fragment, so the card is static and names no document.
+test('reading and short-link pages serve a generic link preview card', async ({ page }) => {
+  for (const path of ['/read.html', '/s/']) {
+    const html = await (await page.request.get(path)).text();
+    const meta = (key: string) => html.match(new RegExp(`<meta (?:property|name)="${key}" content="([^"]*)"`))?.[1];
+    expect(meta('og:title')).toBe('Shared document · TypeBridge');
+    expect(meta('twitter:title')).toBe('Shared document · TypeBridge');
+    expect(meta('og:description')).toMatch(/open the link to read it\.$/i);
+    expect(meta('og:description')).toBe(meta('twitter:description'));
+    expect(meta('og:image')).toBe('https://typebridge.net/og-image.png');
+    expect(meta('twitter:card')).toBe('summary_large_image');
+    // Not one canonical page: every link stays its own post, and pages stay out of search results.
+    expect(meta('og:url')).toBeUndefined();
+    expect(meta('robots')).toBe('noindex');
+  }
+});
