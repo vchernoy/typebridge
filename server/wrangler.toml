@@ -14,13 +14,13 @@ DEFAULT_EXPIRY_DAYS = "3"
 MAX_BLOB_BYTES = "36029"
 # Optional sign-in (#435), off while empty: the session-token issuer (the Clerk frontend API URL)
 # and the invited user ids, comma-separated.
-AUTH_ISSUER = "https://open-squirrel-7375.clerk.accounts.dev"
-AUTH_ALLOWED_USERS = "user_3N0GJHljP4ywsS3fRMR6j10sbqM"
+AUTH_ISSUER = "https://clerk.typebridge.net"
+AUTH_ALLOWED_USERS = "user_3NGtYnKwOB6LDgXemidvwcFuiFq"
 # Encrypted account storage (#435), on when sign-in is: the per-user quota, the largest document,
 # and the user ids on the owner plan (comma-separated): no quota, and short links that never expire.
 ACCOUNT_QUOTA_BYTES = "10485760"
 ACCOUNT_MAX_DOC_BYTES = "4194304"
-ACCOUNT_UNLIMITED_USERS = "user_3N0GJHljP4ywsS3fRMR6j10sbqM"
+ACCOUNT_UNLIMITED_USERS = "user_3NGtYnKwOB6LDgXemidvwcFuiFq"
 
 [[d1_databases]]
 binding = "DB"

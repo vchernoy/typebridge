@@ -36,7 +36,7 @@ jobs:
         env:
           VITE_SHORT_LINK_API: https://api.typebridge.net/api/v1
           VITE_ACCOUNT_API: https://api.typebridge.net/api/v1
-          VITE_ACCOUNT_SIGN_IN: clerk:pk_test_b3Blbi1zcXVpcnJlbC03Mzc1LmNsZXJrLmFjY291bnRzLmRldiQ
+          VITE_ACCOUNT_SIGN_IN: clerk:pk_live_Y2xlcmsudHlwZWJyaWRnZS5uZXQk
       - if: inputs.upload-pages-artifact
         uses: actions/upload-pages-artifact@v3
         with:
