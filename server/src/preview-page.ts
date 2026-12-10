@@ -36,11 +36,13 @@ export async function previewPage(options: {
   site: string;
   id: string;
   preview: LinkPreview | null;
+  /** The author's card with the title (#514); the site's generic image otherwise. */
+  image?: string;
 }): Promise<{ html: string; csp: string }> {
   const site = options.site.replace(/\/+$/, "");
   const title = options.preview ? `${options.preview.title} · TypeBridge` : GENERIC_TITLE;
   const description = options.preview ? options.preview.description : GENERIC_DESCRIPTION;
-  const image = `${site}/og-image.png`;
+  const image = options.image ?? `${site}/og-image.png`;
   const meta = (attribute: "property" | "name", key: string, value: string) =>
     `<meta ${attribute}="${key}" content="${escapeHtml(value)}">`;
   const html = [
@@ -60,7 +62,7 @@ export async function previewPage(options: {
     meta("property", "og:image", image),
     meta("property", "og:image:width", "1200"),
     meta("property", "og:image:height", "630"),
-    meta("property", "og:image:alt", "TypeBridge logo"),
+    meta("property", "og:image:alt", options.image && options.preview ? options.preview.title : "TypeBridge logo"),
     meta("name", "twitter:card", "summary_large_image"),
     meta("name", "twitter:title", title),
     ...(description ? [meta("name", "twitter:description", description)] : []),

@@ -5,7 +5,9 @@
  *   GET    /api/v1/s/<id>                                    → 200 the blob
  *   DELETE /api/v1/s/<id>   X-Delete-Token: <token>          → 204
  *   PATCH  /api/v1/s/<id>?expires=<days>|never  owner only   → 200 {expiresAt}
+ *   PUT    /api/v1/s/<id>/preview-image   X-Delete-Token     body: 1200×630 PNG → 204   (#514)
  *   GET    /p/<id>                                           → 200 HTML link-preview page (#514)
+ *   GET    /p/<id>/og.png                                    → 200 the preview image, or 302 the generic one
  *   GET    /api/v1/me      Authorization: Bearer <session JWT>
  *                          → 200 {userId, plan, shortLinkExpiries}   (#435, invite-only)
  *   …      /api/v1/account/…  signed-in account storage, see account-api.ts         (#435)
@@ -157,6 +159,18 @@ async function linkAuthority(deps: Deps, request: Request): Promise<'owner' | 'm
   const user = await signedIn(deps, request);
   if (user instanceof Response) return user;
   return planFor(user.userId, deps.account?.config) === 'owner' ? 'owner' : 'member';
+}
+
+/** The preview image (#514): a PNG card the author's browser drew, exactly 1200×630. */
+export const PREVIEW_IMAGE_MAX_BYTES = 400_000;
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+
+/** True for a PNG whose header chunk says 1200×630 (the size Open Graph cards use). */
+export function isPreviewPng(bytes: Uint8Array): boolean {
+  if (bytes.length < 33 || !PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const ihdr = String.fromCharCode(...bytes.subarray(12, 16));
+  return view.getUint32(8) === 13 && ihdr === 'IHDR' && view.getUint32(16) === 1200 && view.getUint32(20) === 630;
 }
 
 /** Longest public preview title and description, in characters (#514). */
@@ -314,6 +328,26 @@ async function remove(deps: Deps, request: Request, id: string): Promise<Respons
   return new Response(null, { status: 204, headers: corsHeaders(config, request) });
 }
 
+/**
+ * Stores the preview image of a link that has a preview (#514). Only its creator may, shown by
+ * the delete token; the image is public like the preview text, and goes when the link goes.
+ */
+async function putPreviewImage(deps: Deps, request: Request, id: string): Promise<Response> {
+  const { config } = deps;
+  const meta = await deps.store.getMeta(id);
+  const token = request.headers.get('X-Delete-Token') ?? '';
+  const allowed = meta !== null && token !== '' && sameText(await sha256Hex(token), meta.deleteTokenHash);
+  if (!meta || !allowed) return fail(config, request, 403, 'forbidden');
+  if (!meta.preview) return fail(config, request, 409, 'no_preview');
+  if (deps.limiter && !(await deps.limiter.allow('upload', clientKey(request)))) return fail(config, request, 429, 'rate_limited');
+  if (Number(request.headers.get('Content-Length') ?? '0') > PREVIEW_IMAGE_MAX_BYTES) return fail(config, request, 413, 'too_large');
+  const bytes = await readLimited(request, PREVIEW_IMAGE_MAX_BYTES);
+  if (bytes === 'too-large') return fail(config, request, 413, 'too_large');
+  if (!isPreviewPng(bytes)) return fail(config, request, 400, 'bad_image');
+  await deps.store.putPreviewImage(id, bytes);
+  return new Response(null, { status: 204, headers: corsHeaders(config, request) });
+}
+
 async function update(deps: Deps, request: Request, url: URL, id: string): Promise<Response> {
   const { config } = deps;
   const authority = await linkAuthority(deps, request);
@@ -333,12 +367,39 @@ async function update(deps: Deps, request: Request, url: URL, id: string): Promi
  * /s/#<id>.<key> with the key from their own fragment, which never reaches this server. Unknown,
  * expired or preview-less ids get the generic card, and /s/ explains the link.
  */
+/** A live link's metadata (not expired, not being deleted), or null. */
+async function liveMeta(deps: Deps, id: string) {
+  const meta = ID_PATTERN.test(id) ? await deps.store.getMeta(id) : null;
+  return meta && (meta.expiresAt === null || meta.expiresAt > deps.now()) ? meta : null;
+}
+
+const tooMany = () => new Response('Too many requests', { status: 429, headers: { 'Retry-After': '60' } });
+
+/** The preview image for crawlers, or the generic card's image when there is none (#514). */
+async function previewImage(deps: Deps, request: Request, id: string): Promise<Response> {
+  if (deps.limiter && !(await deps.limiter.allow('read', clientKey(request)))) return tooMany();
+  const live = await liveMeta(deps, id);
+  const png = live?.preview ? await deps.store.getPreviewImage(id) : null;
+  if (!png) return new Response(null, { status: 302, headers: { Location: `${deps.config.allowedOrigin}/og-image.png`, 'Cache-Control': 'public, max-age=300' } });
+  return new Response(png.slice(), {
+    status: 200,
+    headers: {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'public, max-age=300',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'X-Content-Type-Options': 'nosniff',
+      'X-Robots-Tag': 'noindex',
+    },
+  });
+}
+
 async function previewLink(deps: Deps, request: Request, id: string): Promise<Response> {
   const { config } = deps;
-  if (deps.limiter && !(await deps.limiter.allow('read', clientKey(request)))) return new Response('Too many requests', { status: 429, headers: { 'Retry-After': '60' } });
-  const meta = ID_PATTERN.test(id) ? await deps.store.getMeta(id) : null;
-  const live = meta && (meta.expiresAt === null || meta.expiresAt > deps.now()) ? meta : null;
-  const page = await previewPage({ site: config.allowedOrigin, id: ID_PATTERN.test(id) ? id : '', preview: live?.preview ?? null });
+  if (deps.limiter && !(await deps.limiter.allow('read', clientKey(request)))) return tooMany();
+  const live = await liveMeta(deps, id);
+  // The image lives next to this page (the API host), so crawlers fetch it from where they found the card.
+  const image = live?.preview ? `${new URL(request.url).origin}/p/${id}/og.png` : undefined;
+  const page = await previewPage({ site: config.allowedOrigin, id: ID_PATTERN.test(id) ? id : '', preview: live?.preview ?? null, image });
   return new Response(page.html, {
     status: 200,
     headers: {
@@ -356,8 +417,8 @@ async function previewLink(deps: Deps, request: Request, id: string): Promise<Re
 export async function handle(request: Request, deps: Deps): Promise<Response> {
   const { config } = deps;
   const url = new URL(request.url);
-  const preview = /^\/p\/([^/]+)$/.exec(url.pathname);
-  if (preview && (request.method === 'GET' || request.method === 'HEAD')) return previewLink(deps, request, preview[1]);
+  const preview = /^\/p\/([^/]+)(\/og\.png)?$/.exec(url.pathname);
+  if (preview && (request.method === 'GET' || request.method === 'HEAD')) return preview[2] ? previewImage(deps, request, preview[1]) : previewLink(deps, request, preview[1]);
   const origin = request.headers.get('Origin');
   // Browsers send Origin on cross-origin calls; refuse other sites outright.
   if (origin !== null && origin !== config.allowedOrigin) return fail(config, request, 403, 'origin_not_allowed');
@@ -378,6 +439,11 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
   }
   if (url.pathname === '/api/v1/s') {
     return request.method === 'POST' ? create(deps, request, url) : fail(config, request, 405, 'method_not_allowed');
+  }
+  const imageUpload = /^\/api\/v1\/s\/([^/]+)\/preview-image$/.exec(url.pathname);
+  if (imageUpload) {
+    if (!ID_PATTERN.test(imageUpload[1])) return fail(config, request, 404, 'not_found');
+    return request.method === 'PUT' ? putPreviewImage(deps, request, imageUpload[1]) : fail(config, request, 405, 'method_not_allowed');
   }
   const match = /^\/api\/v1\/s\/([^/]+)$/.exec(url.pathname);
   if (match) {
