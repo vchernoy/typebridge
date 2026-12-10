@@ -15,6 +15,9 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       upload-pages-artifact: true
+      # Lint, typecheck, unit tests and the production build gate deployment. The browser jobs run
+      # for the same revision in CI's own push run (ci.yml), so they no longer delay the release.
+      skip-browser: true
   deploy:
     # Guarded explicitly so a later change to `needs` handling cannot deploy another branch.
     if: github.ref == 'refs/heads/main'

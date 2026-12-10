@@ -1,13 +1,20 @@
 name: CI
 on:
-  # Pushes to main run this workflow through the Pages gate (pages.yml), so
-  # each main revision is checked once and deployed only if it passes.
+  # On main, the Pages gate (pages.yml) runs only the quality job before deploying (docs/PREVIEW.md);
+  # this push run checks the same revision in all three browsers after it, without holding deployment.
   pull_request:
+  push:
+    branches:
+      - main
   workflow_dispatch:
   workflow_call:
     inputs:
       upload-pages-artifact:
         description: Upload the checked production build for Pages deployment.
+        type: boolean
+        default: false
+      skip-browser:
+        description: Skip the Playwright browser jobs (the Pages gate; they run in CI's push run).
         type: boolean
         default: false
 permissions:
@@ -42,6 +49,9 @@ jobs:
         with:
           path: dist
   browser:
+    # Skipped only when the Pages gate calls this workflow. Pull requests and pushes have no inputs,
+    # so the value is null there; null compares as 0 and true as 1, so the jobs run.
+    if: inputs.skip-browser != true
     runs-on: ubuntu-latest
     timeout-minutes: 35
     # Official image with browsers and system dependencies preinstalled (#168): avoids the
