@@ -140,7 +140,7 @@ test('the reading page offers sign-in for the plan\'s expiries and contacts noth
   const { requests } = await serveAccount(context, 'user_owner', ORIGIN, server);
   const signInRequests: string[] = [];
   page.on('request', (request) => { if (request.url().startsWith('https://signin.typebridge.test/')) signInRequests.push(request.url()); });
-  const made = await encodeSharePayload({ title: 'Reader', text: 'privet', format: 'plain' });
+  const made = await encodeSharePayload({ title: 'Reader', text: 'privet', format: 'plain', view: 'source', edit: false });
   if (!made.ok) throw new Error('Could not make test link');
   await page.goto('/read.html#doc=' + made.payload);
   await page.locator('#read-share').click();
