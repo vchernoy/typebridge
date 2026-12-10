@@ -27,12 +27,13 @@ native numeric radio groups and dropdowns. Use named Calc constants in defaults,
 choice values and numeric control attributes. Quote attribute expressions with spaces. Existing `:input[name]` syntax remains
 supported, and `:value[total]` remains an output. See the [copyable calculators](docs/examples/README.md)
 for synchronized radio/select/numeric controls and a trip budget in editor Preview or shared pages.
-Quizzes work too: `:::question` groups closed by `::quiz-submit[Check]` get Check and Retry, with
-per-question feedback and a score (see the [quick quiz](docs/examples/quick-quiz.md)). Answers are
+Quizzes work too: each `:::question` group closed by `::quiz-submit[Check]` gets one button,
+**Start → Check → Retake**. Its questions stay hidden until Start, and each attempt keeps the values it
+started with even if the calculator around it changes. It shows per-question feedback and a score (see the [quick quiz](docs/examples/quick-quiz.md)). Answers are
 not shown on the page, but they are in the document's source, which a shared link carries and Edit a
 copy opens: use quizzes for self-checks, not secure tests. A group closed with
 `::quiz-submit[Check]{seed=name}` gets a fresh random variant (`rand`/`randInt` values and choice
-order) each time it starts and on every Retry.
+order) each time it starts and on every Retake.
 
 Calc owns defaults. Edit/slider bracket names are accessible-only; radio/select
 labels are visible. Accepted input state saves separately from source when policy
