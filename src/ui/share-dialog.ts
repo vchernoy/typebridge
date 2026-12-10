@@ -264,7 +264,18 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   // it, so a copied link always matches the checkbox (#247 review).
   // The field is emptied meanwhile, so no stale link can be copied by hand either.
   // Short links (#425) appear only when the API is configured; any option change voids a made link.
-  const short = shortLinksAvailable() ? createShortLinkSection({ longUrl: () => link.value, base: deps.base, account: deps.shortLinkAccount }) : undefined;
+  let closeSheet = new AbortController();
+  let signIn: (() => Promise<() => void>) | undefined;
+  const short = shortLinksAvailable() ? createShortLinkSection({
+    longUrl: () => link.value,
+    base: deps.base,
+    account: deps.shortLinkAccount,
+    requestSignIn: (run) => {
+      // Clerk uses the same confirmation queue. Release Share before opening its prompts.
+      signIn = run;
+      closeSheet.abort();
+    },
+  }) : undefined;
   let generation = 0;
   const regenerate = (): void => {
     short?.invalidate();
@@ -437,7 +448,18 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   }
   content.append(embedDisclosure, previewDisclosure);
   try {
-    await askConfirmChoice({ title: 'Share link', message: content, cancelLabel: 'Close', closeInHeader: true, returnFocus: deps.returnFocus() });
+    let onOpen: (() => void) | undefined;
+    do {
+      await askConfirmChoice({
+        title: 'Share link', message: content, cancelLabel: 'Close', closeInHeader: true,
+        returnFocus: deps.returnFocus(), signal: closeSheet.signal, onOpen,
+      });
+      if (!signIn) break;
+      const run = signIn;
+      signIn = undefined;
+      onOpen = await run();
+      closeSheet = new AbortController();
+    } while (!deps.current || deps.current());
   } finally {
     ++generation;
     ++previewGeneration;

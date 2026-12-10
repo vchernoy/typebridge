@@ -8,6 +8,9 @@ export type ConfirmChoiceOptions = {
   cancelLabel: string;
   /** Information-only sheets may place their close control beside the title. */
   closeInHeader?: boolean;
+  /** Dismiss this choice programmatically, releasing the queue. */
+  signal?: AbortSignal;
+  onOpen?: () => void;
   /**
    * Element that should receive focus after the dialog closes. Prefer this when the
    * opener may be disabled for the modal duration — capture it before disabling.
@@ -41,6 +44,7 @@ export function askConfirmChoice(options: ConfirmChoiceOptions): Promise<boolean
 }
 
 function showConfirmChoice(options: ConfirmChoiceOptions): Promise<boolean> {
+  if (options.signal?.aborted) return Promise.resolve(false);
   return new Promise(resolve => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const backdrop = document.createElement('div');
@@ -110,6 +114,8 @@ function showConfirmChoice(options: ConfirmChoiceOptions): Promise<boolean> {
       [...(headerClose ? [cancel] : []), ...(message.tabIndex >= 0 ? [message] : []), ...messageControls(), ...(headerClose ? [] : [cancel]), ...(options.confirmLabel === undefined ? [] : [confirm])];
 
     const close = (accepted: boolean): void => {
+      if (!backdrop.isConnected) return;
+      options.signal?.removeEventListener('abort', abort);
       document.removeEventListener('keydown', onKeyDown, true);
       backdrop.remove();
       for (const { element, inert } of inertStates) element.inert = inert;
@@ -155,6 +161,8 @@ function showConfirmChoice(options: ConfirmChoiceOptions): Promise<boolean> {
       }
     };
 
+    const abort = (): void => close(false);
+    options.signal?.addEventListener('abort', abort, { once: true });
     cancel.addEventListener('click', () => close(false));
     confirm.addEventListener('click', () => close(true));
     document.addEventListener('keydown', onKeyDown, true);
@@ -162,9 +170,11 @@ function showConfirmChoice(options: ConfirmChoiceOptions): Promise<boolean> {
     // synchronously so Tab/Enter work before the next frame (Playwright and fast
     // typists). preventScroll keeps short-viewport sheets at the top.
     cancel.focus({ preventScroll: true });
+    options.onOpen?.();
     // Measure overflow after layout so short confirms are not treated as
     // scrollable prematurely. Do not steal focus if the user already Tabbed away.
     requestAnimationFrame(() => {
+      if (!backdrop.isConnected) return;
       message.tabIndex = message.scrollHeight > message.clientHeight + 1 ? 0 : -1;
       const active = document.activeElement;
       if (active === cancel || !dialog.contains(active)) {

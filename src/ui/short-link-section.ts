@@ -31,6 +31,7 @@ export function createShortLinkSection(deps: {
   base: () => string;
   /** The signed-in account's allowance (#435), if this build has accounts. */
   account?: () => ShortLinkAccountApi | null;
+  requestSignIn: (run: () => Promise<() => void>) => void;
 }): { element: HTMLElement; invalidate: () => void; activate: () => void } {
   // The dialog shows this panel when Short link is chosen; the privacy text is the dialog's.
   const section = document.createElement('div');
@@ -78,22 +79,36 @@ export function createShortLinkSection(deps: {
     fillExpiry();
     return choices;
   };
-  signInButton.addEventListener('click', async () => {
+  signInButton.addEventListener('click', () => {
     const account = deps.account?.();
     if (!account?.signIn) return;
-    signInButton.disabled = true;
-    signInStatus.textContent = '';
-    try {
-      if (!(await account.signIn())) { signInStatus.textContent = 'Sign-in did not finish.'; return; }
-      const choices = await loadAccountChoices(account);
-      if (choices === null) { signInStatus.textContent = 'Signed in, but your plan could not be read. Try again.'; return; }
-      signInRow.hidden = true;
-      status.textContent = choices.some((choice) => !isFree(choice)) ? 'Signed in. Your plan’s expiries are now in the list.' : 'Signed in. Your plan allows these expiries.';
-    } catch {
-      signInStatus.textContent = 'Sign-in did not finish.';
-    } finally {
-      signInButton.disabled = false;
-    }
+    const signIn = account.signIn.bind(account);
+    deps.requestSignIn(async () => {
+      let signedIn = false;
+      let choices: ShortExpiry[] | null = null;
+      try {
+        signedIn = await signIn();
+        if (signedIn) choices = await account.expiries();
+      } catch {
+        // The restored dialog reports the outcome and lets the reader try again.
+      }
+      return () => {
+        if (choices === null) {
+          signInStatus.textContent = signedIn
+            ? 'Signed in, but your plan could not be read. Try again.'
+            : 'Sign-in did not finish.';
+          signInButton.focus();
+          return;
+        }
+        accountChoices = choices;
+        fillExpiry();
+        signInRow.hidden = true;
+        status.textContent = choices.some((choice) => !isFree(choice))
+          ? 'Signed in. Your plan’s expiries are now in the list.'
+          : 'Signed in. Your plan allows these expiries.';
+        expiry.focus();
+      };
+    });
   });
   // Asked only when Short link is chosen, and only of a signed-in account (one API request).
   const activate = (): void => {
