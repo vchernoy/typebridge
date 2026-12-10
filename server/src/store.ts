@@ -31,6 +31,9 @@ export interface Store {
   delete(id: string): Promise<void>;
   /** Returns false when the blob no longer exists (for example, cleanup removed it first). */
   setExpiry(id: string, expiresAt: number | null): Promise<boolean>;
+  /** Stores the link's public preview image (#514); deleted together with the link. */
+  putPreviewImage(id: string, png: Uint8Array): Promise<void>;
+  getPreviewImage(id: string): Promise<Uint8Array | null>;
   /**
    * Deletes up to `limit` blobs that expired at or before `now`; returns how many. Each blob is
    * removed only if it is still expired at the moment of deletion, so an expiry extended while
@@ -42,6 +45,15 @@ export interface Store {
 /** In-memory store for tests and local development. */
 export class MemoryStore implements Store {
   readonly rows = new Map<string, { meta: BlobMeta; bytes: Uint8Array }>();
+  readonly images = new Map<string, Uint8Array>();
+
+  async putPreviewImage(id: string, png: Uint8Array): Promise<void> {
+    this.images.set(id, png.slice());
+  }
+
+  async getPreviewImage(id: string): Promise<Uint8Array | null> {
+    return this.images.get(id)?.slice() ?? null;
+  }
 
   async insert(meta: BlobMeta, bytes: Uint8Array): Promise<boolean> {
     if (this.rows.has(meta.id)) return false;
@@ -61,6 +73,7 @@ export class MemoryStore implements Store {
 
   async delete(id: string): Promise<void> {
     this.rows.delete(id);
+    this.images.delete(id);
   }
 
   async setExpiry(id: string, expiresAt: number | null): Promise<boolean> {
@@ -75,6 +88,7 @@ export class MemoryStore implements Store {
       if (removed >= limit) break;
       if (row.meta.expiresAt !== null && row.meta.expiresAt <= now) {
         this.rows.delete(id);
+        this.images.delete(id);
         removed++;
       }
     }
@@ -130,6 +144,20 @@ export class CloudflareStore implements Store {
     return `s/${id}`;
   }
 
+  /** The public preview image (#514), next to the ciphertext and removed with it. */
+  private imageKey(id: string): string {
+    return `p/${id}.png`;
+  }
+
+  async putPreviewImage(id: string, png: Uint8Array): Promise<void> {
+    await this.blobs.put(this.imageKey(id), png);
+  }
+
+  async getPreviewImage(id: string): Promise<Uint8Array | null> {
+    const object = await this.blobs.get(this.imageKey(id));
+    return object ? new Uint8Array(await object.arrayBuffer()) : null;
+  }
+
   async insert(meta: BlobMeta, bytes: Uint8Array): Promise<boolean> {
     try {
       await this.db
@@ -172,7 +200,7 @@ export class CloudflareStore implements Store {
    * changes, and stays until the ciphertext is gone, so a failed R2 delete is retried by cleanup.
    */
   private async finishDeletion(id: string): Promise<void> {
-    await this.blobs.delete(this.key(id));
+    await this.blobs.delete([this.key(id), this.imageKey(id)]);
     await this.db.prepare('DELETE FROM blobs WHERE id = ? AND deleting = 1').bind(id).run();
   }
 
@@ -208,7 +236,8 @@ export class CloudflareStore implements Store {
     if (results.length === 0) return 0;
     const ids = results.map((row) => row.id);
     try {
-      await this.blobs.delete(ids.map((id) => this.key(id)));
+      // Two keys per link (ciphertext and preview image): 500 links stay within R2's 1,000 per call.
+      await this.blobs.delete(ids.flatMap((id) => [this.key(id), this.imageKey(id)]));
     } catch {
       return 0; // The claims stay; the next run retries them.
     }

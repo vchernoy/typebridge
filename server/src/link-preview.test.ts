@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { handle, parseConfig, sha256Hex, PREVIEW_TITLE_MAX, type Deps } from "./api";
+import {
+  handle,
+  isPreviewPng,
+  parseConfig,
+  sha256Hex,
+  PREVIEW_IMAGE_MAX_BYTES,
+  PREVIEW_TITLE_MAX,
+  type Deps,
+} from "./api";
 import { CloudflareStore, MemoryStore, type Store } from "./store";
 import { MemoryR2, SqliteD1 } from "./test-helpers";
 import { GENERIC_TITLE } from "./preview-page";
@@ -34,14 +42,47 @@ async function setup(store: Store) {
       }),
       deps,
     );
-    return { status: response.status, body: (await response.json()) as { id: string; error?: string } };
+    return {
+      status: response.status,
+      body: (await response.json()) as { id: string; deleteToken: string; error?: string },
+    };
   };
   // Crawlers send no Origin and no fragment.
   const page = async (id: string) => {
     const response = await handle(new Request(`https://api.typebridge.net/p/${id}`), deps);
     return { response, html: await response.text() };
   };
-  return { create, page, advance: (ms: number) => (now += ms) };
+  const putImage = async (id: string, token: string, png: Uint8Array) =>
+    (
+      await handle(
+        new Request(`https://api.typebridge.net/api/v1/s/${id}/preview-image`, {
+          method: "PUT",
+          body: png.slice(),
+          headers: { Origin: ORIGIN, "X-Delete-Token": token },
+        }),
+        deps,
+      )
+    ).status;
+  const image = (id: string) => handle(new Request(`https://api.typebridge.net/p/${id}/og.png`), deps);
+  const remove = (id: string, token: string) =>
+    handle(
+      new Request(`https://api.typebridge.net/api/v1/s/${id}`, {
+        method: "DELETE",
+        headers: { Origin: ORIGIN, "X-Delete-Token": token },
+      }),
+      deps,
+    );
+  return { create, page, putImage, image, remove, advance: (ms: number) => (now += ms) };
+}
+
+/** A PNG header for the given size: signature, IHDR length and type, width, height, then padding. */
+function png(width = 1200, height = 630, size = 64): Uint8Array {
+  const bytes = new Uint8Array(size);
+  bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return bytes;
 }
 
 const q = (params: Record<string, string>) => "?" + new URLSearchParams(params).toString();
@@ -71,7 +112,8 @@ for (const [name, makeStore] of [
       expect(metaContent(html, "og:title")).toBe("Bitcoin &amp; taxes &lt;2026&gt; · TypeBridge");
       expect(metaContent(html, "og:description")).toBe("How &quot;tax-loss&quot; harvesting works");
       expect(metaContent(html, "twitter:card")).toBe("summary_large_image");
-      expect(metaContent(html, "og:image")).toBe("https://typebridge.net/og-image.png");
+      // The link's own card image, served next to the page (#514 step 2).
+      expect(metaContent(html, "og:image")).toBe(`https://api.typebridge.net/p/${made.body.id}/og.png`);
       expect(html).toContain(`data-id="${made.body.id}"`);
       expect(html).not.toContain("<2026>");
       // Only the one inline script runs, by hash.
@@ -117,4 +159,51 @@ for (const [name, makeStore] of [
       expect((await create("?expires=3", {})).status).toBe(201);
     });
   });
+
+  describe(`link preview images (${name})`, () => {
+    it("stores the creator's card, serves it to crawlers and deletes it with the link", async () => {
+      const store = makeStore();
+      const { create, putImage, image, remove } = await setup(store);
+      const made = await create(q({ previewTitle: "With a card" }));
+      expect(await putImage(made.body.id, "wrong-token", png())).toBe(403);
+      expect(await putImage(made.body.id, made.body.deleteToken, png())).toBe(204);
+      const served = await image(made.body.id);
+      expect(served.status).toBe(200);
+      expect(served.headers.get("Content-Type")).toBe("image/png");
+      expect(served.headers.get("Content-Security-Policy")).toBe("default-src 'none'; sandbox");
+      expect(new Uint8Array(await served.arrayBuffer())).toEqual(png());
+      expect((await remove(made.body.id, made.body.deleteToken)).status).toBe(204);
+      const gone = await image(made.body.id);
+      expect(gone.status).toBe(302);
+      expect(gone.headers.get("Location")).toBe("https://typebridge.net/og-image.png");
+      expect(await store.getPreviewImage(made.body.id)).toBeNull();
+    });
+
+    it("refuses images for links without a preview, of the wrong size or too large", async () => {
+      const { create, putImage, image, advance } = await setup(makeStore());
+      const plain = await create("?expires=1");
+      expect(await putImage(plain.body.id, plain.body.deleteToken, png())).toBe(409);
+      const made = await create(q({ expires: "1", previewTitle: "Card" }));
+      expect(await putImage(made.body.id, made.body.deleteToken, png(1200, 600))).toBe(400);
+      expect(await putImage(made.body.id, made.body.deleteToken, new TextEncoder().encode("<svg/>"))).toBe(400);
+      expect(await putImage(made.body.id, made.body.deleteToken, png(1200, 630, PREVIEW_IMAGE_MAX_BYTES + 1))).toBe(
+        413,
+      );
+      expect(await putImage("ZZZZZZZZZZ", made.body.deleteToken, png())).toBe(403);
+      // Without an uploaded image, and once the link expires, crawlers get the generic image.
+      expect((await image(made.body.id)).status).toBe(302);
+      expect(await putImage(made.body.id, made.body.deleteToken, png())).toBe(204);
+      expect((await image(made.body.id)).status).toBe(200);
+      advance(DAY);
+      expect((await image(made.body.id)).status).toBe(302);
+    });
+  });
 }
+
+describe("preview PNG check", () => {
+  it("accepts only 1200×630 PNG headers", () => {
+    expect(isPreviewPng(png())).toBe(true);
+    expect(isPreviewPng(png(630, 1200))).toBe(false);
+    expect(isPreviewPng(png().subarray(0, 20))).toBe(false);
+  });
+});

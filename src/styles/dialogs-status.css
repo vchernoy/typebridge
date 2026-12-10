@@ -415,3 +415,13 @@
   min-height: 44px;
   font: inherit;
 }
+.share-short-preview-card {
+  width: 100%;
+  height: auto;
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.share-short-preview-card[hidden] {
+  display: none;
+}

@@ -423,6 +423,11 @@ test('an owner can publish a link preview; crawlers see it and browsers open the
   await toggle.check();
   await expect(page.locator('#share-short-preview-title')).toHaveValue('Короткая ссылка');
   await page.locator('#share-short-preview-description').fill('A public line about it');
+  // The card is drawn in the browser and shown before anything is uploaded (#514 step 2).
+  const card = dialog(page).locator('#share-short-preview-card');
+  await expect(card).toBeVisible();
+  await expect.poll(() => card.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1200);
+  expect(api.seen).toEqual([]);
   await page.locator('#share-short-create').click();
   await expect(page.locator('#share-short-status')).toContainText('Short link ready');
   const link = await page.locator('#share-short-url').inputValue();
@@ -438,6 +443,18 @@ test('an owner can publish a link preview; crawlers see it and browsers open the
   await expect(crawler.locator('meta[property="og:title"]')).toHaveAttribute('content', 'Короткая ссылка · TypeBridge');
   await expect(crawler.locator('meta[property="og:description"]')).toHaveAttribute('content', 'A public line about it');
   await expect(crawler.locator('#m')).toHaveText('This link is incomplete. Ask the sender for the whole link.');
+  const imageUrl = await crawler.locator('meta[property="og:image"]').getAttribute('content');
+  expect(imageUrl).toBe(`${link.split('#')[0]}/og.png`);
+  const upload = api.seen.find((request) => request.method === 'PUT')!;
+  expect(upload.url).toMatch(/\/api\/v1\/s\/[0-9A-Za-z]{10}\/preview-image$/);
+  expect(upload.headers['x-delete-token']).toBeTruthy();
+  expect(upload.body?.length ?? 0).toBeGreaterThan(1000);
+  await expect(page.locator('#share-short-status')).not.toContainText('could not be uploaded');
+  const cardPage = await context.newPage();
+  const served = await cardPage.goto(imageUrl!);
+  expect(served!.headers()['content-type']).toBe('image/png');
+  const png = await served!.body();
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
   const key = link.split('#')[1];
   expect(api.seen.some((request) => request.url.includes(key))).toBe(false);
 

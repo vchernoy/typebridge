@@ -6,11 +6,12 @@
 import { sharePayloadFromHash } from '../editor/share-link';
 import type { ShortLinkAccountApi } from '../view/embed-api';
 import {
-  createShortLink, deleteShortLink, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
+  createShortLink, deleteShortLink, uploadPreviewImage, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
   DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, PREVIEW_DESCRIPTION_MAX, PREVIEW_TITLE_MAX, SHORT_LINK_PREVIEW_BASE,
   type CreateFailure, type LinkPreviewText, type ShortExpiry,
 } from '../editor/short-link';
 import { describeShortLinkExpiry as describeExpiry } from './short-link-settings';
+import { renderPreviewCard } from './preview-card';
 
 export const SHORT_LINK_PRIVACY_TEXT = 'Uploads an encrypted copy of this document to the TypeBridge server. The key stays in the link, so the server cannot read the text, but anyone with the full link can until it expires.';
 
@@ -110,10 +111,44 @@ export function createShortLinkSection(deps: {
   };
   const previewTitle = textField('share-short-preview-title', 'Preview title', PREVIEW_TITLE_MAX);
   const previewDescription = textField('share-short-preview-description', 'Preview description (optional)', PREVIEW_DESCRIPTION_MAX);
+  // The card image (#514 step 2): drawn here, shown as the author types, uploaded with the link.
+  const cardImage = document.createElement('img');
+  cardImage.id = 'share-short-preview-card';
+  cardImage.className = 'share-short-preview-card';
+  cardImage.alt = 'Link card preview';
+  cardImage.width = 1200;
+  cardImage.height = 630;
+  cardImage.hidden = true;
+  previewFields.append(cardImage);
+  let card: { key: string; png: Promise<Blob | null> } | undefined;
+  let cardUrl = '';
+  const cardFor = (text: LinkPreviewText): Promise<Blob | null> => {
+    const key = JSON.stringify(text);
+    if (card?.key !== key) card = { key, png: renderPreviewCard(text).catch(() => null) };
+    return card.png;
+  };
+  let cardTimer: ReturnType<typeof setTimeout> | undefined;
+  const showCard = (): void => {
+    clearTimeout(cardTimer);
+    cardTimer = setTimeout(() => {
+      const text = chosenPreview();
+      if (!text || text === 'empty') { cardImage.hidden = true; return; }
+      void cardFor(text).then((png) => {
+        if (card?.key !== JSON.stringify(text)) return;
+        if (cardUrl) URL.revokeObjectURL(cardUrl);
+        cardUrl = png ? URL.createObjectURL(png) : '';
+        cardImage.hidden = !png;
+        if (png) cardImage.src = cardUrl;
+      });
+    }, 250);
+  };
   previewToggle.addEventListener('change', () => {
     previewFields.hidden = !previewToggle.checked;
     if (previewToggle.checked && previewTitle.value.trim() === '') previewTitle.value = (deps.title?.() ?? '').slice(0, PREVIEW_TITLE_MAX);
+    showCard();
   });
+  previewTitle.addEventListener('input', showCard);
+  previewDescription.addEventListener('input', showCard);
   preview.append(previewLabel, previewNote, previewFields);
   const showPreviewOption = (): void => {
     preview.hidden = !SHORT_LINK_PREVIEW_BASE || !(signedIn || readOwnerKey() !== '');
@@ -273,9 +308,18 @@ export function createShortLinkSection(deps: {
     create.disabled = false;
     if (!outcome.ok) { status.textContent = FAILURES[outcome.reason]; return; }
     made = { id: outcome.id, deleteToken: outcome.deleteToken };
+    // The card goes up before the link is copied, so a site that reads it at once finds it.
+    let cardNote = '';
+    if (linkPreview) {
+      status.textContent = 'Uploading the link card…';
+      const png = await cardFor(linkPreview);
+      const uploaded = png ? await uploadPreviewImage(outcome.id, outcome.deleteToken, png) : false;
+      if (current !== generation) return;
+      if (!uploaded) cardNote = ' The card image could not be uploaded; sites show the title with the TypeBridge logo.';
+    }
     link.value = outcome.url;
     result.hidden = false;
-    const ready = `Short link ready. ${describeExpiry(outcome.expiresAt)}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
+    const ready = `Short link ready. ${describeExpiry(outcome.expiresAt)}${cardNote}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
     status.textContent = ready;
     // Create and copy: one action from choosing an expiry to a link on the clipboard (#481). If
     // the person switched back to Full link meanwhile, keep the result but leave their clipboard

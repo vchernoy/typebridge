@@ -129,8 +129,19 @@ Anonymous links cannot publish a preview. The preview is stored with the link (`
 `preview_description`; migration `0003_link_previews.sql`) and is deleted or expires with it.
 `VITE_SHORT_LINK_PREVIEW_BASE` can point preview links at another host serving the same Worker;
 by default they use the API's origin. Re-sharing from a page opened through `/p/` offers the `/s/`
-form of the link. Per-document images and managing a preview in Settings → Short links are later
-steps of #514.
+form of the link. Managing a preview in Settings → Short links is a later step of #514.
+
+**The card image.** With the preview on, the dialog draws a 1200×630 card (the title in large
+type, the description below it, the TypeBridge logo and name at the bottom, the brand colours on
+the left edge) on a canvas in the author's browser, and shows it under the fields as they type.
+After the link is created, the card is uploaded with `PUT /api/v1/s/<id>/preview-image`. The link's
+delete token authorizes this, so only the browser that made the link can upload it. Then the link
+is copied. The Worker only checks that the upload is a 1200×630 PNG of at most 400 kB, stores it in
+R2 next to the ciphertext (`p/<id>.png`), and deletes it with the link. The preview page's
+`og:image` is `/p/<id>/og.png`; without an uploaded card, or once the link is gone, that address
+redirects to the site's generic `og-image.png`. The card is drawn in the browser because rendering
+text in the Worker would not fit the Workers Free plan's 10 ms CPU limit per request. Like the
+title, the image is public.
 
 ## Reading page
 

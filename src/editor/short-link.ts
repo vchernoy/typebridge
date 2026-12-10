@@ -180,6 +180,26 @@ export async function createShortLink(
   return { ok: true, url, id: body.id, deleteToken: body.deleteToken, expiresAt };
 }
 
+/** Uploads the link's preview card (#514); the delete token shows this browser made the link. */
+export async function uploadPreviewImage(id: string, deleteToken: string, png: Blob, options: { api?: string } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
+  const api = options.api ?? SHORT_LINK_API;
+  if (!api || !ID_PATTERN.test(id)) return false;
+  try {
+    // Bytes, not the Blob: some engines drop a Blob body on the way (seen with WebKit in tests).
+    const body = new Uint8Array(await png.arrayBuffer());
+    const response = await fetchImpl(`${api}/s/${id}/preview-image`, {
+      method: 'PUT',
+      body,
+      headers: { 'Content-Type': 'image/png', 'X-Delete-Token': deleteToken },
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    });
+    return response.status === 204;
+  } catch {
+    return false;
+  }
+}
+
 export type OpenFailure = 'missing' | 'expired' | 'offline' | 'version' | 'damaged' | 'failed';
 
 /** Fetches and decrypts a short link; resolves to the `3.` payload it carries. */
