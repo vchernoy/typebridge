@@ -12,6 +12,15 @@ export interface BlobMeta {
   expiresAt: number | null;
   size: number;
   deleteTokenHash: string;
+  /** Opt-in public link preview (#514): plain text the author chose to publish; null without one. */
+  preview?: LinkPreview | null;
+}
+
+/** A link preview's public text (#514). */
+export interface LinkPreview {
+  title: string;
+  /** Empty when the author gave none. */
+  description: string;
 }
 
 export interface Store {
@@ -96,6 +105,8 @@ interface Row {
   expires_at: number | null;
   size: number;
   delete_token_hash: string;
+  preview_title?: string | null;
+  preview_description?: string | null;
 }
 
 const fromRow = (row: Row): BlobMeta => ({
@@ -105,6 +116,7 @@ const fromRow = (row: Row): BlobMeta => ({
   expiresAt: row.expires_at,
   size: row.size,
   deleteTokenHash: row.delete_token_hash,
+  preview: row.preview_title ? { title: row.preview_title, description: row.preview_description ?? '' } : null,
 });
 
 /** D1 holds the metadata, R2 the ciphertext under `s/<id>`. */
@@ -121,8 +133,12 @@ export class CloudflareStore implements Store {
   async insert(meta: BlobMeta, bytes: Uint8Array): Promise<boolean> {
     try {
       await this.db
-        .prepare('INSERT INTO blobs (id, owner_id, created_at, expires_at, size, delete_token_hash) VALUES (?, ?, ?, ?, ?, ?)')
-        .bind(meta.id, meta.ownerId, meta.createdAt, meta.expiresAt, meta.size, meta.deleteTokenHash)
+        .prepare(
+          meta.preview
+            ? 'INSERT INTO blobs (id, owner_id, created_at, expires_at, size, delete_token_hash, preview_title, preview_description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            : 'INSERT INTO blobs (id, owner_id, created_at, expires_at, size, delete_token_hash) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(meta.id, meta.ownerId, meta.createdAt, meta.expiresAt, meta.size, meta.deleteTokenHash, ...(meta.preview ? [meta.preview.title, meta.preview.description] : []))
         .run();
     } catch (error) {
       if (String(error).includes('UNIQUE')) return false;

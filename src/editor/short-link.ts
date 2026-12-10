@@ -29,6 +29,26 @@ export type ShortExpiry = number | 'never';
 /** The API base, e.g. https://api.typebridge.net/api/v1. Empty until the API is deployed: then no short-link UI is shown. */
 export const SHORT_LINK_API: string = (import.meta.env.VITE_SHORT_LINK_API as string | undefined) ?? '';
 
+/**
+ * Where links with a public preview point (#514): the short-link Worker's /p/<id> page, which
+ * shows the preview to crawlers and sends browsers on to /s/. VITE_SHORT_LINK_PREVIEW_BASE may
+ * name another host for it; otherwise it is the API's own origin.
+ */
+export const SHORT_LINK_PREVIEW_BASE: string = (import.meta.env.VITE_SHORT_LINK_PREVIEW_BASE as string | undefined) || previewBaseFor(SHORT_LINK_API);
+
+export function previewBaseFor(api: string): string {
+  try {
+    return api ? new URL('/p/', api).href : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Longest public preview title and description, in characters (the server's limits, #514). */
+export const PREVIEW_TITLE_MAX = 120;
+export const PREVIEW_DESCRIPTION_MAX = 200;
+export type LinkPreviewText = { title: string; description: string };
+
 export function shortLinksAvailable(api = SHORT_LINK_API): boolean {
   return api !== '';
 }
@@ -99,7 +119,7 @@ export function shortUrl(base: string, id: string, key: string): string {
   return url.toString();
 }
 
-export type CreateFailure = 'not-compact' | 'too-large' | 'rate-limited' | 'owner-key' | 'signed-out' | 'expiry' | 'offline' | 'failed';
+export type CreateFailure = 'not-compact' | 'too-large' | 'rate-limited' | 'owner-key' | 'signed-out' | 'expiry' | 'preview' | 'offline' | 'failed';
 export type CreatedShort = { ok: true; url: string; id: string; deleteToken: string; expiresAt: number | null };
 
 type Fetch = typeof fetch;
@@ -110,7 +130,7 @@ type Fetch = typeof fetch;
  * free ones. Callers send a session token only for such an expiry, so free links stay anonymous.
  */
 export async function createShortLink(
-  options: { payload: string; base: string; expires: ShortExpiry; ownerKey?: string; sessionToken?: string; api?: string },
+  options: { payload: string; base: string; expires: ShortExpiry; ownerKey?: string; sessionToken?: string; api?: string; preview?: LinkPreviewText; previewBase?: string },
   fetchImpl: Fetch = fetch,
 ): Promise<CreatedShort | { ok: false; reason: CreateFailure }> {
   const api = options.api ?? SHORT_LINK_API;
@@ -123,7 +143,13 @@ export async function createShortLink(
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
   let response: Response;
   try {
-    response = await fetchImpl(`${api}/s?expires=${encodeURIComponent(String(options.expires))}`, {
+    const query = new URLSearchParams({ expires: String(options.expires) });
+    // Public by the author's choice (#514): plain text the server stores and shows to crawlers.
+    if (options.preview) {
+      query.set('previewTitle', options.preview.title);
+      if (options.preview.description) query.set('previewDescription', options.preview.description);
+    }
+    response = await fetchImpl(`${api}/s?${query.toString()}`, {
       method: 'POST',
       body: blob,
       headers,
@@ -135,16 +161,23 @@ export async function createShortLink(
   }
   if (response.status === 413) return { ok: false, reason: 'too-large' };
   if (response.status === 429) return { ok: false, reason: 'rate-limited' };
+  if (response.status === 403 && options.preview) {
+    const error = await response.clone().json().then((body: { error?: string }) => body.error, () => undefined);
+    if (error === 'preview_not_allowed') return { ok: false, reason: 'preview' };
+  }
   if (response.status === 401 || response.status === 403) return { ok: false, reason: options.ownerKey ? 'owner-key' : options.sessionToken ? 'signed-out' : 'failed' };
   if (response.status === 400) {
     const error = await response.json().then((body: { error?: string }) => body.error, () => undefined);
-    return { ok: false, reason: error === 'expiry_not_allowed' || error === 'bad_expiry' ? 'expiry' : 'failed' };
+    return { ok: false, reason: error === 'expiry_not_allowed' || error === 'bad_expiry' ? 'expiry' : error === 'bad_preview' ? 'preview' : 'failed' };
   }
   if (response.status !== 201) return { ok: false, reason: 'failed' };
   const body = (await response.json().catch(() => undefined)) as { id?: unknown; deleteToken?: unknown; expiresAt?: unknown } | undefined;
   if (!body || typeof body.id !== 'string' || !ID_PATTERN.test(body.id) || typeof body.deleteToken !== 'string') return { ok: false, reason: 'failed' };
   const expiresAt = typeof body.expiresAt === 'number' ? body.expiresAt : null;
-  return { ok: true, url: shortUrl(options.base, body.id, key), id: body.id, deleteToken: body.deleteToken, expiresAt };
+  const previewBase = options.previewBase ?? SHORT_LINK_PREVIEW_BASE;
+  // A link with a preview opens /p/<id> first; the key stays in the fragment either way.
+  const url = options.preview && previewBase ? `${previewBase}${body.id}#${key}` : shortUrl(options.base, body.id, key);
+  return { ok: true, url, id: body.id, deleteToken: body.deleteToken, expiresAt };
 }
 
 export type OpenFailure = 'missing' | 'expired' | 'offline' | 'version' | 'damaged' | 'failed';

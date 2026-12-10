@@ -169,3 +169,34 @@ describe('short links', () => {
     expect(listCreatedShortLinks(0, storage)).toEqual([]);
   });
 });
+
+describe('short links with a public preview (#514)', () => {
+  it('sends the preview text, points the link at /p/<id> and keeps the key in the fragment', async () => {
+    const { fetchImpl, requests, store } = await server();
+    const made = await createShortLink(
+      { payload: await compactPayload('секрет'), base: BASE, expires: 3, api: API, ownerKey: OWNER_KEY, preview: { title: 'Заметка', description: '' }, previewBase: 'https://api.typebridge.test/p/' },
+      fetchImpl,
+    );
+    if (!made.ok) throw new Error(made.reason);
+    expect(made.url).toMatch(/^https:\/\/api\.typebridge\.test\/p\/[0-9A-Za-z]{10}#[A-Za-z0-9_-]{22}$/);
+    const sent = new URL(requests[0].url);
+    expect(sent.searchParams.get('previewTitle')).toBe('Заметка');
+    expect(sent.searchParams.has('previewDescription')).toBe(false);
+    expect(sent.href).not.toContain(made.url.split('#')[1]);
+    expect([...store.rows.values()][0].meta.preview).toEqual({ title: 'Заметка', description: '' });
+  });
+
+  it('reports an anonymous preview as refused, and makes ordinary links without one', async () => {
+    const { fetchImpl } = await server();
+    const payload = await compactPayload('text');
+    expect(await createShortLink({ payload, base: BASE, expires: 3, api: API, preview: { title: 'x', description: '' } }, fetchImpl)).toEqual({ ok: false, reason: 'preview' });
+    const plain = await createShortLink({ payload, base: BASE, expires: 3, api: API }, fetchImpl);
+    expect(plain.ok && plain.url.startsWith(`${BASE}s/#`)).toBe(true);
+  });
+
+  it('derives the preview base from the API origin', async () => {
+    const { previewBaseFor } = await import('./short-link');
+    expect(previewBaseFor('https://api.typebridge.net/api/v1')).toBe('https://api.typebridge.net/p/');
+    expect(previewBaseFor('')).toBe('');
+  });
+});
