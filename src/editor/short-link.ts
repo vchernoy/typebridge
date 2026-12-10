@@ -185,9 +185,11 @@ export async function uploadPreviewImage(id: string, deleteToken: string, png: B
   const api = options.api ?? SHORT_LINK_API;
   if (!api || !ID_PATTERN.test(id)) return false;
   try {
+    // Bytes, not the Blob: some engines drop a Blob body on the way (seen with WebKit in tests).
+    const body = new Uint8Array(await png.arrayBuffer());
     const response = await fetchImpl(`${api}/s/${id}/preview-image`, {
       method: 'PUT',
-      body: png,
+      body,
       headers: { 'Content-Type': 'image/png', 'X-Delete-Token': deleteToken },
       credentials: 'omit',
       referrerPolicy: 'no-referrer',

@@ -448,6 +448,8 @@ test('an owner can publish a link preview; crawlers see it and browsers open the
   const upload = api.seen.find((request) => request.method === 'PUT')!;
   expect(upload.url).toMatch(/\/api\/v1\/s\/[0-9A-Za-z]{10}\/preview-image$/);
   expect(upload.headers['x-delete-token']).toBeTruthy();
+  expect(upload.body?.length ?? 0).toBeGreaterThan(1000);
+  await expect(page.locator('#share-short-status')).not.toContainText('could not be uploaded');
   const cardPage = await context.newPage();
   const served = await cardPage.goto(imageUrl!);
   expect(served!.headers()['content-type']).toBe('image/png');
