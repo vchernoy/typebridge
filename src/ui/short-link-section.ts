@@ -6,7 +6,7 @@
 import { sharePayloadFromHash } from '../editor/share-link';
 import type { ShortLinkAccountApi } from '../view/embed-api';
 import {
-  createShortLink, deleteShortLink, uploadPreviewImage, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
+  canKeepCreatedShortLinks, createShortLink, deleteShortLink, keepDiscarding, retryPendingDiscards, uploadPreviewImage, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
   DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, PREVIEW_DESCRIPTION_MAX, PREVIEW_TITLE_MAX, SHORT_LINK_PREVIEW_BASE,
   type CreateFailure, type LinkPreviewText, type ShortExpiry,
 } from '../editor/short-link';
@@ -150,9 +150,25 @@ export function createShortLinkSection(deps: {
   previewTitle.addEventListener('input', showCard);
   previewDescription.addEventListener('input', showCard);
   preview.append(previewLabel, previewNote, previewFields);
+  // A preview link must stay deletable, so it is offered only where this browser can keep the
+  // link's delete token (Settings → Short links lists it) (#521).
+  const previewBlocked = document.createElement('p');
+  previewBlocked.className = 'share-short-preview-note';
+  previewBlocked.id = 'share-short-preview-blocked';
+  previewBlocked.textContent = 'Unavailable: this browser does not let TypeBridge store data, so a link with a public preview could not be deleted later. Allow site data for TypeBridge to use it.';
+  previewBlocked.hidden = true;
+  preview.append(previewBlocked);
   const showPreviewOption = (): void => {
     preview.hidden = !SHORT_LINK_PREVIEW_BASE || !(signedIn || readOwnerKey() !== '');
-    if (preview.hidden) { previewToggle.checked = false; previewFields.hidden = true; }
+    const blocked = !preview.hidden && !canKeepCreatedShortLinks();
+    previewToggle.disabled = blocked;
+    previewBlocked.hidden = !blocked;
+    if (preview.hidden || blocked) { previewToggle.checked = false; previewFields.hidden = true; }
+  };
+  /** Deletes a link whose token could not be kept; says so while the dialog can show it. */
+  const discardUnkept = async (id: string, deleteToken: string): Promise<void> => {
+    if (await keepDiscarding(id, deleteToken)) return;
+    if (!section.hidden && section.isConnected) status.textContent = 'A link this browser could not keep has not been deleted yet. TypeBridge keeps trying while this page is open.';
   };
   const chosenPreview = (): LinkPreviewText | undefined | 'empty' => {
     if (preview.hidden || !previewToggle.checked) return undefined;
@@ -191,6 +207,7 @@ export function createShortLinkSection(deps: {
     // The owner key may have been saved in Settings since this dialog was built.
     fillExpiry();
     showPreviewOption();
+    void retryPendingDiscards();
     const account = deps.account?.();
     if (!account) return;
     void loadAccountChoices(account).then((choices) => {
@@ -268,6 +285,7 @@ export function createShortLinkSection(deps: {
 
   create.addEventListener('click', async () => {
     const current = ++generation;
+    void retryPendingDiscards();
     const longUrl = deps.longUrl();
     const payload = longUrl ? sharePayloadFromHash(new URL(longUrl).hash) : undefined;
     if (!payload) { status.textContent = FAILURES['not-compact']; return; }
@@ -302,11 +320,17 @@ export function createShortLinkSection(deps: {
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
     const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
     if (current !== generation) {
-      if (outcome.ok && !kept) void deleteShortLink(outcome.id, outcome.deleteToken);
+      if (outcome.ok && !kept) void discardUnkept(outcome.id, outcome.deleteToken);
       return;
     }
     create.disabled = false;
     if (!outcome.ok) { status.textContent = FAILURES[outcome.reason]; return; }
+    // Storage failed after the preview was offered: a public preview is never left undeletable.
+    if (linkPreview && !kept) {
+      status.textContent = 'This browser could not keep the link’s delete token, so the link with a public preview was not kept. Allow site data for TypeBridge and try again.';
+      await discardUnkept(outcome.id, outcome.deleteToken);
+      return;
+    }
     made = { id: outcome.id, deleteToken: outcome.deleteToken };
     // The card goes up before the link is copied, so a site that reads it at once finds it.
     let cardNote = '';
@@ -315,9 +339,9 @@ export function createShortLinkSection(deps: {
       const png = await cardFor(linkPreview);
       const uploaded = png ? await uploadPreviewImage(outcome.id, outcome.deleteToken, png) : false;
       // Moved on during the card upload: as above, a link whose delete token this browser could not
-      // keep is deleted now, while the token is still in hand (#520 review).
+      // keep is deleted now, retried if that fails (#520, #521 review).
       if (current !== generation) {
-        if (!kept) void deleteShortLink(outcome.id, outcome.deleteToken);
+        if (!kept) void discardUnkept(outcome.id, outcome.deleteToken);
         return;
       }
       if (!uploaded) cardNote = ' The card image could not be uploaded; sites show the title with the TypeBridge logo.';

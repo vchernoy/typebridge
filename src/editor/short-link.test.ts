@@ -200,3 +200,54 @@ describe('short links with a public preview (#514)', () => {
     expect(previewBaseFor('')).toBe('');
   });
 });
+
+describe('links whose delete token cannot be kept (#521)', () => {
+  it('knows whether the list of made links can be written', async () => {
+    const { canKeepCreatedShortLinks } = await import('./short-link');
+    const map = new Map<string, string>();
+    const writable = { getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => void map.set(key, value) };
+    expect(canKeepCreatedShortLinks(writable)).toBe(true);
+    expect(map.get(CREATED_SHORT_LINKS_STORAGE)).toBe('[]');
+    map.set(CREATED_SHORT_LINKS_STORAGE, '[{"kept":1}]');
+    expect(canKeepCreatedShortLinks(writable)).toBe(true);
+    expect(map.get(CREATED_SHORT_LINKS_STORAGE)).toBe('[{"kept":1}]');
+    const refusing = { getItem: () => null, setItem: () => { throw new DOMException('denied', 'QuotaExceededError'); } };
+    expect(canKeepCreatedShortLinks(refusing)).toBe(false);
+  });
+
+  it('tries the delete again after a failure, and counts a later 403 as already gone', async () => {
+    const { discardShortLink } = await import('./short-link');
+    const answers = [0, 503, 204];
+    const seen: number[] = [];
+    const fetchImpl = (async () => {
+      const status = answers.shift()!;
+      seen.push(status);
+      if (status === 0) throw new TypeError('offline');
+      return new Response(null, { status });
+    }) as typeof fetch;
+    expect(await discardShortLink('AbCdEfGhIj', 'token', { api: API, waits: [0, 0] }, fetchImpl)).toBe(true);
+    expect(seen).toEqual([0, 503, 204]);
+    const lostAnswer = [0, 403];
+    const second = (async () => {
+      const status = lostAnswer.shift()!;
+      if (status === 0) throw new TypeError('reply lost');
+      return new Response(null, { status });
+    }) as typeof fetch;
+    expect(await discardShortLink('AbCdEfGhIj', 'token', { api: API, waits: [0] }, second)).toBe(true);
+    // A first 403 is a refusal, not success.
+    expect(await discardShortLink('AbCdEfGhIj', 'token', { api: API, waits: [] }, (async () => new Response(null, { status: 403 })) as typeof fetch)).toBe(false);
+  });
+
+  it('keeps an undeletable link pending and deletes it on a later retry', async () => {
+    const { keepDiscarding, retryPendingDiscards } = await import('./short-link');
+    let online = false;
+    const fetchImpl = (async () => {
+      if (!online) throw new TypeError('offline');
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    expect(await keepDiscarding('ZyXwVuTsRq', 'token', { waits: [0] }, fetchImpl)).toBe(false);
+    expect(await retryPendingDiscards(fetchImpl)).toBe(1);
+    online = true;
+    expect(await retryPendingDiscards(fetchImpl)).toBe(0);
+  });
+});

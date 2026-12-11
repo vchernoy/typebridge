@@ -472,28 +472,69 @@ test('link previews are offered only with an owner key or a signed-in account', 
   await expect(dialog(page).getByLabel('Show title in link previews')).toBeHidden();
 });
 
-test('a preview link whose token cannot be kept is deleted if the dialog moves on during the card upload (#520 review)', async ({ page, context }) => {
-  const api = await serveApi(context);
-  // The owner key can be read, but the list of made links cannot be written.
+/** Saves the owner key; `window.blockLinkList = true` later makes keeping delete tokens fail. */
+async function ownerWithBlockableList(page: Page): Promise<void> {
   await page.addInitScript((key) => {
     localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key);
     const setItem = Storage.prototype.setItem;
     Storage.prototype.setItem = function (name: string, value: string) {
-      if (name === 'typebridge.shortLinks.v1') throw new DOMException('denied', 'QuotaExceededError');
+      if (name === 'typebridge.shortLinks.v1' && (window as unknown as { blockLinkList?: boolean }).blockLinkList) throw new DOMException('denied', 'QuotaExceededError');
       return setItem.call(this, name, value);
     };
   }, OWNER_KEY);
+}
+
+test('a preview link whose token cannot be kept is deleted if the dialog moves on during the card upload (#520 review)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await ownerWithBlockableList(page);
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   await context.route(`${API_HOST}/api/v1/s/*/preview-image`, async (route) => { await held; await route.fallback(); });
   await openShare(page, 'text');
   await page.locator('#share-short-toggle').click();
   await dialog(page).getByLabel('Show title in link previews').check();
+  // Storage starts refusing after the preview was offered.
+  await page.evaluate(() => { (window as unknown as { blockLinkList: boolean }).blockLinkList = true; });
   await page.locator('#share-short-create').click();
-  await expect(page.locator('#share-short-status')).toHaveText('Uploading the link card…');
-  expect(api.store.rows.size).toBe(1);
+  await expect.poll(() => api.store.rows.size).toBe(1);
   await page.locator('#share-short-preview-title').fill('Changed while uploading');
   release();
   await expect.poll(() => api.store.rows.size).toBe(0);
   await expect(page.locator('#share-short-url')).toBeHidden();
+});
+
+test('an unkept preview link whose cleanup fails is retried, never left behind silently (#521 review)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await ownerWithBlockableList(page);
+  // Every DELETE fails until the network comes back.
+  let online = false;
+  await context.route(`${API_HOST}/api/v1/s/*`, async (route) => {
+    if (route.request().method() === 'DELETE' && !online) return route.abort('internetdisconnected');
+    return route.fallback();
+  });
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await dialog(page).getByLabel('Show title in link previews').check();
+  await page.evaluate(() => { (window as unknown as { blockLinkList: boolean }).blockLinkList = true; });
+  await page.locator('#share-short-create').click();
+  // The link is not handed out, and the failed cleanup is said, not swallowed.
+  await expect(page.locator('#share-short-status')).toHaveText('A link this browser could not keep has not been deleted yet. TypeBridge keeps trying while this page is open.', { timeout: 10_000 });
+  await expect(page.locator('#share-short-url')).toBeHidden();
+  expect(api.store.rows.size).toBe(1);
+  // Opening Short link again (here: in a new Share dialog) retries the pending deletion.
+  online = true;
+  await page.keyboard.press('Escape');
+  await page.locator('#share-open').click();
+  await page.locator('#share-short-toggle').click();
+  await expect.poll(() => api.store.rows.size).toBe(0);
+});
+
+test('the link preview is unavailable where the browser cannot keep delete tokens (#521)', async ({ page, context }) => {
+  await serveApi(context);
+  await ownerWithBlockableList(page);
+  await page.addInitScript(() => { (window as unknown as { blockLinkList: boolean }).blockLinkList = true; });
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await expect(dialog(page).getByLabel('Show title in link previews')).toBeDisabled();
+  await expect(page.locator('#share-short-preview-blocked')).toBeVisible();
 });

@@ -131,6 +131,14 @@ Anonymous links cannot publish a preview. The preview is stored with the link (`
 by default they use the API's origin. Re-sharing from a page opened through `/p/` offers the `/s/`
 form of the link. Managing a preview in Settings → Short links is a later step of #514.
 
+**Always deletable.** A preview link is offered only where this browser can keep the link's delete
+token. Settings → Short links lists the link, and it can be deleted from there. Where site data is
+blocked, the checkbox is disabled with an explanation. If keeping the token still fails when the
+link is made, or the dialog moves on before the link is handed out, TypeBridge deletes the link at
+once. If that delete fails too (offline), the dialog says so and TypeBridge keeps trying while the
+page is open: when Short link is opened again, before each new link, and once more with `keepalive`
+as the page closes (#521).
+
 **The card image.** With the preview on, the dialog draws a 1200×630 card (the title in large
 type, the description below it, the TypeBridge logo and name at the bottom, the brand colours on
 the left edge) on a canvas in the author's browser, and shows it under the fields as they type.

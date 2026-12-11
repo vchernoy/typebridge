@@ -263,15 +263,86 @@ export function openedShortFor(payload: string | undefined, now = Date.now(), st
 }
 
 /** Deletes a short link made in this browser. */
-export async function deleteShortLink(id: string, deleteToken: string, options: { api?: string } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
+export async function deleteShortLink(id: string, deleteToken: string, options: { api?: string; keepalive?: boolean } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
+  return (await deleteShortLinkStatus(id, deleteToken, options, fetchImpl)) === 204;
+}
+
+async function deleteShortLinkStatus(id: string, deleteToken: string, options: { api?: string; keepalive?: boolean }, fetchImpl: Fetch): Promise<number> {
   try {
     const response = await fetchImpl(`${options.api ?? SHORT_LINK_API}/s/${id}`, {
       method: 'DELETE',
       headers: { 'X-Delete-Token': deleteToken },
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
+      ...(options.keepalive ? { keepalive: true } : {}),
     });
-    return response.status === 204;
+    return response.status;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Deletes a link whose delete token this browser could not keep (#521), trying again after a
+ * failure. A 403 after an earlier attempt means that attempt reached the server and the link is
+ * gone (the server does not tell an unknown id from a wrong token).
+ */
+export async function discardShortLink(
+  id: string,
+  deleteToken: string,
+  options: { api?: string; waits?: number[] } = {},
+  fetchImpl: Fetch = fetch,
+): Promise<boolean> {
+  const waits = options.waits ?? [500, 2000];
+  for (let attempt = 0; ; attempt++) {
+    const status = await deleteShortLinkStatus(id, deleteToken, options, fetchImpl);
+    if (status === 204 || (attempt > 0 && status === 403)) return true;
+    if (attempt >= waits.length) return false;
+    await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
+  }
+}
+
+/** Links to delete whose tokens exist only in this page's memory (#521); see keepDiscarding. */
+const pendingDiscards = new Map<string, string>();
+let discardingOnHide = false;
+
+/**
+ * Deletes an unkept link, and if that fails keeps trying while this page lives: again whenever
+ * retryPendingDiscards runs, and once more as the page is closed. Resolves true once it is gone.
+ */
+export async function keepDiscarding(id: string, deleteToken: string, options: { waits?: number[] } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
+  pendingDiscards.set(id, deleteToken);
+  if (!discardingOnHide && typeof addEventListener === 'function') {
+    discardingOnHide = true;
+    // keepalive lets the request outlive the page.
+    addEventListener('pagehide', () => {
+      for (const [pendingId, token] of pendingDiscards) void deleteShortLink(pendingId, token, { keepalive: true }, fetchImpl);
+    });
+  }
+  const gone = await discardShortLink(id, deleteToken, options, fetchImpl);
+  if (gone) pendingDiscards.delete(id);
+  return gone;
+}
+
+/** Tries the pending deletions again; resolves to how many links are still waiting. */
+export async function retryPendingDiscards(fetchImpl: Fetch = fetch): Promise<number> {
+  for (const [id, token] of [...pendingDiscards]) {
+    if (await discardShortLink(id, token, { waits: [] }, fetchImpl)) pendingDiscards.delete(id);
+  }
+  return pendingDiscards.size;
+}
+
+/**
+ * Whether this browser can keep the delete tokens of links made here (#521): a public preview is
+ * offered only then, so its link can always be deleted later from Settings → Short links.
+ */
+export function canKeepCreatedShortLinks(storage?: Pick<Storage, 'getItem' | 'setItem'>): boolean {
+  try {
+    const target = storage ?? siteStorage();
+    if (!target) return false;
+    // Writes the list back as it is: the same write that keeping a token needs.
+    target.setItem(CREATED_SHORT_LINKS_STORAGE, target.getItem(CREATED_SHORT_LINKS_STORAGE) ?? '[]');
+    return true;
   } catch {
     return false;
   }
