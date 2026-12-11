@@ -484,23 +484,47 @@ async function ownerWithBlockableList(page: Page): Promise<void> {
   }, OWNER_KEY);
 }
 
-test('a preview link whose token cannot be kept is deleted if the dialog moves on during the card upload (#520 review)', async ({ page, context }) => {
+/** The API requests the page made, in order, without CORS preflights. */
+const calls = (api: { seen: { method: string; url: string }[] }) => api.seen.filter((request) => request.method !== 'OPTIONS').map((request) => request.method);
+
+test('a preview link whose token cannot be kept is deleted at once, before any card upload (#520, #521 review)', async ({ page, context }) => {
   const api = await serveApi(context);
   await ownerWithBlockableList(page);
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  await context.route(`${API_HOST}/api/v1/s/*/preview-image`, async (route) => { await held; await route.fallback(); });
   await openShare(page, 'text');
   await page.locator('#share-short-toggle').click();
   await dialog(page).getByLabel('Show title in link previews').check();
   // Storage starts refusing after the preview was offered.
   await page.evaluate(() => { (window as unknown as { blockLinkList: boolean }).blockLinkList = true; });
   await page.locator('#share-short-create').click();
-  await expect.poll(() => api.store.rows.size).toBe(1);
-  await page.locator('#share-short-preview-title').fill('Changed while uploading');
-  release();
+  await expect(page.locator('#share-short-status')).toContainText('the link with a public preview was not kept');
+  // Made, then deleted straight away: no card upload, no extension, nothing handed out.
+  await expect.poll(() => calls(api)).toEqual(['POST', 'DELETE']);
+  // A request is recorded before the test API handles it: wait for the end state, not a step.
   await expect.poll(() => api.store.rows.size).toBe(0);
   await expect(page.locator('#share-short-url')).toBeHidden();
+});
+
+test('a kept preview link stays listed when the dialog moves on during the card upload (#520)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let uploading!: () => void;
+  const started = new Promise<void>((resolve) => { uploading = resolve; });
+  await context.route(`${API_HOST}/api/v1/s/*/preview-image`, async (route) => { uploading(); await held; await route.fallback(); });
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await dialog(page).getByLabel('Show title in link previews').check();
+  await page.locator('#share-short-create').click();
+  await started;
+  await page.locator('#share-short-preview-title').fill('Changed while uploading');
+  release();
+  await expect.poll(() => calls(api)).toEqual(['POST', 'PUT']);
+  await expect.poll(() => api.store.images.size).toBe(1);
+  await expect(page.locator('#share-short-url')).toBeHidden();
+  // Not deleted: its token is kept, so Settings → Short links can delete it.
+  expect(api.store.rows.size).toBe(1);
+  expect(await savedLinks(page)).toBe(1);
 });
 
 test('an unkept preview link whose cleanup fails is retried, never left behind silently (#521 review)', async ({ page, context }) => {

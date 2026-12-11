@@ -354,12 +354,9 @@ export function createShortLinkSection(deps: {
       status.textContent = 'Uploading the link card…';
       const png = await cardFor(linkPreview);
       const uploaded = png ? await uploadPreviewImage(outcome.id, outcome.deleteToken, png) : false;
-      // Moved on during the card upload: as above, a link whose delete token this browser could not
-      // keep is deleted now, retried if that fails (#520, #521 review).
-      if (current !== generation) {
-        if (!kept) void discardUnkept(outcome.id, outcome.deleteToken);
-        return;
-      }
+      // Moved on during the card upload: a preview link reaches here only with its delete token kept
+      // (an unkept one was deleted above), so it stays listed in Settings → Short links (#520, #521).
+      if (current !== generation) return;
       if (!uploaded) cardNote = ' The card image could not be uploaded; sites show the title with the TypeBridge logo.';
     }
     link.value = outcome.url;
