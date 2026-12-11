@@ -6,11 +6,11 @@
 import { sharePayloadFromHash } from '../editor/share-link';
 import type { ShortLinkAccountApi } from '../view/embed-api';
 import {
-  createShortLink, deleteShortLink, uploadPreviewImage, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
+  canKeepCreatedShortLinks, createShortLink, setShortLinkExpiry, deleteShortLink, keepDiscarding, retryPendingDiscards, uploadPreviewImage, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
   DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, PREVIEW_DESCRIPTION_MAX, PREVIEW_TITLE_MAX, SHORT_LINK_PREVIEW_BASE,
   type CreateFailure, type LinkPreviewText, type ShortExpiry,
 } from '../editor/short-link';
-import { describeShortLinkExpiry as describeExpiry } from './short-link-settings';
+import { describeShortLinkExpiry as describeExpiry, UNCONFIRMED_EXPIRY_TEXT } from './short-link-settings';
 import { renderPreviewCard } from './preview-card';
 
 export const SHORT_LINK_PRIVACY_TEXT = 'Uploads an encrypted copy of this document to the TypeBridge server. The key stays in the link, so the server cannot read the text, but anyone with the full link can until it expires.';
@@ -151,9 +151,25 @@ export function createShortLinkSection(deps: {
   previewTitle.addEventListener('input', showCard);
   previewDescription.addEventListener('input', showCard);
   preview.append(previewLabel, previewNote, previewFields);
+  // A preview link must stay deletable, so it is offered only where this browser can keep the
+  // link's delete token (Settings → Short links lists it) (#521).
+  const previewBlocked = document.createElement('p');
+  previewBlocked.className = 'share-short-preview-note';
+  previewBlocked.id = 'share-short-preview-blocked';
+  previewBlocked.textContent = 'Unavailable: this browser does not let TypeBridge store data, so a link with a public preview could not be deleted later. Allow site data for TypeBridge to use it.';
+  previewBlocked.hidden = true;
+  preview.append(previewBlocked);
   const showPreviewOption = (): void => {
     preview.hidden = !SHORT_LINK_PREVIEW_BASE || !(signedIn || readOwnerKey() !== '');
-    if (preview.hidden) { previewToggle.checked = false; previewFields.hidden = true; }
+    const blocked = !preview.hidden && !canKeepCreatedShortLinks();
+    previewToggle.disabled = blocked;
+    previewBlocked.hidden = !blocked;
+    if (preview.hidden || blocked) { previewToggle.checked = false; previewFields.hidden = true; }
+  };
+  /** Deletes a link whose token could not be kept; says so while the dialog can show it. */
+  const discardUnkept = async (id: string, deleteToken: string): Promise<void> => {
+    if (await keepDiscarding(id, deleteToken)) return;
+    if (!section.hidden && section.isConnected) status.textContent = 'A link this browser could not keep has not been deleted yet. TypeBridge keeps trying while this page is open.';
   };
   const chosenPreview = (): LinkPreviewText | undefined | 'empty' => {
     if (preview.hidden || !previewToggle.checked) return undefined;
@@ -207,6 +223,7 @@ export function createShortLinkSection(deps: {
     // The owner key may have been saved in Settings since this dialog was built.
     fillExpiry();
     showPreviewOption();
+    void retryPendingDiscards();
     const account = deps.account?.();
     if (!account) return;
     void loadAccountChoices(account).then((choices) => {
@@ -284,6 +301,7 @@ export function createShortLinkSection(deps: {
 
   create.addEventListener('click', async () => {
     const current = ++generation;
+    void retryPendingDiscards();
     const longUrl = deps.longUrl();
     const payload = longUrl ? sharePayloadFromHash(new URL(longUrl).hash) : undefined;
     if (!payload) { status.textContent = FAILURES['not-compact']; return; }
@@ -313,29 +331,69 @@ export function createShortLinkSection(deps: {
     }
     // The dialog may have moved on while the token was fetched: then upload nothing.
     if (current !== generation) return;
-    const outcome = await createShortLink({ payload, base: deps.base(), expires, ownerKey, sessionToken, preview: linkPreview });
+    // A public preview with a long expiry starts as a one-day link and gets its expiry only once the
+    // delete token is kept, so it can never outlive both its expiry and every way to delete it (#521).
+    const staged = !!linkPreview && !isFree(expires);
+    const outcome = await createShortLink({ payload, base: deps.base(), expires: staged ? 1 : expires, ownerKey, sessionToken, preview: linkPreview });
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
-    const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
+    const createdAt = Date.now();
+    const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt });
     if (current !== generation) {
-      if (outcome.ok && !kept) void deleteShortLink(outcome.id, outcome.deleteToken);
+      if (outcome.ok && !kept) void discardUnkept(outcome.id, outcome.deleteToken);
       return;
     }
     create.disabled = false;
     if (!outcome.ok) { status.textContent = FAILURES[outcome.reason]; return; }
+    // Storage failed after the preview was offered: a public preview is never left undeletable.
+    if (linkPreview && !kept) {
+      status.textContent = 'This browser could not keep the link’s delete token, so the link with a public preview was not kept. Allow site data for TypeBridge and try again.';
+      await discardUnkept(outcome.id, outcome.deleteToken);
+      return;
+    }
     made = { id: outcome.id, deleteToken: outcome.deleteToken };
+    let expiryText = describeExpiry(outcome.expiresAt);
+    let expiryNote = '';
+    if (staged) {
+      status.textContent = 'Setting the expiry…';
+      const record = { id: outcome.id, deleteToken: outcome.deleteToken, createdAt };
+      const bearer = ownerKey ?? (await Promise.resolve(deps.account?.()?.token()).then((value) => value ?? undefined, () => undefined));
+      // Before the extension is asked for, the kept record already treats the link as one that may
+      // never expire, and is checked: whatever becomes of the request, Settings → Short links keeps
+      // listing the link with its delete token (#521 review).
+      const guarded = !!bearer && rememberCreatedShortLink({ ...record, expiresAt: null, expiryUnconfirmed: true });
+      const extended = bearer && guarded ? await setShortLinkExpiry(outcome.id, expires, { bearer }) : ({ ok: false, unknown: false } as const);
+      if (extended.ok) {
+        outcome.expiresAt = extended.expiresAt;
+        expiryText = describeExpiry(extended.expiresAt);
+        // If this write fails, the record above stays: listed, never pruned, still deletable.
+        rememberCreatedShortLink({ ...record, expiresAt: extended.expiresAt });
+      } else if (extended.unknown) {
+        // No answer, or a server error: the server may have extended the link. The record above stays.
+        expiryText = UNCONFIRMED_EXPIRY_TEXT;
+        expiryNote = ' It stays in Settings → Short links, where you can delete it.';
+      } else {
+        // Refused, or never asked: the link keeps its one day. The record goes back to that expiry;
+        // if that write fails, the record above (no expiry) is the safe one to keep.
+        if (guarded) rememberCreatedShortLink({ ...record, expiresAt: outcome.expiresAt });
+        expiryNote = ' The longer expiry could not be set, so it expires in 1 day; make a new link to try again.';
+      }
+      if (current !== generation) return; // Kept (staged links reach here only when kept): it stays listed.
+    }
     // The card goes up before the link is copied, so a site that reads it at once finds it.
     let cardNote = '';
     if (linkPreview) {
       status.textContent = 'Uploading the link card…';
       const png = await cardFor(linkPreview);
       const uploaded = png ? await uploadPreviewImage(outcome.id, outcome.deleteToken, png) : false;
+      // Moved on during the card upload: a preview link reaches here only with its delete token kept
+      // (an unkept one was deleted above), so it stays listed in Settings → Short links (#520, #521).
       if (current !== generation) return;
       if (!uploaded) cardNote = ' The card image could not be uploaded; sites show the title with the TypeBridge logo.';
     }
     link.value = outcome.url;
     result.hidden = false;
-    const ready = `Short link ready. ${describeExpiry(outcome.expiresAt)}${cardNote}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
+    const ready = `Short link ready. ${expiryText}${expiryNote}${cardNote}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
     status.textContent = ready;
     // Create and copy: one action from choosing an expiry to a link on the clipboard (#481). If
     // the person switched back to Full link meanwhile, keep the result but leave their clipboard

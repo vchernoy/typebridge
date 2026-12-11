@@ -180,6 +180,37 @@ export async function createShortLink(
   return { ok: true, url, id: body.id, deleteToken: body.deleteToken, expiresAt };
 }
 
+/**
+ * Changes a link's expiry (owner only: the owner key or an owner-plan session token). A preview link
+ * with a long expiry is made for one day first and extended only once its delete token is kept (#521).
+ * A failure is `unknown` when the server may still have applied the change: no answer arrived (the
+ * reply may have been lost after the change was made) or it was a server error. A 4xx answer is a
+ * refusal: the expiry did not change.
+ */
+export async function setShortLinkExpiry(
+  id: string,
+  expires: ShortExpiry,
+  options: { bearer: string; api?: string },
+  fetchImpl: Fetch = fetch,
+): Promise<{ ok: true; expiresAt: number | null } | { ok: false; unknown: boolean }> {
+  const api = options.api ?? SHORT_LINK_API;
+  if (!api || !ID_PATTERN.test(id)) return { ok: false, unknown: false };
+  let response: Response;
+  try {
+    response = await fetchImpl(`${api}/s/${id}?expires=${encodeURIComponent(String(expires))}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${options.bearer}` },
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    });
+  } catch {
+    return { ok: false, unknown: true };
+  }
+  if (response.status !== 200) return { ok: false, unknown: response.status < 400 || response.status >= 500 };
+  const body = (await response.json().catch(() => undefined)) as { expiresAt?: unknown } | undefined;
+  return { ok: true, expiresAt: typeof body?.expiresAt === 'number' ? body.expiresAt : null };
+}
+
 /** Uploads the link's preview card (#514); the delete token shows this browser made the link. */
 export async function uploadPreviewImage(id: string, deleteToken: string, png: Blob, options: { api?: string } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
   const api = options.api ?? SHORT_LINK_API;
@@ -263,7 +294,32 @@ export function openedShortFor(payload: string | undefined, now = Date.now(), st
 }
 
 /** Deletes a short link made in this browser. */
-export async function deleteShortLink(id: string, deleteToken: string, options: { api?: string } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
+export async function deleteShortLink(id: string, deleteToken: string, options: { api?: string; keepalive?: boolean } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
+  return (await deleteShortLinkStatus(id, deleteToken, options, fetchImpl)) === 204;
+}
+
+async function deleteShortLinkStatus(id: string, deleteToken: string, options: { api?: string; keepalive?: boolean }, fetchImpl: Fetch): Promise<number> {
+  try {
+    const response = await fetchImpl(`${options.api ?? SHORT_LINK_API}/s/${id}`, {
+      method: 'DELETE',
+      headers: { 'X-Delete-Token': deleteToken },
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      ...(options.keepalive ? { keepalive: true } : {}),
+    });
+    return response.status;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Deletes a short link listed in Settings → Short links (#521 review): 'gone' when the server no
+ * longer has it (it expired and was cleaned up, or was deleted elsewhere). The token is the one the
+ * server issued for this id, so its 403 'forbidden' can only mean the id is unknown now. A listed
+ * record whose expiry could not be confirmed may outlive its link, and Delete must not fail forever.
+ */
+export async function deleteCreatedShortLink(id: string, deleteToken: string, options: { api?: string } = {}, fetchImpl: Fetch = fetch): Promise<'deleted' | 'gone' | 'failed'> {
   try {
     const response = await fetchImpl(`${options.api ?? SHORT_LINK_API}/s/${id}`, {
       method: 'DELETE',
@@ -271,7 +327,81 @@ export async function deleteShortLink(id: string, deleteToken: string, options: 
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
     });
-    return response.status === 204;
+    if (response.status === 204) return 'deleted';
+    if (response.status !== 403) return 'failed';
+    const error = await response.json().then((body: { error?: string }) => body.error, () => undefined);
+    return error === 'forbidden' ? 'gone' : 'failed';
+  } catch {
+    return 'failed';
+  }
+}
+
+/**
+ * Deletes a link whose delete token this browser could not keep (#521), trying again after a
+ * failure. A 403 after an earlier attempt (`attempted`: one was made before this call) means that
+ * attempt reached the server and the link is gone (the server does not tell an unknown id from a
+ * wrong token).
+ */
+export async function discardShortLink(
+  id: string,
+  deleteToken: string,
+  options: { api?: string; waits?: number[]; attempted?: boolean } = {},
+  fetchImpl: Fetch = fetch,
+): Promise<boolean> {
+  const waits = options.waits ?? [500, 2000];
+  for (let attempt = 0; ; attempt++) {
+    const status = await deleteShortLinkStatus(id, deleteToken, options, fetchImpl);
+    if (status === 204 || ((attempt > 0 || options.attempted) && status === 403)) return true;
+    if (attempt >= waits.length) return false;
+    await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
+  }
+}
+
+/** Links to delete whose tokens exist only in this page's memory (#521); see keepDiscarding. */
+const pendingDiscards = new Map<string, string>();
+let discardingOnHide = false;
+
+/**
+ * Deletes an unkept link, and if that fails keeps trying while this page lives: again whenever
+ * retryPendingDiscards runs, and once more as the page is closed. Resolves true once it is gone.
+ */
+export async function keepDiscarding(id: string, deleteToken: string, options: { waits?: number[] } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
+  pendingDiscards.set(id, deleteToken);
+  if (!discardingOnHide && typeof addEventListener === 'function') {
+    discardingOnHide = true;
+    // keepalive lets the request outlive the page.
+    addEventListener('pagehide', () => {
+      for (const [pendingId, token] of pendingDiscards) void deleteShortLink(pendingId, token, { keepalive: true }, fetchImpl);
+    });
+  }
+  const gone = await discardShortLink(id, deleteToken, options, fetchImpl);
+  if (gone) pendingDiscards.delete(id);
+  return gone;
+}
+
+/**
+ * Tries the pending deletions again; resolves to how many links are still waiting. Every pending id
+ * had a delete attempt already (keepDiscarding), so a 403 now means an earlier one deleted it and
+ * only its reply was lost (#521 review).
+ */
+export async function retryPendingDiscards(fetchImpl: Fetch = fetch): Promise<number> {
+  for (const [id, token] of [...pendingDiscards]) {
+    if (await discardShortLink(id, token, { waits: [], attempted: true }, fetchImpl)) pendingDiscards.delete(id);
+  }
+  return pendingDiscards.size;
+}
+
+/**
+ * Whether this browser can keep the delete tokens of links made here (#521): a public preview is
+ * offered only then, so its link can always be deleted later from Settings → Short links.
+ */
+export function canKeepCreatedShortLinks(storage?: Pick<Storage, 'getItem' | 'setItem'>): boolean {
+  try {
+    const target = storage ?? siteStorage();
+    if (!target) return false;
+    // Writes the list back as it is: the same write that keeping a token needs.
+    target.setItem(CREATED_SHORT_LINKS_STORAGE, target.getItem(CREATED_SHORT_LINKS_STORAGE) ?? '[]');
+    return true;
   } catch {
     return false;
   }
@@ -306,13 +436,19 @@ export function writeOwnerKey(value: string, storage?: Pick<Storage, 'setItem' |
   }
 }
 
-export type CreatedShortLink = { id: string; deleteToken: string; expiresAt: number | null; createdAt: number };
+/**
+ * `expiryUnconfirmed`: the link's expiry was being extended and the outcome is not known (#521
+ * review). Such a record keeps `expiresAt: null`, so it stays listed and is never pruned while the
+ * link might still exist.
+ */
+export type CreatedShortLink = { id: string; deleteToken: string; expiresAt: number | null; createdAt: number; expiryUnconfirmed?: true };
 
 function isRecord(item: unknown): item is CreatedShortLink {
   if (!item || typeof item !== 'object') return false;
   const record = item as Record<string, unknown>;
   return typeof record.id === 'string' && /^[0-9A-Za-z]{10}$/.test(record.id) && typeof record.deleteToken === 'string'
-    && (record.expiresAt === null || typeof record.expiresAt === 'number') && typeof record.createdAt === 'number';
+    && (record.expiresAt === null || typeof record.expiresAt === 'number') && typeof record.createdAt === 'number'
+    && (record.expiryUnconfirmed === undefined || record.expiryUnconfirmed === true);
 }
 
 /** Short links made in this browser that have not expired by `now`, newest first. No text or key is stored. */

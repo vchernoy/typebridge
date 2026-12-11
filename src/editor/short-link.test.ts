@@ -200,3 +200,122 @@ describe('short links with a public preview (#514)', () => {
     expect(previewBaseFor('')).toBe('');
   });
 });
+
+describe('links whose delete token cannot be kept (#521)', () => {
+  it('knows whether the list of made links can be written', async () => {
+    const { canKeepCreatedShortLinks } = await import('./short-link');
+    const map = new Map<string, string>();
+    const writable = { getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => void map.set(key, value) };
+    expect(canKeepCreatedShortLinks(writable)).toBe(true);
+    expect(map.get(CREATED_SHORT_LINKS_STORAGE)).toBe('[]');
+    map.set(CREATED_SHORT_LINKS_STORAGE, '[{"kept":1}]');
+    expect(canKeepCreatedShortLinks(writable)).toBe(true);
+    expect(map.get(CREATED_SHORT_LINKS_STORAGE)).toBe('[{"kept":1}]');
+    const refusing = { getItem: () => null, setItem: () => { throw new DOMException('denied', 'QuotaExceededError'); } };
+    expect(canKeepCreatedShortLinks(refusing)).toBe(false);
+  });
+
+  it('tries the delete again after a failure, and counts a later 403 as already gone', async () => {
+    const { discardShortLink } = await import('./short-link');
+    const answers = [0, 503, 204];
+    const seen: number[] = [];
+    const fetchImpl = (async () => {
+      const status = answers.shift()!;
+      seen.push(status);
+      if (status === 0) throw new TypeError('offline');
+      return new Response(null, { status });
+    }) as typeof fetch;
+    expect(await discardShortLink('AbCdEfGhIj', 'token', { api: API, waits: [0, 0] }, fetchImpl)).toBe(true);
+    expect(seen).toEqual([0, 503, 204]);
+    const lostAnswer = [0, 403];
+    const second = (async () => {
+      const status = lostAnswer.shift()!;
+      if (status === 0) throw new TypeError('reply lost');
+      return new Response(null, { status });
+    }) as typeof fetch;
+    expect(await discardShortLink('AbCdEfGhIj', 'token', { api: API, waits: [0] }, second)).toBe(true);
+    // A first 403 is a refusal, not success.
+    expect(await discardShortLink('AbCdEfGhIj', 'token', { api: API, waits: [] }, (async () => new Response(null, { status: 403 })) as typeof fetch)).toBe(false);
+  });
+
+  it('keeps an undeletable link pending and deletes it on a later retry', async () => {
+    const { keepDiscarding, retryPendingDiscards } = await import('./short-link');
+    let online = false;
+    const fetchImpl = (async () => {
+      if (!online) throw new TypeError('offline');
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    expect(await keepDiscarding('ZyXwVuTsRq', 'token', { waits: [0] }, fetchImpl)).toBe(false);
+    expect(await retryPendingDiscards(fetchImpl)).toBe(1);
+    online = true;
+    expect(await retryPendingDiscards(fetchImpl)).toBe(0);
+  });
+
+  it('counts a 403 on a retry as gone: an earlier delete reached the server and only its reply was lost', async () => {
+    const { keepDiscarding, retryPendingDiscards } = await import('./short-link');
+    const { fetchImpl, store } = await server();
+    const made = await createShortLink({ payload: await compactPayload('text'), base: BASE, expires: 1, api: API }, fetchImpl);
+    if (!made.ok) throw new Error(made.reason);
+    // keepDiscarding uses the build's API base; point it at the test server.
+    const atApi = ((input: RequestInfo | URL, init?: RequestInit) => fetchImpl(`${API}${String(input).replace(/^.*?\/s\//, '/s/')}`, init)) as typeof fetch;
+    // The DELETE is applied, but its reply never arrives.
+    const lossy = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      await atApi(input, init);
+      throw new TypeError('reply lost');
+    }) as typeof fetch;
+    expect(await keepDiscarding(made.id, made.deleteToken, { waits: [] }, lossy)).toBe(false);
+    expect(store.rows.size).toBe(0);
+    // The retry's 403 means the earlier attempt deleted it; it is no longer pending.
+    expect(await retryPendingDiscards(atApi)).toBe(0);
+  });
+
+  it('tells a deleted listed link from one the server no longer has', async () => {
+    const { deleteCreatedShortLink } = await import('./short-link');
+    const { fetchImpl } = await server();
+    const made = await createShortLink({ payload: await compactPayload('text'), base: BASE, expires: 1, api: API }, fetchImpl);
+    if (!made.ok) throw new Error(made.reason);
+    expect(await deleteCreatedShortLink(made.id, made.deleteToken, { api: API }, fetchImpl)).toBe('deleted');
+    expect(await deleteCreatedShortLink(made.id, made.deleteToken, { api: API }, fetchImpl)).toBe('gone');
+    expect(await deleteCreatedShortLink(made.id, made.deleteToken, { api: API }, (async () => { throw new TypeError('offline'); }) as typeof fetch)).toBe('failed');
+    const otherRefusal = (async () => new Response(JSON.stringify({ error: 'origin_not_allowed' }), { status: 403 })) as typeof fetch;
+    expect(await deleteCreatedShortLink(made.id, made.deleteToken, { api: API }, otherRefusal)).toBe('failed');
+  });
+
+  it('keeps a record whose expiry is unconfirmed listed with no expiry, and never prunes it', () => {
+    const map = new Map<string, string>();
+    const storage = { getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => void map.set(key, value) };
+    const now = Date.UTC(2026, 11, 3);
+    expect(rememberCreatedShortLink({ id: 'AbCdEfGhIj', deleteToken: 't', expiresAt: null, createdAt: now, expiryUnconfirmed: true }, storage)).toBe(true);
+    // Much later, another link is kept: the unconfirmed one is not pruned and is still listed.
+    expect(rememberCreatedShortLink({ id: 'ZyXwVuTsRq', deleteToken: 'u', expiresAt: now + 400 * DAY, createdAt: now + 365 * DAY }, storage)).toBe(true);
+    expect(listCreatedShortLinks(now + 365 * DAY, storage).map((item) => [item.id, item.expiresAt, item.expiryUnconfirmed])).toEqual([['ZyXwVuTsRq', now + 400 * DAY, undefined], ['AbCdEfGhIj', null, true]]);
+  });
+});
+
+describe('changing a link expiry (#521)', () => {
+  it('extends with the owner key and refuses without it', async () => {
+    const { setShortLinkExpiry } = await import('./short-link');
+    const { fetchImpl, store } = await server();
+    const made = await createShortLink({ payload: await compactPayload('text'), base: BASE, expires: 1, api: API, ownerKey: OWNER_KEY }, fetchImpl);
+    if (!made.ok) throw new Error(made.reason);
+    // A refusal is a known outcome: nothing changed.
+    expect(await setShortLinkExpiry(made.id, 'never', { bearer: 'not-the-key', api: API }, fetchImpl)).toEqual({ ok: false, unknown: false });
+    expect(await setShortLinkExpiry(made.id, 'never', { bearer: OWNER_KEY, api: API }, fetchImpl)).toEqual({ ok: true, expiresAt: null });
+    expect(store.rows.get(made.id)!.meta.expiresAt).toBeNull();
+  });
+
+  it('treats a lost reply or a server error as an unknown outcome', async () => {
+    const { setShortLinkExpiry } = await import('./short-link');
+    const { fetchImpl, store } = await server();
+    const made = await createShortLink({ payload: await compactPayload('text'), base: BASE, expires: 1, api: API, ownerKey: OWNER_KEY }, fetchImpl);
+    if (!made.ok) throw new Error(made.reason);
+    const lossy = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      await fetchImpl(input, init);
+      throw new TypeError('reply lost');
+    }) as typeof fetch;
+    expect(await setShortLinkExpiry(made.id, 'never', { bearer: OWNER_KEY, api: API }, lossy)).toEqual({ ok: false, unknown: true });
+    expect(store.rows.get(made.id)!.meta.expiresAt).toBeNull();
+    const failing = (async () => new Response(null, { status: 502 })) as typeof fetch;
+    expect(await setShortLinkExpiry(made.id, 'never', { bearer: OWNER_KEY, api: API }, failing)).toEqual({ ok: false, unknown: true });
+  });
+});
