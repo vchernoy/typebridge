@@ -177,3 +177,50 @@ for (const privateSession of [false, true]) test(`shared page remembers an attem
   await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
   expect(await numbers(root)).toEqual(drawn);
 });
+
+for (const removed of [false, true]) test(`editor persists quiz invalidation before the original source returns (removed=${removed})`, async ({ page }) => {
+  await makeDocument(page); await preview(page);
+  const root = page.locator('#rendered-document');
+  await startAndCheck(root);
+  await expect.poll(async () => (await states(page, 'editable:'))[0]?.quiz?.groups[0]?.status).toBe('checked');
+  await page.locator('#document-view-edit').click();
+  await page.locator('#editor').fill(removed ? '# Quiz removed' : seeded.replace(':answer[a * b]', ':answer[a * b + 0]'));
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await preview(page);
+  await expect.poll(async () => (await states(page, 'editable:'))[0]?.quiz).toBeUndefined();
+  await page.reload();
+  await page.locator('#document-view-edit').click();
+  await page.locator('#editor').fill(seeded);
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await preview(page);
+  await expect(root.getByRole('button', { name: 'Start' })).toBeVisible();
+  await expect(root.locator('.active-quiz-status')).not.toHaveText(/Score/);
+});
+
+test('shared page persists runtime pruning of an incompatible saved attempt', async ({ page }) => {
+  const made = await encodeSharePayload({ title: 'Seeded', text: seeded, format: 'markdown', view: 'rendered', edit: false });
+  if (!made.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + made.payload);
+  await startAndCheck(page.locator('#read-text'));
+  await expect.poll(async () => (await states(page, 'shared:'))[0]?.quiz?.groups[0]?.status).toBe('checked');
+  // Simulate a previously stored fingerprint that the current runtime no longer accepts.
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('typebridge'); request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result, tx = db.transaction('readerStates', 'readwrite'), store = tx.objectStore('readerStates');
+      const rows = store.getAll();
+      rows.onsuccess = () => {
+        for (const row of rows.result) if (row.id.startsWith('shared:') && row.quiz) {
+          row.quiz.groups[0].fingerprint = 'old-runtime-fingerprint'; store.put(row);
+        }
+      };
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  }));
+  await page.reload();
+  await expect(page.locator('#read-text').getByRole('button', { name: 'Start' })).toBeVisible();
+  await expect.poll(async () => (await states(page, 'shared:'))[0]?.quiz).toBeUndefined();
+  await page.reload();
+  await expect(page.locator('#read-text').getByRole('button', { name: 'Start' })).toBeVisible();
+});

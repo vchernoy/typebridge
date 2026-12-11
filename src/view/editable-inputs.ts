@@ -139,7 +139,11 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
           memory.ready = !!accepted; memory.acceptedEpoch = acceptedEpoch;
           if (!accepted) { temporary(); memory.values = new Map(); } else memory.values = accepted;
           // ActiveMD dropped saved groups that no longer fit this source; memory follows what is mounted.
-          memory.quiz = storedQuizState(value.quizState());
+          const mountedQuiz = storedQuizState(value.quizState());
+          if (!sameQuizState(mountedQuiz, memory.quiz)) {
+            memory.pending = true; memory.reset = false; memory.version++;
+          }
+          memory.quiz = mountedQuiz;
           panel.hidden = value.session.inputValues().size === 0 && value.quizState().groups.length === 0;
           status.textContent = store && access().canEditInputs ? 'Inputs are saved separately from source.' : 'Inputs are temporary in this editor.';
           load.hidden = !memory.conflict;
