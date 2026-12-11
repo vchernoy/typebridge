@@ -6,11 +6,12 @@ import { AUTOSAVE_PREF_KEY } from '../editor/drafts';
 import { PREFS_EVENT } from '../view/prefs-sync';
 import type { renderDocument } from '../view/active-renderer';
 import type { InputSnapshot } from '../editor/input-snapshot';
+import { sameQuizState, storedQuizState, type StoredQuizState } from '../editor/quiz-state';
 type Live = ReturnType<typeof renderDocument>;
 type UI = { panel: HTMLElement; status: HTMLElement; reset: HTMLButtonElement; load: HTMLButtonElement; keep: HTMLButtonElement };
 const CHANNEL = 'typebridge-reader-inputs.v1';
 export async function prepareSharedInputs(payload: string, remembered: Promise<void> | undefined,
-  current: () => boolean, canStore: () => boolean, ui: UI, reload: () => void, incoming?: InputSnapshot) {
+  current: () => boolean, canStore: () => boolean, ui: UI, reload: () => void, incoming?: InputSnapshot, incomingQuiz?: StoredQuizState) {
   let active = true, frozen = false, conflict = false, saving = false, dirty = false, muted = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let store: SharedInputs | undefined, live: Live | undefined, unsubscribe: (() => void) | undefined;
@@ -60,6 +61,9 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
   // An empty saved reset is a real snapshot, not permission to reapply link values.
   // Only a validated codec snapshot may be supplied.
   const initialInputs = store?.hasSnapshot ? store.inputs : incoming ? new Map(incoming.values) : store?.inputs;
+  // Quiz attempts (#327) follow the same whole-record rule: a saved record, even a Reset one
+  // without quiz state, wins over the link's starting attempts.
+  const initialQuiz = store?.hasSnapshot ? store.quiz : incomingQuiz;
   // A restored history page may read a saved baseline without rearming writes
   // disabled by its prior lifecycle/privacy transition.
   if (!canStore()) { store?.close(); store = undefined; }
@@ -75,11 +79,11 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
       if (active && current() && !ui.panel.hidden && document.activeElement === document.body) target.focus({ preventScroll: true });
     }
   };
-  const write = async (values: ReadonlyMap<string, number>) => {
+  const write = async (values: ReadonlyMap<string, number>, quiz?: StoredQuizState) => {
     if (!store || !valid() || saving) return;
     saving = true; controls(true);
     try {
-      const result = await store.save(values);
+      const result = await store.save(values, quiz);
       if (!valid()) return;
       if (result === 'conflict') changedElsewhere();
       else if (result === 'cancelled') memory();
@@ -93,7 +97,7 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
   const flush = () => {
     clearTimer();
     if (!dirty || !live || !store || conflict || saving || !valid()) return;
-    dirty = false; void write(live.session.inputValues());
+    dirty = false; void write(live.session.inputValues(), storedQuizState(live.quizState()));
   };
   function schedule() { clearTimer(); timer = setTimeout(flush, 500); }
   const visibility = () => { if (document.visibilityState === 'hidden') flush(); };
@@ -101,8 +105,9 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
   const pagehide = () => flush(); window.addEventListener('pagehide', pagehide);
   return {
     initialInputs,
+    initialQuiz,
     bind(value: Live) {
-      live = value; ui.panel.hidden = value.session.inputValues().size === 0;
+      live = value; ui.panel.hidden = value.session.inputValues().size === 0 && value.quizState().groups.length === 0;
       actions(false); controls(false);
       ui.status.textContent = store ? 'Inputs are saved locally for this shared document.'
         : incoming && storageFailed ? 'Saved inputs are unavailable. Link parameters are temporary in this page.' : 'Inputs are temporary in this page.';
@@ -111,6 +116,13 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
         if (muted || !active || !current()) return;
         const next = JSON.stringify([...value.session.inputValues()]);
         if (next === observed) return; observed = next;
+        if (store && valid() && !conflict) { dirty = true; ui.status.textContent = 'Saving inputs…'; schedule(); }
+      });
+      let observedQuiz = storedQuizState(value.quizState());
+      value.onQuizState(state => {
+        if (muted || !active || !current()) return;
+        const next = storedQuizState(state);
+        if (sameQuizState(next, observedQuiz)) return; observedQuiz = next;
         if (store && valid() && !conflict) { dirty = true; ui.status.textContent = 'Saving inputs…'; schedule(); }
       });
       try {
@@ -124,7 +136,7 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
       ui.keep.onclick = async () => {
         if (!store || !conflict || !valid() || saving || resolving) return;
         resolving = true; controls(true);
-        try { await store.read(); if (!valid()) return; conflict = false; dirty = false; actions(false); await write(value.session.inputValues()); }
+        try { await store.read(); if (!valid()) return; conflict = false; dirty = false; actions(false); await write(value.session.inputValues(), storedQuizState(value.quizState())); }
         catch { memory(); }
         finally { resolving = false; if (active && current()) controls(false); }
       };
@@ -135,7 +147,7 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
           if (store && valid()) { try { await store.read(); } catch { memory(); } }
           if (!active || !current()) return;
           muted = true; value.resetInputs(); muted = false;
-          observed = JSON.stringify([...value.session.inputValues()]); conflict = false; actions(false);
+          observed = JSON.stringify([...value.session.inputValues()]); observedQuiz = undefined; conflict = false; actions(false);
           if (store && valid()) await write(new Map());
           else ui.status.textContent = 'Inputs reset to authored defaults in this page.';
         } catch { muted = false; memory(); }
@@ -143,7 +155,7 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
       };
     },
     destroy() {
-      active = false; loadCurrent = false; clearTimer(); unsubscribe?.(); store?.close(); channel?.close();
+      active = false; loadCurrent = false; clearTimer(); unsubscribe?.(); live?.onQuizState(undefined); store?.close(); channel?.close();
       window.removeEventListener('storage', storage); window.removeEventListener(PREFS_EVENT, privacy); window.removeEventListener(REMEMBER_SHARED_EVENT, privacy);
       window.removeEventListener('pagehide', pagehide); document.removeEventListener('visibilitychange', visibility);
     },

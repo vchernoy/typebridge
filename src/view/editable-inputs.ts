@@ -6,11 +6,12 @@ import { PREFS_EVENT } from './prefs-sync';
 import type { StoredDraft } from '../editor/indexeddb';
 import type { renderDocument } from './active-renderer';
 import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
+import { sameQuizState, storedQuizState, type StoredQuizState } from '../editor/quiz-state';
 type Live = ReturnType<typeof renderDocument>;
 export type EditableInputAccess = { db?: IDBDatabase; draft: StoredDraft; public: boolean; canEditInputs: boolean };
 /** Memory belongs to document IDs in this editor, never to source strings or DOM controls. */
 export function createEditableInputs(access: () => EditableInputAccess, reload: () => void) {
-  const cache = new Map<string, { values: Map<string, number>; frozen: boolean; pending: boolean; version: number; base: number; conflict: boolean; reset: boolean; epoch?: string; ready: boolean; acceptedEpoch?: string; observedEpoch?: string }>();
+  const cache = new Map<string, { values: Map<string, number>; quiz?: StoredQuizState; frozen: boolean; pending: boolean; version: number; base: number; conflict: boolean; reset: boolean; epoch?: string; ready: boolean; acceptedEpoch?: string; observedEpoch?: string }>();
   const panel = document.createElement('div'); panel.hidden = true; panel.id = 'editable-input-state';
   const status = document.createElement('p'); status.id = 'editable-input-status'; status.setAttribute('role', 'status');
   const reset = document.createElement('button'); reset.type = 'button'; reset.id = 'editable-input-reset'; reset.textContent = 'Reset inputs to defaults';
@@ -35,6 +36,12 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
       if (!memory?.ready || memory.acceptedEpoch !== (state.draft.inputEpoch ?? '')) return;
       const snapshot = inspectInputSnapshot({ version: 1, values: [...memory.values] });
       return snapshot.ok ? snapshot.snapshot : undefined;
+    },
+    /** Quiz attempts accepted with the same memory, under the same conditions as `capture` (#327). */
+    captureQuiz(): StoredQuizState | undefined {
+      const state = access(), memory = cache.get(state.draft.id);
+      if (!memory?.ready || memory.acceptedEpoch !== (state.draft.inputEpoch ?? '')) return;
+      return storedQuizState(memory.quiz);
     },
     check() { if (!access().public) { const entry = cache.get(access().draft.id); if (entry) { entry.frozen = true; freezeCurrent?.(); } } },
     async prepare(id: string, current: () => boolean) {
@@ -65,7 +72,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
       const endLoading = () => { loading = false; clearTimeout(deadline); finishLoading(); };
       // Cancellation retires this attachment, not the document's cached permission.
       function cancel() {
-        active = false; endLoading(); clearTimer(); unsubscribe?.(); store?.close(); store = undefined;
+        active = false; endLoading(); clearTimer(); unsubscribe?.(); live?.onQuizState(undefined); store?.close(); store = undefined;
         if (stop === cancel) { stop = undefined; freezeCurrent = undefined; panel.hidden = true; }
       }
       const temporary = () => {
@@ -100,7 +107,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
       if (store && memory.epoch !== undefined && memory.epoch !== store.epoch) temporary();
       if (store) memory.epoch = store.epoch;
       if (store && (!hadMemory || (!memory.pending && memory.base !== store.revision))) {
-        memory.values = new Map(store.inputs); memory.base = store.revision;
+        memory.values = new Map(store.inputs); memory.quiz = store.quiz; memory.base = store.revision;
       }
       // A reopened connection's revision is not proof that cached pending values
       // were based on it. Keep their original CAS base until commit or explicit load.
@@ -110,7 +117,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
         writing = true; dirty = false; const version = memory.version;
         try {
           const writer = store;
-          const result = await writer.save(values, memory.base);
+          const result = await writer.save(values, memory.base, memory.reset ? undefined : memory.quiz);
           if (result === 'saved') {
             memory.base = Math.max(memory.base, writer.revision);
             if (memory.version === version) { memory.pending = false; memory.reset = false; }
@@ -124,13 +131,16 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
       };
       return {
         initialInputs: memory.values,
+        initialQuiz: memory.quiz,
         bind(value: Live) {
           if (!ownsPanel()) return;
           live = value;
           const accepted = numericInputs([...value.session.inputValues()]);
           memory.ready = !!accepted; memory.acceptedEpoch = acceptedEpoch;
           if (!accepted) { temporary(); memory.values = new Map(); } else memory.values = accepted;
-          panel.hidden = value.session.inputValues().size === 0;
+          // ActiveMD dropped saved groups that no longer fit this source; memory follows what is mounted.
+          memory.quiz = storedQuizState(value.quizState());
+          panel.hidden = value.session.inputValues().size === 0 && value.quizState().groups.length === 0;
           status.textContent = store && access().canEditInputs ? 'Inputs are saved separately from source.' : 'Inputs are temporary in this editor.';
           load.hidden = !memory.conflict;
           if (memory.conflict) status.textContent = 'Saved inputs changed. Load saved inputs to continue saving.';
@@ -144,6 +154,14 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
             memory.ready = true; memory.acceptedEpoch = acceptedEpoch;
             if (valid() && store && access().canEditInputs) { dirty = true; status.textContent = 'Saving inputs…'; clearTimer(); timer = setTimeout(() => { void write(); }, 500); }
           });
+          // Quiz attempts (#327) share the inputs' record, revision, privacy gates and debounce.
+          value.onQuizState(state => {
+            if (!active || !current()) return;
+            const quiz = storedQuizState(state);
+            if (sameQuizState(quiz, memory.quiz)) return;
+            memory.quiz = quiz; memory.pending = true; memory.reset = false; memory.version++;
+            if (valid() && store && access().canEditInputs) { dirty = true; status.textContent = 'Saving inputs…'; clearTimer(); timer = setTimeout(() => { void write(); }, 500); }
+          });
           if (memory.pending && valid() && store && access().canEditInputs) { dirty = true; timer = setTimeout(() => { void write(); }, 500); }
           load.onclick = () => { if (ownsPanel() && !writing && access().public) { cache.delete(id); reload(); } };
           reset.onclick = () => {
@@ -151,7 +169,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
             live?.resetInputs();
             const defaults = numericInputs([...value.session.inputValues()]);
             if (!defaults) { memory.ready = false; temporary(); memory.values = new Map(); return; }
-            memory.values = defaults; memory.pending = true; memory.reset = true; memory.version++;
+            memory.values = defaults; memory.quiz = undefined; memory.pending = true; memory.reset = true; memory.version++;
             memory.ready = true; memory.acceptedEpoch = acceptedEpoch;
             if (valid() && store && access().canEditInputs) { dirty = true; void write(new Map()); }
             else status.textContent = memory.conflict ? 'Saved inputs changed. Load saved inputs to continue saving.' : 'Inputs reset to authored defaults in this editor.';

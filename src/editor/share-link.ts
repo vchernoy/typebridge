@@ -1,5 +1,6 @@
 import { inspectInputSnapshot, type InputSnapshot, type SnapshotFailure } from './input-snapshot';
 import { packText, unpackText } from './share-text-bytes';
+import { storedQuizState, type StoredQuizState } from './quiz-state';
 /**
  * Portable share links (#39): a document travels inside the link's `#doc=` fragment, so
  * nothing is uploaded and the fragment never reaches a server. The payload is versioned
@@ -54,6 +55,11 @@ export type SharedDocument = {
   heading?: false;
   /** Numeric snapshot; requires explicit inputSnapshots capability. */
   inputs?: InputSnapshot;
+  /**
+   * Quiz attempts (#327), carried only beside `inputs`. Optional and ignored by older builds, so
+   * it needs no new version; malformed, unknown-version or oversized state is dropped, not fatal.
+   */
+  quiz?: StoredQuizState;
 };
 
 export type DecodeFailure = 'missing' | 'version' | 'too-large' | 'malformed';
@@ -128,6 +134,7 @@ export async function encodeSharePayload(document: SharedDocument, options: Shar
     if (!checked.ok) return checked;
     inputs = checked.snapshot;
   }
+  const quiz = inputs ? storedQuizState(document.quiz) : undefined;
   const json = JSON.stringify({
     title: document.title.slice(0, SHARE_TITLE_MAX),
     text: document.text,
@@ -136,6 +143,7 @@ export async function encodeSharePayload(document: SharedDocument, options: Shar
     edit: document.edit,
     ...(document.heading === false ? { heading: false } : {}),
     ...(inputs ? { inputs } : {}),
+    ...(quiz ? { quiz } : {}),
   });
   const bytes = new TextEncoder().encode(json);
   if (bytes.byteLength > SHARE_DECOMPRESSED_MAX_BYTES) return { ok: false, reason: 'too-large' };
@@ -233,6 +241,8 @@ export async function decodeSharePayload(payload: string | undefined, options: S
     const checked = inspectInputSnapshot((json as Record<string, unknown>).inputs);
     if (!checked.ok) return checked;
     document.inputs = checked.snapshot;
+    const quiz = storedQuizState((json as Record<string, unknown>).quiz);
+    if (quiz) document.quiz = quiz;
   }
   return { ok: true, document, knownFormat: (KNOWN_SHARE_FORMATS as readonly string[]).includes(document.format) };
 }
