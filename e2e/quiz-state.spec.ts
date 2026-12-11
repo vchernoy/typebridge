@@ -224,3 +224,56 @@ test('shared page persists runtime pruning of an incompatible saved attempt', as
   await page.reload();
   await expect(page.locator('#read-text').getByRole('button', { name: 'Start' })).toBeVisible();
 });
+
+test('shared reader conflict keeps and loads the numeric inputs with the same quiz attempt', async ({ page, context }) => {
+  const made = await encodeSharePayload({ title: 'Seeded', text: seeded, format: 'markdown', view: 'rendered', edit: false });
+  if (!made.ok) throw new Error('Share encoding failed');
+  const url = '/read.html#doc=' + made.payload;
+  const other = await context.newPage();
+  await page.goto(url);
+  await other.goto(url);
+
+  const root = page.locator('#read-text');
+  const otherRoot = other.locator('#read-text');
+  const status = (reader: Page) => reader.locator('#reader-input-status');
+  const price = (reader: Locator) => reader.getByRole('spinbutton', { name: 'Shirt price' });
+  const answer = (reader: Locator) => reader.getByRole('textbox', { name: 'Your answer' });
+  const conflict = 'Inputs changed in another tab.';
+  await expect(status(page)).toContainText('saved locally');
+  await expect(status(other)).toContainText('saved locally');
+
+  await price(root).fill('45');
+  const firstDraw = await startAndCheck(root);
+  await expect(status(page)).toHaveText('Inputs saved on this device.');
+  await expect(status(other)).toContainText(conflict);
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+  expect((await states(page, 'shared:'))[0]).toMatchObject({
+    inputs: expect.arrayContaining([['price', 45]]),
+    quiz: { groups: [expect.objectContaining({ status: 'checked' })] },
+  });
+
+  // The conflicting tab can keep working without replacing the saved attempt.
+  await price(otherRoot).fill('55');
+  await otherRoot.getByRole('button', { name: 'Start' }).click();
+  await answer(otherRoot).fill('17');
+  const secondDraw = await numbers(otherRoot);
+  expect(await numbers(root)).toEqual(firstDraw);
+  expect((await states(page, 'shared:'))[0].quiz?.groups[0]?.status).toBe('checked');
+  await expect(status(other)).toContainText(conflict);
+  await other.getByRole('button', { name: 'Keep these values' }).click();
+  await expect(status(other)).toHaveText('Inputs saved on this device.');
+  await expect(status(page)).toContainText(conflict);
+  await expect(price(root)).toHaveValue('45');
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+
+  await page.getByRole('button', { name: 'Load saved values' }).click();
+  await expect(price(root)).toHaveValue('55');
+  await expect(answer(root)).toHaveValue('17');
+  await expect(answer(root)).toBeEnabled();
+  await expect(root.getByRole('button', { name: 'Check' })).toBeVisible();
+  expect(await numbers(root)).toEqual(secondDraw);
+  expect((await states(page, 'shared:'))[0]).toMatchObject({
+    inputs: expect.arrayContaining([['price', 55]]),
+    quiz: { groups: [expect.objectContaining({ status: 'started' })] },
+  });
+});
