@@ -62,7 +62,11 @@ test('Style restyles the app and rendered documents, persists, reaches shared pa
   await page.reload();
   await expect(page.locator('#editor')).toBeEnabled();
   await expect(html(page)).toHaveAttribute('data-active-style', 'notebook');
-  await startQuiz(page);
+  // Whether the started attempt was saved before the reload depends on whether this new
+  // document's inputs were stored yet (#327); this test is about styles, so accept either.
+  const start = page.locator('.active-doc').getByRole('button', { name: 'Start' });
+  await expect(start.or(radio(page)).filter({ visible: true }).first()).toBeVisible();
+  if (await start.isVisible()) await start.click();
   await expect(radio(page)).toHaveCSS('appearance', 'none');
 
   // The reader's own choice also applies on a shared reading page, app included.

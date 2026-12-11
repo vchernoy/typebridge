@@ -2,6 +2,7 @@ import { openShareDialog } from '../ui/share-dialog';
 import { openedShortFor } from '../editor/short-link';
 import { readerShortLinkAccount } from './short-link-account';
 import { inspectInputSnapshot } from '../editor/input-snapshot';
+import { storedQuizState } from '../editor/quiz-state';
 import { prepareSharedInputs } from './shared-inputs';
 import { setupSharedEdit } from './edit-shared';
 import { setupRememberShared } from './remember-shared';
@@ -83,11 +84,11 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
           panel: document.querySelector<HTMLElement>('#reader-input-state')!, status: document.querySelector<HTMLElement>('#reader-input-status')!,
           reset: document.querySelector<HTMLButtonElement>('#reader-input-reset')!, load: document.querySelector<HTMLButtonElement>('#reader-input-load')!,
           keep: document.querySelector<HTMLButtonElement>('#reader-input-keep')!,
-        }, () => { focusInputReset = location.hash; void render(); }, shared.inputs);
+        }, () => { focusInputReset = location.hash; void render(); }, shared.inputs, shared.quiz);
       if (generation !== viewGeneration) { attachment.destroy(); return; }
       inputs = attachment;
       const stage = document.createElement('div'); stage.style.visibility = 'hidden'; body.replaceChildren(stage);
-      const mounted = renderDocument(stage, shared.text, navigator.language, attachment.initialInputs);
+      const mounted = renderDocument(stage, shared.text, navigator.language, attachment.initialInputs, attachment.initialQuiz);
       live = mounted;
       await mounted.settled();
       if (generation !== viewGeneration) return;
@@ -132,8 +133,9 @@ shareButton.addEventListener('click', () => {
   const hash = location.hash;
   const shared = currentShared;
   const accepted = live && inspectInputSnapshot({ version: 1, values: [...live.session.inputValues()] });
+  const quiz = live && storedQuizState(live.quizState());
   void openShareDialog({ surface: () => ({ ...shared,
-    inputs: accepted && accepted.ok ? accepted.snapshot : undefined }),
+    inputs: accepted && accepted.ok ? accepted.snapshot : undefined, quiz }),
     editLocked: !shared.edit,
     openedShort: openedShortFor(sharePayloadFromHash(hash)),
     shortLinkAccount: () => shortLinkAccount,

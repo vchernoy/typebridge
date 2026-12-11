@@ -1,0 +1,179 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { setAutosave } from './settings-helpers';
+import { decodeSharePayload, encodeSharePayload, sharePayloadFromHash } from '../src/editor/share-link';
+
+// Quiz attempts persist beside reader inputs (#327), through ActiveMD's quiz state API.
+const seeded = '# Seeded\n\n```calc\ninput price = 40 in 1..200\ninput variant = 1 in 1..1000\na = randInt(variant, 2, 9)\nb = randInt(variant, 2, 9, 1)\n```\n\n'
+  + ':edit[Shirt price]{input=price step=1}\n\n'
+  + ':::question{type=number}\nVariant :value[variant]: what is :value[a] × :value[b]?\n\n:answer[a * b]\n:::\n\n'
+  + ':::question{type=single}\nWhich is larger?\n\n::choice[11]{correct}\n::choice[10]\n:::\n\n::quiz-submit[Check]{seed=variant}\n';
+
+async function makeDocument(page: Page, text = seeded) {
+  await page.goto('/editor.html'); await expect(page.locator('#editor')).toBeEnabled();
+  await page.locator('#editor').fill(text);
+  await page.locator('#doc-menu-open').click(); await page.locator('#document-format').selectOption('markdown'); await page.locator('#doc-menu-open').click();
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+}
+async function preview(page: Page) {
+  await page.locator('#document-view-preview').click(); await expect(page.locator('#rendered-document .active-doc')).toBeVisible();
+}
+type Row = { id: string; inputs: [string, number][]; quiz?: { version: 1; groups: Array<{ status: string; inputs: [string, number][] }> } };
+async function states(page: Page, prefix: string) {
+  return page.evaluate(prefix => new Promise<Row[]>(resolve => {
+    const r = indexedDB.open('typebridge'); r.onsuccess = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains('readerStates')) { db.close(); resolve([]); return; }
+      const q = db.transaction('readerStates').objectStore('readerStates').getAll();
+      q.onsuccess = () => { db.close(); resolve((q.result as Row[]).filter(row => row.id.startsWith(prefix))); };
+    };
+  }), prefix);
+}
+const numbers = async (root: Locator) => (await root.locator('output').allTextContents()).map(Number);
+async function startAndCheck(root: Locator) {
+  await root.getByRole('button', { name: 'Start' }).click();
+  const [variant, a, b] = await numbers(root);
+  await root.getByRole('textbox', { name: 'Your answer' }).fill(String(a! * b!));
+  await root.getByRole('group', { name: 'Question 2' }).getByRole('radio', { name: '11' }).check();
+  await root.getByRole('button', { name: 'Check' }).click();
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+  return [variant, a, b];
+}
+
+test('editor: a checked attempt survives reload with its score, answers and numbers; prose edits keep it, quiz edits drop it', async ({ page }) => {
+  await makeDocument(page); await preview(page);
+  const root = page.locator('#rendered-document');
+  const drawn = await startAndCheck(root);
+  await expect(page.locator('#editable-input-status')).toHaveText('Inputs saved on this device.');
+  const [row] = await states(page, 'editable:');
+  expect(row.quiz?.groups).toHaveLength(1);
+  expect(row.quiz?.groups[0]).toMatchObject({ status: 'checked' });
+  await page.reload();
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+  expect(await numbers(root)).toEqual(drawn);
+  await expect(root.getByRole('textbox', { name: 'Your answer' })).toHaveValue(String(drawn[1]! * drawn[2]!));
+  await expect(root.getByRole('textbox', { name: 'Your answer' })).toBeDisabled();
+  await expect(root.getByRole('group', { name: 'Question 2' }).getByRole('radio', { name: '11' })).toBeChecked();
+  await expect(root.getByRole('button', { name: 'Retake' })).toBeVisible();
+
+  // Prose outside the quiz is not part of ActiveMD's fingerprint.
+  await page.locator('#document-view-edit').click();
+  await page.locator('#editor').fill(seeded.replace('# Seeded', '# Seeded quiz\n\nAn intro paragraph.'));
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await preview(page);
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+
+  // Changing a question's answer drops the saved attempt: the group starts Not started.
+  await page.locator('#document-view-edit').click();
+  await page.locator('#editor').fill(seeded.replace(':answer[a * b]', ':answer[a * b + 0]'));
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await preview(page);
+  await expect(root.getByRole('button', { name: 'Start' })).toBeVisible();
+  await expect(root.locator('.active-quiz-status')).not.toHaveText(/Score/);
+  await page.reload();
+  await expect(root.getByRole('button', { name: 'Start' })).toBeVisible();
+});
+
+test('editor: a started draft keeps unfinished text, and Reset clears the saved attempt', async ({ page }) => {
+  await makeDocument(page); await preview(page);
+  const root = page.locator('#rendered-document');
+  await root.getByRole('button', { name: 'Start' }).click();
+  const drawn = await numbers(root);
+  await root.getByRole('textbox', { name: 'Your answer' }).fill('1.');
+  await expect(page.locator('#editable-input-status')).toHaveText('Inputs saved on this device.');
+  expect((await states(page, 'editable:'))[0].quiz?.groups[0]).toMatchObject({ status: 'started' });
+  await page.reload();
+  await expect(root.getByRole('textbox', { name: 'Your answer' })).toHaveValue('1.');
+  await expect(root.getByRole('textbox', { name: 'Your answer' })).toBeEnabled();
+  await expect(root.getByRole('button', { name: 'Check' })).toBeVisible();
+  expect(await numbers(root)).toEqual(drawn);
+
+  await page.locator('#editable-input-reset').click();
+  await expect(root.getByRole('button', { name: 'Start' })).toBeVisible();
+  await expect(page.locator('#editable-input-status')).toHaveText('Inputs saved on this device.');
+  const [row] = await states(page, 'editable:');
+  expect(row.quiz).toBeUndefined();
+  expect(row.inputs).toEqual([]);
+  await page.reload();
+  await expect(root.getByRole('button', { name: 'Start' })).toBeVisible();
+});
+
+test('editor: a private document keeps its attempt in memory only and writes nothing', async ({ page }) => {
+  await makeDocument(page);
+  await setAutosave(page, false);
+  await preview(page);
+  const root = page.locator('#rendered-document');
+  await startAndCheck(root);
+  await expect(page.locator('#editable-input-status')).toContainText('temporary');
+  await page.locator('#document-view-edit').click(); await preview(page);
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+  await page.clock.install(); await page.clock.fastForward(1000);
+  expect(await states(page, 'editable:')).toEqual([]);
+});
+
+test('editor Share with current parameters carries the attempt; the recipient sees it at once and keeps their own later', async ({ page, browser }) => {
+  await makeDocument(page); await preview(page);
+  const root = page.locator('#rendered-document');
+  const drawn = await startAndCheck(root);
+  await page.locator('#share-open').click();
+  const dialog = page.getByRole('dialog', { name: 'Share link', exact: true });
+  const url = dialog.locator('#share-url');
+  const defaultsLink = await url.inputValue();
+  await expect(dialog).toContainText('current quiz answers and results');
+  await dialog.getByLabel('Include current parameters').check();
+  await expect(dialog.locator('#share-copy')).toBeEnabled();
+  await expect.poll(async () => (await url.inputValue()) !== defaultsLink).toBe(true);
+  const link = await url.inputValue();
+  const decoded = await decodeSharePayload(sharePayloadFromHash(new URL(link).hash), { inputSnapshots: true });
+  expect(decoded).toMatchObject({ ok: true, document: { quiz: { version: 1, groups: [{ status: 'checked' }] } } });
+  expect((await decodeSharePayload(sharePayloadFromHash(new URL(defaultsLink).hash), { inputSnapshots: true }))).not.toHaveProperty('document.quiz');
+  await page.keyboard.press('Escape');
+
+  const context = await browser.newContext({ storageState: {
+    cookies: [], origins: [{ origin: new URL(link).origin, localStorage: [{ name: 'typebridge.welcomeSeen.v1', value: '1' }] }],
+  } });
+  try {
+    const recipient = await context.newPage();
+    const read = recipient.locator('#read-text');
+    await recipient.goto(defaultsLink);
+    await expect(read.getByRole('button', { name: 'Start' })).toBeVisible();
+    await recipient.goto(link);
+    await expect(read.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+    expect(await numbers(read)).toEqual(drawn);
+    // The recipient's own Retake is saved locally and wins over the link on reopening.
+    await read.getByRole('button', { name: 'Retake' }).click();
+    await expect(read.getByRole('button', { name: 'Check' })).toBeVisible();
+    await expect(recipient.locator('#reader-input-status')).toHaveText('Inputs saved on this device.');
+    await recipient.reload();
+    await expect(read.getByRole('button', { name: 'Check' })).toBeVisible();
+    await expect(read.locator('.active-quiz-status')).not.toHaveText(/Score/);
+    // Reset returns to Not started and writes an empty record, so the link's attempt does not return.
+    await recipient.locator('#reader-input-reset').click();
+    await expect(read.getByRole('button', { name: 'Start' })).toBeVisible();
+    await expect(recipient.locator('#reader-input-status')).toHaveText('Inputs saved on this device.');
+    expect((await states(recipient, 'shared:'))[0]).not.toHaveProperty('quiz');
+    await recipient.reload();
+    await expect(read.getByRole('button', { name: 'Start' })).toBeVisible();
+  } finally { await context.close(); }
+});
+
+for (const privateSession of [false, true]) test(`shared page remembers an attempt locally unless Private session is on (private=${privateSession})`, async ({ page }) => {
+  if (privateSession) await page.addInitScript(() => localStorage.setItem('typebridge.autosave.v1', 'off'));
+  const made = await encodeSharePayload({ title: 'Seeded', text: seeded, format: 'markdown', view: 'rendered', edit: false });
+  if (!made.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + made.payload);
+  const root = page.locator('#read-text');
+  const drawn = await startAndCheck(root);
+  if (privateSession) {
+    await expect(page.locator('#reader-input-status')).toContainText('temporary');
+    await page.clock.install(); await page.clock.fastForward(1000);
+    expect(await states(page, 'shared:')).toEqual([]);
+    await page.reload();
+    await expect(root.getByRole('button', { name: 'Start' })).toBeVisible();
+    return;
+  }
+  await expect(page.locator('#reader-input-status')).toHaveText('Inputs saved on this device.');
+  expect((await states(page, 'shared:'))[0].quiz?.groups[0]).toMatchObject({ status: 'checked' });
+  await page.reload();
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+  expect(await numbers(root)).toEqual(drawn);
+});

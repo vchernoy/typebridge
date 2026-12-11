@@ -1,20 +1,28 @@
 /** Loaded only for Rendered Markdown, on either editor or shared reading page. */
 import { renderActive } from '@vchernoy/remark-active';
 import katex from 'katex';
-import { mount } from '@vchernoy/active-runtime';
+import { mount, type QuizState } from '@vchernoy/active-runtime';
 import '@vchernoy/active-runtime/style.css';
 // Optional document styles (ActiveMD 0.13.0); inert unless <html> has data-active-style.
 import '@vchernoy/active-runtime/styles.css';
 import './active-renderer.css';
 import { fitFractionFences } from './math-fences';
 
-export function renderDocument(root: HTMLElement, text: string, locale: string, initialInputs?: ReadonlyMap<string, number>) {
+/**
+ * `quizState` restores saved or shared quiz attempts (#327); ActiveMD treats it as untrusted and drops
+ * groups whose fingerprint no longer matches. `onQuizState` installs the one listener for later changes.
+ */
+export function renderDocument(root: HTMLElement, text: string, locale: string, initialInputs?: ReadonlyMap<string, number>, quizState?: unknown) {
   // Quizzes (ActiveMD 0.7.0): question groups render as controls; the answers stay in the
   // returned manifest, which goes straight to the runtime and never into the HTML.
   const result = renderActive(text, { locale, quizManifest: true });
   // Only the package's sanitized output crosses this HTML boundary. Never source text.
   root.innerHTML = result.html;
-  const live = mount(root, { locale, initialInputs, ...(result.quiz ? { quiz: result.quiz } : {}), loadKatex: async () => katex });
+  let quizListener: ((state: QuizState) => void) | undefined;
+  const live = mount(root, {
+    locale, initialInputs, loadKatex: async () => katex,
+    ...(result.quiz ? { quiz: result.quiz, quizState, onQuizState: (state: QuizState) => quizListener?.(state) } : {}),
+  });
   const formulas = Array.from(root.querySelectorAll<HTMLElement>('.active-math-display'));
   const sizedFences = new WeakSet<Element>();
   const updateOverflow = (targets = formulas) => {
@@ -71,8 +79,12 @@ export function renderDocument(root: HTMLElement, text: string, locale: string, 
   fitFractionFences(root, sizedFences);
   updateOverflow();
   const quizSeeds = new Set(result.quiz?.groups.map(group => group.seed));
-  return { quizSeeds, session: live.session, settled: () => live.settled(), resetInputs: () => live.resetInputs(), destroy: () => {
-    destroyed = true;
+  return { quizSeeds, session: live.session, settled: () => live.settled(), resetInputs: () => live.resetInputs(),
+    /** Every mounted quiz group's state (#327), Not started ones included. */
+    quizState: () => live.quizState(),
+    onQuizState: (listener: ((state: QuizState) => void) | undefined) => { quizListener = listener; },
+    destroy: () => {
+    destroyed = true; quizListener = undefined;
     if (frame !== undefined) cancelAnimationFrame(frame);
     pendingMath.clear();
     pendingOverflow.clear();

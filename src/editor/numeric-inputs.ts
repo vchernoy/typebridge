@@ -1,4 +1,5 @@
 /** Pure bounded numeric state validation; no browser, storage or renderer dependencies. */
+import { storedQuizState, type StoredQuizState } from './quiz-state';
 export const INPUT_LIMIT = 256;
 export const INPUT_BYTES = 64 * 1024;
 export type NumericInputFailure = 'malformed' | 'too-large';
@@ -20,10 +21,14 @@ export function numericInputs(value: unknown): Map<string, number> | undefined {
   return result.ok ? result.inputs : undefined;
 }
 
-export type InputRecord = { id: string; version: 1; revision: number; inputs: [string, number][] };
+/** `quiz` (#327) is optional: older rows lack it and older builds ignore it. */
+export type InputRecord = { id: string; version: 1; revision: number; inputs: [string, number][]; quiz?: StoredQuizState };
+/** A valid row, with any invalid or oversized quiz state left out rather than failing the numeric inputs. */
 export function inputRecord(value: unknown, id: string): InputRecord | undefined {
   if (!value || typeof value !== 'object') return;
   const row = value as InputRecord;
   if (row.id !== id || id.length > 137 || row.version !== 1 || !Number.isSafeInteger(row.revision) || row.revision < 1 || !numericInputs(row.inputs)) return;
-  return new TextEncoder().encode(JSON.stringify({ id, version: 1, revision: row.revision, inputs: row.inputs })).byteLength <= INPUT_BYTES ? row : undefined;
+  if (new TextEncoder().encode(JSON.stringify({ id, version: 1, revision: row.revision, inputs: row.inputs })).byteLength > INPUT_BYTES) return;
+  const quiz = row.quiz === undefined ? undefined : storedQuizState(row.quiz);
+  return { id, version: 1, revision: row.revision, inputs: row.inputs, ...(quiz ? { quiz } : {}) };
 }

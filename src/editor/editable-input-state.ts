@@ -2,6 +2,7 @@
 import { inputRecord, numericInputs, type InputRecord } from './numeric-inputs';
 import type { InputSave } from './shared-input-state';
 import type { StoredDraft } from './indexeddb';
+import { storedQuizState, type StoredQuizState } from './quiz-state';
 const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
 const finished = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => {
   tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error ?? new Error('Input transaction aborted'));
@@ -23,9 +24,11 @@ export async function openEditableInputs(db: IDBDatabase, documentId: string, cu
   let revision = saved?.revision ?? 0;
   return {
     inputs: new Map(saved?.inputs ?? []),
+    /** Quiz attempts saved beside the inputs (#327); ActiveMD re-validates them on mount. */
+    quiz: saved?.quiz,
     epoch,
     get revision() { return revision; },
-    async save(values: ReadonlyMap<string, number>, expectedRevision = revision): Promise<InputSave> {
+    async save(values: ReadonlyMap<string, number>, expectedRevision = revision, quiz?: StoredQuizState): Promise<InputSave> {
       if (!valid() || !canEditInputs()) return 'cancelled';
       const inputs = [...values];
       if (!numericInputs(inputs)) throw new Error('Reader inputs exceed limits');
@@ -37,7 +40,8 @@ export async function openEditableInputs(db: IDBDatabase, documentId: string, cu
         if (!row || !Number.isSafeInteger(row.revision) || row.revision < 1 || row.private || (row.inputEpoch ?? '') !== epoch) { ended = true; await done; return 'cancelled'; }
         if (!valid() || !canEditInputs()) { await done; return 'cancelled'; }
         if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || (raw !== undefined && !previous) || (previous?.revision ?? 0) !== expectedRevision) { await done; return 'conflict'; }
-        const next: InputRecord = { id, version: 1, revision: expectedRevision + 1, inputs };
+        const kept = storedQuizState(quiz);
+        const next: InputRecord = { id, version: 1, revision: expectedRevision + 1, inputs, ...(kept ? { quiz: kept } : {}) };
         if (!inputRecord(next, id)) throw new Error('Reader state exceeds limits');
         await request(store.put(next));
         if (!valid() || !canEditInputs()) { tx.abort(); await done; return 'cancelled'; }

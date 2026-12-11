@@ -3,6 +3,7 @@ import { openDraftDatabase } from './indexeddb';
 import { readerStorageAllowed, SHARED_ITEMS, type SharedItem } from './shared-library';
 import { sharedRemovalToken } from './shared-invalidation';
 import { inputRecord, numericInputs, type InputRecord } from './numeric-inputs';
+import { storedQuizState, type StoredQuizState } from './quiz-state';
 export { INPUT_LIMIT, INPUT_BYTES, numericInputs } from './numeric-inputs';
 const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
   r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error);
@@ -49,7 +50,9 @@ export async function openSharedInputs(payload: string, current: () => boolean, 
     };
     return {
       id: item.id, get revision() { return revision; }, get hasSnapshot() { return revision > 0; }, inputs: new Map(saved?.inputs ?? []), read,
-      async save(inputs: ReadonlyMap<string, number>): Promise<InputSave> {
+      /** Quiz attempts saved beside the inputs (#327); ActiveMD re-validates them on mount. */
+      quiz: saved?.quiz,
+      async save(inputs: ReadonlyMap<string, number>, quiz?: StoredQuizState): Promise<InputSave> {
         const values = [...inputs];
         if (!numericInputs(values)) throw new Error('Reader inputs exceed the storage limit');
         if (!valid()) return 'cancelled';
@@ -62,7 +65,8 @@ export async function openSharedInputs(payload: string, current: () => boolean, 
           if ((rawNow !== undefined && !next) || (next?.revision ?? 0) !== revision) { await done; return 'conflict'; }
           const written = revision + 1;
           if (!Number.isSafeInteger(written)) throw new Error('Reader revision exhausted');
-          const row: InputRecord = { id, version: 1, revision: written, inputs: values };
+          const kept = storedQuizState(quiz);
+          const row: InputRecord = { id, version: 1, revision: written, inputs: values, ...(kept ? { quiz: kept } : {}) };
           if (!inputRecord(row, id)) throw new Error('Reader state exceeds the storage limit');
           await request(store.put(row));
           if (!valid()) { tx.abort(); await done; return 'cancelled'; }

@@ -66,7 +66,7 @@ async function render(): Promise<void> {
     const { renderDocument, renderTitle } = await import('../view/active-renderer');
     if (current !== generation) return;
     if (doc.heading !== false && title.includes('$')) renderTitle(heading, title);
-    mounted = renderDocument(content, doc.text, navigator.language, doc.inputs ? new Map(doc.inputs.values) : undefined);
+    mounted = renderDocument(content, doc.text, navigator.language, doc.inputs ? new Map(doc.inputs.values) : undefined, doc.quiz);
     await mounted.settled();
   } catch {
     if (current !== generation) return;

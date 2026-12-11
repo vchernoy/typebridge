@@ -47,7 +47,7 @@ export function setupMarkdownView(deps: {
       if (generation !== started) { prepared.destroy(); return; }
       attachment = prepared;
       const stage = document.createElement('div'); stage.style.visibility = 'hidden'; root.replaceChildren(stage);
-      live = renderDocument(stage, text, navigator.language, prepared.initialInputs);
+      live = renderDocument(stage, text, navigator.language, prepared.initialInputs, prepared.initialQuiz);
       await live.settled();
       if (generation !== started) return;
       prepared.bind(live); acceptedSource = { id: documentId, text, quizSeeds: live.quizSeeds }; stage.style.removeProperty('visibility');
@@ -117,6 +117,12 @@ export function setupMarkdownView(deps: {
       const snapshot = inputState.capture();
       const quizSeeds = acceptedSource.quizSeeds;
       return snapshot && { ...snapshot, values: snapshot.values.filter(([name]) => !quizSeeds.has(name)) };
+    },
+    /** Quiz attempts (#327) under the same exact-document/source rule; only shared beside inputs. */
+    captureQuiz() {
+      const draft = deps.shown();
+      if (!pageActive || documentFormat(draft) !== 'markdown' || acceptedSource?.id !== draft.id || acceptedSource.text !== deps.text()) return;
+      return inputState.captureQuiz();
     },
   };
 }

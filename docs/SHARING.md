@@ -25,7 +25,7 @@ Undo history and settings (theme, transliteration rules, Find options) are alway
 
 ## Compact encoding (version 3)
 
-Share link… creates `3.` links (#421): `3.` + base64url (no padding) of the brotli-compressed (quality 11) JSON, packed first so that Russian letters take one byte instead of UTF-8's two. The packing keeps ASCII as it is, gives А–я, Ё, ё, —, –, «, » and № one-byte codes (0x80–0xC6), and writes every other character as 0xFF followed by its UTF-8 bytes. Inputs are optional in `3.`; like `2.`, a link that carries them opens only where snapshot initialization is supported.
+Share link… creates `3.` links (#421): `3.` + base64url (no padding) of the brotli-compressed (quality 11) JSON, packed first so that Russian letters take one byte instead of UTF-8's two. The packing keeps ASCII as it is, gives А–я, Ё, ё, —, –, «, » and № one-byte codes (0x80–0xC6), and writes every other character as 0xFF followed by its UTF-8 bytes. Inputs are optional in `3.`; like `2.`, a link that carries them opens only where snapshot initialization is supported. A link with inputs may also carry an optional `quiz` field ([Quiz attempts](#quiz-attempts-327)); builds that predate it ignore it.
 
 A bilingual 6,185-character article (Russian and English) gives a 3,541-character `3.` link instead of a 4,866-character `1.` link (−27%); text that is mostly Russian gains a little more. Each URL carries the whole compressed document, so link length still depends on document size and how well it compresses.
 
@@ -175,7 +175,7 @@ The [research design](adr/322-local-reader-state.md) proposes automatic local re
 separate reader-input sidecars, privacy/opt-out and deletion rules, and safe editable-copy
 reuse. It records current API limitations and the ordered #323–#326 acceptance matrix.
 The shared-library slice (#323) implements automatic remembering with an explicit opt-out;
-Shared rendered numeric inputs are persisted separately in #324 when permitted; editable-document numeric inputs are persisted separately in #326; quiz attempts (#327) remain later work.
+Shared rendered numeric inputs are persisted separately in #324 when permitted; editable-document numeric inputs are persisted separately in #326; quiz attempts are saved in the same records since #327 (see [Quiz attempts](#quiz-attempts-327)).
 
 
 ## Local Shared with me library (#323)
@@ -232,7 +232,8 @@ check **Include current parameters**. The option starts unchecked. It uses the
 accepted values for the exact source at the time you open Share, including when
 you return to Edit without changing the source. If the editor has no accepted
 values for this source yet, Share can still create a source-only link. Quiz
-attempt seeds are omitted from editor-generated snapshots.
+attempt seeds are omitted from the numeric snapshot; the same checkbox also
+includes current quiz attempts (see [Quiz attempts](#quiz-attempts-327)).
 
 Rendered shared pages restore accepted numeric inputs, including model-only inputs, from
 one versioned record keyed by the exact remembered shared item. Source, payload, authored
@@ -241,7 +242,7 @@ the URL. Readers can explicitly include the current values when creating a new l
 The runtime validates names and current ranges before the staged reading area is revealed.
 Invalid/incompatible records use defaults and stay memory-only; storage loading is bounded
 to two seconds so a blocked database does not prevent reading. No renderer is loaded for
-plain/source reading. Editable Preview persistence is described below; quiz answers remain separate work.
+plain/source reading. Editable Preview persistence is described below; quiz attempts are saved in the same record (see [Quiz attempts](#quiz-attempts-327)).
 
 The default-on remembering preference and Private session gate both library and input
 writes. Preference read failure denies writes. Opt-out/privacy/removal freezes that mount's
@@ -268,7 +269,46 @@ and reloads them through the existing clear lifecycle. No tombstones outlive rem
 
 Each saved editable document has its own local numeric input state, separate from source, history and shared links. Switching Edit/Rendered, remounting after source edits and reopening restores compatible input names and current ranges. Two documents with identical Markdown remain independent. Plain documents still load no renderer.
 
-Autosave-off/private and unsaved documents keep inputs in memory. Any permitted Rendered window can save the document’s inputs, including a comparison window or a window where source is read-only because another window edits it. This does not acquire source ownership or change source/title/history. Concurrent input edits use independent revisions and explicit conflict resolution. Privacy or preference-read failure freezes that editor's cached state even after re-enabling: reload to resume permitted saving from the public baseline. Storage failure leaves the current inputs usable. Wait for Inputs saved on this device before leaving; rapid navigation or a crash can lose the latest changes. Reset inputs to defaults clears only the numeric sidecar; deleting/clearing a document removes it too. Quiz answers are not included.
+Autosave-off/private and unsaved documents keep inputs in memory. Any permitted Rendered window can save the document’s inputs, including a comparison window or a window where source is read-only because another window edits it. This does not acquire source ownership or change source/title/history. Concurrent input edits use independent revisions and explicit conflict resolution. Privacy or preference-read failure freezes that editor's cached state even after re-enabling: reload to resume permitted saving from the public baseline. Storage failure leaves the current inputs usable. Wait for Inputs saved on this device before leaving; rapid navigation or a crash can lose the latest changes. Reset inputs to defaults clears the sidecar, quiz attempts included; deleting/clearing a document removes it too. Quiz attempts are saved in the same sidecar (see [Quiz attempts](#quiz-attempts-327)).
+
+## Quiz attempts (#327)
+
+Rendered documents remember each quiz group's attempt with the numeric inputs: Not started,
+a started draft (the drawn numbers, choice order and answers typed so far, including unfinished
+text such as `1.`) or a checked attempt (the same numbers, answers, feedback and score). The
+state comes from ActiveMD's quiz state API (`mounted.quizState()` / `onQuizState`) and is
+restored with `mount({ quizState })` before the staged page is revealed. TypeBridge stores no
+answer key and does not grade; Retake and a seeded variant's new draw remain ActiveMD's.
+
+- **Storage.** The optional `quiz` field of the existing reader-state record (`editable:<document
+  ID>` or `shared:<item ID>`) holds `{ version: 1, groups }`, without Not started groups: at most 64
+  groups and 64 KiB UTF-8. It is written with the inputs (same revision, 500 ms debounce, conflict
+  handling) and only when the inputs would be written: Private session, private or unsaved
+  documents, opted-out remembering and failed preference reads keep attempts in memory only.
+  Deleting a document, removing a shared item and Clear local data remove it with the record.
+  Moving data from the old domain copies numeric inputs only, not attempts.
+- **Reset inputs to defaults** returns every quiz to Not started (ActiveMD's `resetInputs`) and
+  writes a record without quiz state.
+- **Restoring does not draw again.** A seeded attempt keeps its snapshot's seed; only Start or
+  Retake draws a new variant.
+- **Edited quizzes start over.** ActiveMD fingerprints each group (its questions, answers, choices,
+  conditions, the inputs it reads and the document's calc source, but not source positions).
+  Editing prose elsewhere or moving the quiz keeps the attempt; editing that group or any calc
+  drops it, and the group shows Not started. Best-effort restoring of compatible answers from an
+  edited quiz is not supported by the runtime, so TypeBridge does not attempt it. Other groups
+  keep their attempts.
+- **Sharing.** With **Include current parameters** checked, editor and reading-page Share also put
+  the current attempts in the link as a `quiz` field next to `inputs` (versions `2.` and `3.`; never
+  in a link without inputs, so source-only links are unchanged). The dialog says when quiz answers
+  and results are included. The field is optional and older builds ignore it, so the link stays
+  readable there without the attempts. A malformed, unknown-version or oversized `quiz` field is
+  dropped and the link opens with its inputs; ActiveMD then drops any group that does not fit the
+  document. Anyone with the link can see the answers in the attempt, as they can see the source.
+- **Precedence.** As for inputs: a new recipient starts from the link's attempts; once the recipient
+  has a saved record for that shared item (any change, Reset included), the record wins as a whole,
+  and an empty Reset record does not bring the link's attempts back. The embed frame shows the
+  link's attempts and saves nothing. Edit a copy does not take attempts: a new editable copy starts
+  its quizzes Not started.
 
 ## Re-share current parameters (#372)
 

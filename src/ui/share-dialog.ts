@@ -6,6 +6,7 @@
 import type { ShortLinkAccountApi } from '../view/embed-api';
 import { type ShareView, encodeSharePayload, shareLinkLength, shareUrl } from '../editor/share-link';
 import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
+import { storedQuizState, type StoredQuizState } from '../editor/quiz-state';
 import { askConfirmChoice } from './confirm-dialog';
 import { shortLinksAvailable } from '../editor/short-link';
 import { createShortLinkSection, SHORT_LINK_PRIVACY_TEXT } from './short-link-section';
@@ -18,7 +19,7 @@ const PREVIEW_CHARS = 280;
 
 export type ShareDialogDeps = {
   /** Title (or the Untitled default) and text currently shown, like Export. */
-  surface: () => { title: string; text: string; format?: string; view?: ShareView; edit?: boolean; heading?: false; inputs?: InputSnapshot };
+  surface: () => { title: string; text: string; format?: string; view?: ShareView; edit?: boolean; heading?: false; inputs?: InputSnapshot; quiz?: StoredQuizState };
   /** The site root links point to. */
   base: () => string;
   /** The signed-in account's short-link allowance (#435), in builds with accounts. */
@@ -87,10 +88,12 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const inputLabel = document.createElement('label'); inputLabel.className = 'share-option';
   inputLabel.append(include, ' Include current parameters');
   const inputSummary = document.createElement('p');
-  inputSummary.textContent = snapshot ? `${snapshot.values.length} accepted parameters available. Unchecked uses authored defaults.` : '';
+  // Quiz attempts (#327) travel only with the parameters, under the same checkbox.
+  const quiz = snapshot ? storedQuizState(surface.quiz) : undefined;
+  inputSummary.textContent = snapshot ? `${snapshot.values.length} accepted parameters${quiz ? ' and current quiz answers and results' : ''} available. Unchecked uses authored defaults${quiz ? ' and starts quizzes fresh' : ''}.` : '';
   const initialEdit = surface.edit !== false;
   const make = async (edit: boolean): Promise<string | undefined> => {
-    const encoded = await encodeSharePayload({ title, text, format, view, edit: deps.editLocked ? initialEdit : edit, ...(showHeading ? {} : { heading: false } as const), ...(include.checked && snapshot ? { inputs: snapshot } : {}) }, { inputSnapshots: true, compact: true });
+    const encoded = await encodeSharePayload({ title, text, format, view, edit: deps.editLocked ? initialEdit : edit, ...(showHeading ? {} : { heading: false } as const), ...(include.checked && snapshot ? { inputs: snapshot, ...(quiz ? { quiz } : {}) } : {}) }, { inputSnapshots: true, compact: true });
     return encoded.ok ? shareUrl(deps.base(), encoded.payload) : undefined;
   };
   const first = await make(initialEdit);
@@ -385,7 +388,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   }
 
   // What the link contains comes first: parameters and reader options change it (#481).
-  if (snapshot && (!deps.explainMissingInputs || snapshot.values.length)) content.append(inputLabel, inputSummary);
+  if (snapshot && (!deps.explainMissingInputs || snapshot.values.length || quiz)) content.append(inputLabel, inputSummary);
   else if (format === 'markdown' && deps.explainMissingInputs && !snapshot) {
     inputSummary.textContent = 'Current parameters are unavailable. Open Rendered view to load parameters before sharing.';
     content.append(inputSummary);

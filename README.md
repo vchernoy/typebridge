@@ -33,7 +33,9 @@ started with even if the calculator around it changes. It shows per-question fee
 not shown on the page, but they are in the document's source, which a shared link carries and Edit a
 copy opens: use quizzes for self-checks, not secure tests. A group closed with
 `::quiz-submit[Check]{seed=name}` gets a fresh random variant (`rand`/`randInt` values and choice
-order) each time it starts and on every Retake.
+order) each time it starts and on every Retake. Started and checked attempts are remembered on this device
+with the document's inputs (not in Private session or private documents) and come back unchanged after a
+reload; editing a quiz starts it over. Share with current parameters can include them ([details](docs/SHARING.md#quiz-attempts-327)).
 
 Calc owns defaults. Edit/slider bracket names are accessible-only; radio/select
 labels are visible. Accepted input state saves separately from source when policy
