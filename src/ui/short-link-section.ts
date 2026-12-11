@@ -6,7 +6,7 @@
 import { sharePayloadFromHash } from '../editor/share-link';
 import type { ShortLinkAccountApi } from '../view/embed-api';
 import {
-  canKeepCreatedShortLinks, createShortLink, deleteShortLink, keepDiscarding, retryPendingDiscards, uploadPreviewImage, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
+  canKeepCreatedShortLinks, createShortLink, setShortLinkExpiry, deleteShortLink, keepDiscarding, retryPendingDiscards, uploadPreviewImage, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
   DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, PREVIEW_DESCRIPTION_MAX, PREVIEW_TITLE_MAX, SHORT_LINK_PREVIEW_BASE,
   type CreateFailure, type LinkPreviewText, type ShortExpiry,
 } from '../editor/short-link';
@@ -315,7 +315,10 @@ export function createShortLinkSection(deps: {
     }
     // The dialog may have moved on while the token was fetched: then upload nothing.
     if (current !== generation) return;
-    const outcome = await createShortLink({ payload, base: deps.base(), expires, ownerKey, sessionToken, preview: linkPreview });
+    // A public preview with a long expiry starts as a one-day link and gets its expiry only once the
+    // delete token is kept, so it can never outlive both its expiry and every way to delete it (#521).
+    const staged = !!linkPreview && !isFree(expires);
+    const outcome = await createShortLink({ payload, base: deps.base(), expires: staged ? 1 : expires, ownerKey, sessionToken, preview: linkPreview });
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
     const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
@@ -332,6 +335,19 @@ export function createShortLinkSection(deps: {
       return;
     }
     made = { id: outcome.id, deleteToken: outcome.deleteToken };
+    let expiryNote = '';
+    if (staged) {
+      status.textContent = 'Setting the expiry…';
+      const bearer = ownerKey ?? (await Promise.resolve(deps.account?.()?.token()).then((token) => token ?? undefined, () => undefined));
+      const extended = bearer ? await setShortLinkExpiry(outcome.id, expires, { bearer }) : ({ ok: false } as const);
+      if (extended.ok) {
+        outcome.expiresAt = extended.expiresAt;
+        rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: extended.expiresAt, createdAt: Date.now() });
+      } else {
+        expiryNote = ' The longer expiry could not be set, so it expires in 1 day; make a new link to try again.';
+      }
+      if (current !== generation) return; // Kept (staged links reach here only when kept): it stays listed.
+    }
     // The card goes up before the link is copied, so a site that reads it at once finds it.
     let cardNote = '';
     if (linkPreview) {
@@ -348,7 +364,7 @@ export function createShortLinkSection(deps: {
     }
     link.value = outcome.url;
     result.hidden = false;
-    const ready = `Short link ready. ${describeExpiry(outcome.expiresAt)}${cardNote}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
+    const ready = `Short link ready. ${describeExpiry(outcome.expiresAt)}${expiryNote}${cardNote}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
     status.textContent = ready;
     // Create and copy: one action from choosing an expiry to a link on the clipboard (#481). If
     // the person switched back to Full link meanwhile, keep the result but leave their clipboard

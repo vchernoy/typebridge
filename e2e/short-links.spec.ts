@@ -515,12 +515,19 @@ test('an unkept preview link whose cleanup fails is retried, never left behind s
   await openShare(page, 'text');
   await page.locator('#share-short-toggle').click();
   await dialog(page).getByLabel('Show title in link previews').check();
+  await page.locator('#share-short-expiry').selectOption('never');
   await page.evaluate(() => { (window as unknown as { blockLinkList: boolean }).blockLinkList = true; });
   await page.locator('#share-short-create').click();
   // The link is not handed out, and the failed cleanup is said, not swallowed.
   await expect(page.locator('#share-short-status')).toHaveText('A link this browser could not keep has not been deleted yet. TypeBridge keeps trying while this page is open.', { timeout: 10_000 });
   await expect(page.locator('#share-short-url')).toBeHidden();
   expect(api.store.rows.size).toBe(1);
+  // Even if it is never deleted, it is not a Never link: it was made for one day and its expiry was
+  // never extended, because its delete token was not kept.
+  const [row] = [...api.store.rows.values()];
+  expect(row.meta.expiresAt).not.toBeNull();
+  expect(row.meta.expiresAt! - row.meta.createdAt).toBe(DAY);
+  expect(api.seen.some((request) => request.method === 'PATCH')).toBe(false);
   // Opening Short link again (here: in a new Share dialog) retries the pending deletion.
   online = true;
   await page.keyboard.press('Escape');
@@ -537,4 +544,21 @@ test('the link preview is unavailable where the browser cannot keep delete token
   await page.locator('#share-short-toggle').click();
   await expect(dialog(page).getByLabel('Show title in link previews')).toBeDisabled();
   await expect(page.locator('#share-short-preview-blocked')).toBeVisible();
+});
+
+test('a Never preview link is made for one day and extended once its delete token is kept (#521)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await dialog(page).getByLabel('Show title in link previews').check();
+  await page.locator('#share-short-expiry').selectOption('never');
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready. Never expires.');
+  const calls = api.seen.filter((request) => request.method !== 'OPTIONS').map((request) => `${request.method} ${new URL(request.url).search}`);
+  expect(calls.slice(0, 2)).toEqual([expect.stringMatching(/^POST \?expires=1&previewTitle=/), 'PATCH ?expires=never']);
+  const [row] = [...api.store.rows.values()];
+  expect(row.meta.expiresAt).toBeNull();
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('typebridge.shortLinks.v1') ?? '[]') as { expiresAt: number | null }[]);
+  expect(saved.map((item) => item.expiresAt)).toEqual([null]);
 });

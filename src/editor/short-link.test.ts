@@ -251,3 +251,15 @@ describe('links whose delete token cannot be kept (#521)', () => {
     expect(await retryPendingDiscards(fetchImpl)).toBe(0);
   });
 });
+
+describe('changing a link expiry (#521)', () => {
+  it('extends with the owner key and refuses without it', async () => {
+    const { setShortLinkExpiry } = await import('./short-link');
+    const { fetchImpl, store } = await server();
+    const made = await createShortLink({ payload: await compactPayload('text'), base: BASE, expires: 1, api: API, ownerKey: OWNER_KEY }, fetchImpl);
+    if (!made.ok) throw new Error(made.reason);
+    expect(await setShortLinkExpiry(made.id, 'never', { bearer: 'not-the-key', api: API }, fetchImpl)).toEqual({ ok: false });
+    expect(await setShortLinkExpiry(made.id, 'never', { bearer: OWNER_KEY, api: API }, fetchImpl)).toEqual({ ok: true, expiresAt: null });
+    expect(store.rows.get(made.id)!.meta.expiresAt).toBeNull();
+  });
+});

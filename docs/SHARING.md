@@ -137,7 +137,11 @@ blocked, the checkbox is disabled with an explanation. If keeping the token stil
 link is made, or the dialog moves on before the link is handed out, TypeBridge deletes the link at
 once. If that delete fails too (offline), the dialog says so and TypeBridge keeps trying while the
 page is open: when Short link is opened again, before each new link, and once more with `keepalive`
-as the page closes (#521).
+as the page closes (#521). And a preview link never depends on that alone: one with an expiry beyond
+the free ones (Never, for the owner) is created for one day first. Its expiry is extended with
+`PATCH /api/v1/s/<id>` (owner key or owner session) only after its delete token is kept. A link
+whose token could not be kept is therefore gone within a day even if every delete fails. If the
+extension fails, the link keeps its one day and the dialog says so.
 
 **The card image.** With the preview on, the dialog draws a 1200×630 card (the title in large
 type, the description below it, the TypeBridge logo and name at the bottom, the brand colours on

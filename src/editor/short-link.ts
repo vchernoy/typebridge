@@ -180,6 +180,33 @@ export async function createShortLink(
   return { ok: true, url, id: body.id, deleteToken: body.deleteToken, expiresAt };
 }
 
+/**
+ * Changes a link's expiry (owner only: the owner key or an owner-plan session token). A preview link
+ * with a long expiry is made for one day first and extended only once its delete token is kept (#521).
+ */
+export async function setShortLinkExpiry(
+  id: string,
+  expires: ShortExpiry,
+  options: { bearer: string; api?: string },
+  fetchImpl: Fetch = fetch,
+): Promise<{ ok: true; expiresAt: number | null } | { ok: false }> {
+  const api = options.api ?? SHORT_LINK_API;
+  if (!api || !ID_PATTERN.test(id)) return { ok: false };
+  try {
+    const response = await fetchImpl(`${api}/s/${id}?expires=${encodeURIComponent(String(expires))}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${options.bearer}` },
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    });
+    if (response.status !== 200) return { ok: false };
+    const body = (await response.json().catch(() => undefined)) as { expiresAt?: unknown } | undefined;
+    return { ok: true, expiresAt: typeof body?.expiresAt === 'number' ? body.expiresAt : null };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /** Uploads the link's preview card (#514); the delete token shows this browser made the link. */
 export async function uploadPreviewImage(id: string, deleteToken: string, png: Blob, options: { api?: string } = {}, fetchImpl: Fetch = fetch): Promise<boolean> {
   const api = options.api ?? SHORT_LINK_API;
