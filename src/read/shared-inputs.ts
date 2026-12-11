@@ -119,6 +119,11 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
         if (store && valid() && !conflict) { dirty = true; ui.status.textContent = 'Saving inputs…'; schedule(); }
       });
       let observedQuiz = storedQuizState(value.quizState());
+      // Runtime validation can prune saved groups without emitting a later change event.
+      // Retire those groups through the same CAS/privacy gates as an ordinary quiz edit.
+      if (store?.hasSnapshot && !sameQuizState(observedQuiz, initialQuiz) && valid() && !conflict) {
+        dirty = true; ui.status.textContent = 'Saving inputs…'; schedule();
+      }
       value.onQuizState(state => {
         if (muted || !active || !current()) return;
         const next = storedQuizState(state);
