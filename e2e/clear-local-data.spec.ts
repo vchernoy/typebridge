@@ -432,9 +432,11 @@ test('late old hosts cannot restore erased layout or sweep fresh failed-save rec
   const fresh = await context.newPage();
   // Freeze timers before boot: pausing a running clock at a host wall time can
   // race behind the frame clock (Firefox), or fire recovery timers during a jump.
+  // The clock belongs to the whole context, so frames already open in `page` and
+  // `source` keep it running between install and pause; pause with slack ahead.
   const fixedTime = new Date('2026-01-01T00:00:00Z');
   await fresh.clock.install({ time: fixedTime });
-  await fresh.clock.pauseAt(fixedTime);
+  await fresh.clock.pauseAt(new Date(fixedTime.getTime() + 10_000));
   await fresh.goto('/');
   const frame = fresh.frameLocator('.host-window[data-window-id="main"] iframe');
   await expect(frame.locator('#editor')).toBeEnabled();
