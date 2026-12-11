@@ -429,21 +429,30 @@ test('late old hosts cannot restore erased layout or sweep fresh failed-save rec
   // Force the real old manager's unload persist before delivering its clear notification.
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   expect(await source.evaluate(() => localStorage.getItem('typebridge.host.windows.v1'))).toBeNull();
-  const fresh = await context.newPage(); await fresh.goto('/');
+  const fresh = await context.newPage();
+  // Freeze timers before boot: pausing a running clock at a host wall time can
+  // race behind the frame clock (Firefox), or fire recovery timers during a jump.
+  // The clock belongs to the whole context, so frames already open in `page` and
+  // `source` keep it running between install and pause; pause with slack ahead.
+  const fixedTime = new Date('2026-01-01T00:00:00Z');
+  await fresh.clock.install({ time: fixedTime });
+  await fresh.clock.pauseAt(new Date(fixedTime.getTime() + 10_000));
+  await fresh.goto('/');
   const frame = fresh.frameLocator('.host-window[data-window-id="main"] iframe');
   await expect(frame.locator('#editor')).toBeEnabled();
   await expect(fresh.locator('iframe.host-editor')).toHaveCount(1);
   await frame.locator('#editor').fill('Fresh initially saved');
+  await fresh.clock.runFor(2000);
   await expect(frame.locator('#save-indicator')).toHaveText('Saved');
   await frame.locator('#editor').evaluate(() => {
     IDBObjectStore.prototype.put = function () { throw new DOMException('Quota exceeded', 'QuotaExceededError'); };
     IDBObjectStore.prototype.add = function () { throw new DOMException('Quota exceeded', 'QuotaExceededError'); };
   });
   await frame.locator('#editor').fill('Fresh failed save needs emergency recovery');
+  await fresh.clock.runFor(2000);
   await expect.poll(() => fresh.evaluate(() => Object.entries(localStorage).some(([key, raw]) => key.startsWith('typebridge.recovery.v1.') && raw.includes('Fresh failed save needs emergency recovery')))).toBe(true);
   await fresh.getByRole('button', { name: 'Tile side by side' }).click();
   const snapshot = () => fresh.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([key]) => key.startsWith('typebridge.recovery.v1.') || key.startsWith('typebridge.host.windows.v1'))));
-  await fresh.clock.install(); await fresh.clock.pauseAt(new Date());
   const before = await snapshot();
   expect(Object.keys(before).some(key => key.startsWith('typebridge.host.windows.v1.'))).toBe(true);
   const atReload = await page.evaluate(() => new Promise<Record<string, string>>(resolve => {
