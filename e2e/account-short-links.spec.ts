@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { accountTestServer } from '../server/src/test-account-server';
 import type { MemoryStore } from '../server/src/store';
 import { encodeSharePayload } from '../src/editor/share-link';
-import { group, ORIGIN, serveAccount, signIn } from './account-helpers';
+import { dialog, group, ORIGIN, serveAccount, signIn } from './account-helpers';
 import { closeSettings, fillHostEditor, openSettings } from './settings-helpers';
 
 // Short links with the account's plan (#435): an owner who is signed in may choose Never
@@ -138,6 +138,9 @@ test('editor windows on the host page use the host account for Never', async ({ 
 test('the reading page offers sign-in for the plan\'s expiries and contacts nothing before it', async ({ page, context }) => {
   const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, env: { ACCOUNT_UNLIMITED_USERS: 'user_owner' } });
   const { requests } = await serveAccount(context, 'user_owner', ORIGIN, server);
+  await page.addInitScript(() => {
+    Object.assign(window, { __typebridgeTestClerk: { email: 'me@example.com', code: '424242' } });
+  });
   const signInRequests: string[] = [];
   page.on('request', (request) => { if (request.url().startsWith('https://signin.typebridge.test/')) signInRequests.push(request.url()); });
   const made = await encodeSharePayload({ title: 'Reader', text: 'privet', format: 'plain', view: 'source', edit: false });
@@ -148,12 +151,32 @@ test('the reading page offers sign-in for the plan\'s expiries and contacts noth
   await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days']);
   const signInButton = share(page).getByRole('button', { name: 'Sign in for longer links' });
   await expect(signInButton).toBeVisible();
+  const preview = share(page).getByLabel('Show title in link previews');
+  await expect(preview).toBeHidden();
   expect(requests).toEqual([]);
   expect(signInRequests).toEqual([]);
 
   await signInButton.click();
+  const email = dialog(page, 'Sign in');
+  await expect(share(page)).toBeHidden();
+  await email.getByRole('button', { name: 'Cancel' }).click();
+  await expect(share(page)).toBeVisible();
+  await expect(signInButton).toBeFocused();
+  await expect(share(page).locator('.share-short-sign-in-status')).toHaveText('Sign-in did not finish.');
+  expect(requests).toEqual([]);
+  expect(signInRequests).toEqual([]);
+
+  await signInButton.click();
+  await email.getByRole('textbox', { name: 'Email address' }).fill('me@example.com');
+  await email.getByRole('button', { name: 'Send code' }).click();
+  const code = dialog(page, 'Enter the code');
+  await code.getByRole('textbox', { name: 'Code' }).fill('424242');
+  await code.getByRole('button', { name: 'Sign in' }).click();
+  await expect(share(page)).toBeVisible();
   await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days', 'Never']);
   await expect(signInButton).toBeHidden();
+  await expect(preview).toBeVisible();
+  await expect(preview).not.toBeChecked();
   await expect(page.locator('#share-short-status')).toHaveText('Signed in. Your plan’s expiries are now in the list.');
   await page.locator('#share-short-expiry').selectOption('never');
   await page.locator('#share-short-create').click();

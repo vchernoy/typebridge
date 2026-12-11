@@ -348,8 +348,9 @@ The reading page has no Settings, so when **Short link** is chosen and nobody is
 dialog offers **Sign in for longer links** under the expiry list. Nothing about the account is
 loaded or sent before it is pressed: a reader who only reads never contacts the sign-in service or
 the account API. With a session already in this browser (signed in on the editor), it completes
-without asking anything; otherwise it asks for the email code as in Settings → Account. The list
-then shows the expiries the plan allows (Never for the owner plan). A saved owner key still adds
+without asking anything. Otherwise it asks for the email code as in Settings → Account. Share
+reopens with the current options after sign-in or cancellation. After successful sign-in, the list
+shows the expiries the plan allows (Never for the owner plan). A saved owner key still adds
 Never on its own, and then no sign-in is offered.
 A newly created editable copy uses the link’s parameters when Private session is
 off. The copy keeps its own input state from then on. If a matching local document
