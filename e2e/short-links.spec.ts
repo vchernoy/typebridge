@@ -586,3 +586,98 @@ test('a Never preview link is made for one day and extended once its delete toke
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('typebridge.shortLinks.v1') ?? '[]') as { expiresAt: number | null }[]);
   expect(saved.map((item) => item.expiresAt)).toEqual([null]);
 });
+
+/**
+ * Saves the owner key; then, from the write that keeps the unconfirmed record (`expiryUnconfirmed`),
+ * `failGuard` refuses that write and `failAfterGuard` refuses every later write of the made-links list.
+ */
+async function ownerWithListWriteFailure(page: Page, mode: 'failGuard' | 'failAfterGuard'): Promise<void> {
+  await page.addInitScript(([key, failure]) => {
+    localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key);
+    const setItem = Storage.prototype.setItem;
+    let guarded = false;
+    Storage.prototype.setItem = function (name: string, value: string) {
+      if (name === 'typebridge.shortLinks.v1') {
+        const guard = value.includes('expiryUnconfirmed');
+        if (failure === 'failGuard' && guard) throw new DOMException('denied', 'QuotaExceededError');
+        if (failure === 'failAfterGuard' && guarded) throw new DOMException('denied', 'QuotaExceededError');
+        if (guard) guarded = true;
+      }
+      return setItem.call(this, name, value);
+    };
+  }, [OWNER_KEY, mode] as const);
+}
+
+const savedRecords = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem('typebridge.shortLinks.v1') ?? '[]') as { id: string; expiresAt: number | null; expiryUnconfirmed?: boolean; createdAt: number }[]);
+
+async function makeNeverPreviewLink(page: Page): Promise<void> {
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await dialog(page).getByLabel('Show title in link previews').check();
+  await page.locator('#share-short-expiry').selectOption('never');
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready');
+}
+
+test('a Never preview link whose extension reply is lost stays listed with no expiry (#521 review)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
+  // The server applies the extension, but its reply never arrives.
+  await context.route(`${API_HOST}/api/v1/s/*`, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    const id = new URL(route.request().url()).pathname.split('/').pop()!;
+    await api.store.setExpiry(id, null);
+    return route.abort('connectionreset');
+  });
+  await makeNeverPreviewLink(page);
+  const status = page.locator('#share-short-status');
+  await expect(status).toContainText('Expiry not confirmed');
+  // It does not claim the one day (nor any date) that the server may no longer have.
+  await expect(status).not.toContainText('expires in 1 day');
+  await expect(status).not.toContainText('Expires ');
+  const [row] = [...api.store.rows.entries()];
+  expect(row[1].meta.expiresAt).toBeNull();
+  const saved = await savedRecords(page);
+  expect(saved.map((item) => [item.id, item.expiresAt, item.expiryUnconfirmed])).toEqual([[row[0], null, true]]);
+
+  // Settings lists it, says the expiry is unconfirmed, and can delete it.
+  await page.keyboard.press('Escape');
+  await openShortLinkSettings(page);
+  const item = page.locator('#settings-short-links-list li');
+  await expect(item).toContainText(`/s/#${row[0]}`);
+  await expect(item).toContainText('Expiry not confirmed');
+  // Had the extension not been applied, the link would have expired and been cleaned up: Delete
+  // then takes it off the list instead of failing forever.
+  api.store.rows.delete(row[0]);
+  await page.getByRole('button', { name: `Delete short link ${row[0]}` }).click();
+  await expect(page.locator('#settings-short-links-status')).toHaveText('This short link no longer exists (it expired or was deleted). Removed from the list.');
+  await expect(page.locator('#settings-short-links-empty')).toBeVisible();
+  expect(await savedLinks(page)).toBe(0);
+});
+
+test('a Never preview link stays listed when keeping its final expiry fails (#521 review)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await ownerWithListWriteFailure(page, 'failAfterGuard');
+  await makeNeverPreviewLink(page);
+  await expect(page.locator('#share-short-status')).toContainText('Short link ready. Never expires.');
+  expect(calls(api).slice(0, 2)).toEqual(['POST', 'PATCH']);
+  const [row] = [...api.store.rows.entries()];
+  expect(row[1].meta.expiresAt).toBeNull();
+  // The record written before the extension remains: no expiry, so it is listed and never pruned.
+  expect((await savedRecords(page)).map((item) => [item.id, item.expiresAt, item.expiryUnconfirmed])).toEqual([[row[0], null, true]]);
+  await page.keyboard.press('Escape');
+  await openShortLinkSettings(page);
+  await expect(page.locator('#settings-short-links-list li')).toContainText(`/s/#${row[0]}`);
+});
+
+test('a Never preview link is not extended when the record kept before the extension cannot be written (#521 review)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await ownerWithListWriteFailure(page, 'failGuard');
+  await makeNeverPreviewLink(page);
+  await expect(page.locator('#share-short-status')).toContainText('The longer expiry could not be set, so it expires in 1 day');
+  expect(calls(api)).not.toContain('PATCH');
+  const [row] = [...api.store.rows.values()];
+  expect(row.meta.expiresAt! - row.meta.createdAt).toBe(DAY);
+  const saved = await savedRecords(page);
+  expect(saved.map((item) => [item.expiresAt, item.expiryUnconfirmed])).toEqual([[row.meta.expiresAt, undefined]]);
+});

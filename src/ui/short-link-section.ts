@@ -10,7 +10,7 @@ import {
   DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, PREVIEW_DESCRIPTION_MAX, PREVIEW_TITLE_MAX, SHORT_LINK_PREVIEW_BASE,
   type CreateFailure, type LinkPreviewText, type ShortExpiry,
 } from '../editor/short-link';
-import { describeShortLinkExpiry as describeExpiry } from './short-link-settings';
+import { describeShortLinkExpiry as describeExpiry, UNCONFIRMED_EXPIRY_TEXT } from './short-link-settings';
 import { renderPreviewCard } from './preview-card';
 
 export const SHORT_LINK_PRIVACY_TEXT = 'Uploads an encrypted copy of this document to the TypeBridge server. The key stays in the link, so the server cannot read the text, but anyone with the full link can until it expires.';
@@ -321,7 +321,8 @@ export function createShortLinkSection(deps: {
     const outcome = await createShortLink({ payload, base: deps.base(), expires: staged ? 1 : expires, ownerKey, sessionToken, preview: linkPreview });
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
-    const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt: Date.now() });
+    const createdAt = Date.now();
+    const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt });
     if (current !== generation) {
       if (outcome.ok && !kept) void discardUnkept(outcome.id, outcome.deleteToken);
       return;
@@ -335,15 +336,30 @@ export function createShortLinkSection(deps: {
       return;
     }
     made = { id: outcome.id, deleteToken: outcome.deleteToken };
+    let expiryText = describeExpiry(outcome.expiresAt);
     let expiryNote = '';
     if (staged) {
       status.textContent = 'Setting the expiry…';
-      const bearer = ownerKey ?? (await Promise.resolve(deps.account?.()?.token()).then((token) => token ?? undefined, () => undefined));
-      const extended = bearer ? await setShortLinkExpiry(outcome.id, expires, { bearer }) : ({ ok: false } as const);
+      const record = { id: outcome.id, deleteToken: outcome.deleteToken, createdAt };
+      const bearer = ownerKey ?? (await Promise.resolve(deps.account?.()?.token()).then((value) => value ?? undefined, () => undefined));
+      // Before the extension is asked for, the kept record already treats the link as one that may
+      // never expire, and is checked: whatever becomes of the request, Settings → Short links keeps
+      // listing the link with its delete token (#521 review).
+      const guarded = !!bearer && rememberCreatedShortLink({ ...record, expiresAt: null, expiryUnconfirmed: true });
+      const extended = bearer && guarded ? await setShortLinkExpiry(outcome.id, expires, { bearer }) : ({ ok: false, unknown: false } as const);
       if (extended.ok) {
         outcome.expiresAt = extended.expiresAt;
-        rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: extended.expiresAt, createdAt: Date.now() });
+        expiryText = describeExpiry(extended.expiresAt);
+        // If this write fails, the record above stays: listed, never pruned, still deletable.
+        rememberCreatedShortLink({ ...record, expiresAt: extended.expiresAt });
+      } else if (extended.unknown) {
+        // No answer, or a server error: the server may have extended the link. The record above stays.
+        expiryText = UNCONFIRMED_EXPIRY_TEXT;
+        expiryNote = ' It stays in Settings → Short links, where you can delete it.';
       } else {
+        // Refused, or never asked: the link keeps its one day. The record goes back to that expiry;
+        // if that write fails, the record above (no expiry) is the safe one to keep.
+        if (guarded) rememberCreatedShortLink({ ...record, expiresAt: outcome.expiresAt });
         expiryNote = ' The longer expiry could not be set, so it expires in 1 day; make a new link to try again.';
       }
       if (current !== generation) return; // Kept (staged links reach here only when kept): it stays listed.
@@ -361,7 +377,7 @@ export function createShortLinkSection(deps: {
     }
     link.value = outcome.url;
     result.hidden = false;
-    const ready = `Short link ready. ${describeExpiry(outcome.expiresAt)}${expiryNote}${cardNote}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
+    const ready = `Short link ready. ${expiryText}${expiryNote}${cardNote}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
     status.textContent = ready;
     // Create and copy: one action from choosing an expiry to a link on the clipboard (#481). If
     // the person switched back to Full link meanwhile, keep the result but leave their clipboard

@@ -4,7 +4,7 @@
  * Shown only when the short-link API is configured.
  */
 import {
-  deleteShortLink, forgetCreatedShortLink, listCreatedShortLinks, readOwnerKey, shortLinksAvailable, writeOwnerKey,
+  deleteCreatedShortLink, forgetCreatedShortLink, listCreatedShortLinks, readOwnerKey, shortLinksAvailable, writeOwnerKey,
   CREATED_SHORT_LINKS_STORAGE, OWNER_KEY_STORAGE,
 } from '../editor/short-link';
 
@@ -14,6 +14,9 @@ export function describeShortLinkExpiry(expiresAt: number | null): string {
   if (expiresAt === null) return 'Never expires.';
   return `Expires ${new Date(expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`;
 }
+
+/** Said of a link whose longer expiry may or may not have been set (#521 review). */
+export const UNCONFIRMED_EXPIRY_TEXT = 'Expiry not confirmed: 1 day, or the longer expiry chosen.';
 
 export function setupShortLinkSettings(panel: HTMLElement | null = document.querySelector('#settings-panel')): void {
   if (!panel || !shortLinksAvailable()) return;
@@ -47,7 +50,7 @@ export function setupShortLinkSettings(panel: HTMLElement | null = document.quer
       const item = document.createElement('li');
       const label = document.createElement('span');
       const created = new Date(record.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-      label.textContent = `…/s/#${record.id} · made ${created} · ${describeShortLinkExpiry(record.expiresAt)}`;
+      label.textContent = `…/s/#${record.id} · made ${created} · ${record.expiryUnconfirmed ? UNCONFIRMED_EXPIRY_TEXT : describeShortLinkExpiry(record.expiresAt)}`;
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = 'Delete';
@@ -55,11 +58,12 @@ export function setupShortLinkSettings(panel: HTMLElement | null = document.quer
       button.addEventListener('click', () => {
         void (async () => {
           button.disabled = true;
-          const deleted = await deleteShortLink(record.id, record.deleteToken);
+          const outcome = await deleteCreatedShortLink(record.id, record.deleteToken);
           button.disabled = false;
-          if (!deleted) { status.textContent = 'The short link could not be deleted right now. Try again.'; return; }
+          if (outcome === 'failed') { status.textContent = 'The short link could not be deleted right now. Try again.'; return; }
           forgetCreatedShortLink(record.id);
-          status.textContent = 'Short link deleted. It no longer opens.';
+          // 'gone': it had already expired or been deleted, so it is only taken off this list.
+          status.textContent = outcome === 'deleted' ? 'Short link deleted. It no longer opens.' : 'This short link no longer exists (it expired or was deleted). Removed from the list.';
           render();
           // The button is gone: keep focus in the group rather than on the page body.
           if (document.activeElement === document.body || !document.activeElement) (list.querySelector('button') ?? heading).focus({ preventScroll: true });

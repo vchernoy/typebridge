@@ -140,8 +140,15 @@ page is open: when Short link is opened again, before each new link, and once mo
 as the page closes (#521). And a preview link never depends on that alone: one with an expiry beyond
 the free ones (Never, for the owner) is created for one day first. Its expiry is extended with
 `PATCH /api/v1/s/<id>` (owner key or owner session) only after its delete token is kept. A link
-whose token could not be kept is therefore gone within a day even if every delete fails. If the
-extension fails, the link keeps its one day and the dialog says so.
+whose token could not be kept is therefore gone within a day even if every delete fails. Before the
+extension is asked for, the kept record is rewritten as one that may never expire (`expiresAt: null`,
+marked unconfirmed), and the extension is asked for only if that write succeeds. So the link stays
+listed whatever becomes of the request. After the server confirms, the record gets the real expiry.
+If the server refuses, the link keeps its one day, the record goes back to it, and the dialog says
+so. If no answer arrives (the reply may be lost after the server applied it), the record stays
+unconfirmed, Settings shows "Expiry not confirmed", and the dialog does not claim one day. Deleting
+a listed link that the server no longer has (it expired, or was deleted elsewhere; the server
+answers 403 `forbidden` to the token it issued) removes it from the list instead of failing forever.
 
 **The card image.** With the preview on, the dialog draws a 1200×630 card (the title in large
 type, the description below it, the TypeBridge logo and name at the bottom, the brand colours on
