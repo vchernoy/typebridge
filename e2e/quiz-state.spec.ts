@@ -277,3 +277,45 @@ test('shared reader conflict keeps and loads the numeric inputs with the same qu
     quiz: { groups: [expect.objectContaining({ status: 'started' })] },
   });
 });
+
+test('shared reader Reset clears a quiz-only conflict across tabs and reload', async ({ page, context }) => {
+  const made = await encodeSharePayload({ title: 'Seeded', text: seeded, format: 'markdown', view: 'rendered', edit: false });
+  if (!made.ok) throw new Error('Share encoding failed');
+  const url = '/read.html#doc=' + made.payload;
+  const saved = 'Inputs saved on this device.';
+  const conflict = 'Inputs changed in another tab.';
+  const status = (reader: Page) => reader.locator('#reader-input-status');
+  const answer = (reader: Page) => reader.locator('#read-text').getByRole('textbox', { name: 'Your answer' });
+  const start = (reader: Page) => reader.locator('#read-text').getByRole('button', { name: 'Start' });
+
+  await page.goto(url);
+  await start(page).click();
+  await answer(page).fill('13');
+  await expect(status(page)).toHaveText(saved);
+  const [baseline] = await states(page, 'shared:');
+
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(answer(other)).toHaveValue('13');
+
+  await answer(page).fill('17');
+  await expect(status(page)).toHaveText(saved);
+  await expect(status(other)).toContainText(conflict);
+  await expect(answer(other)).toHaveValue('13');
+  const [updated] = await states(page, 'shared:');
+  expect(updated.inputs).toEqual(baseline.inputs);
+  expect(updated.quiz).not.toEqual(baseline.quiz);
+
+  await other.locator('#reader-input-reset').click();
+  await expect(start(other)).toBeVisible();
+  await expect(status(other)).toHaveText(saved);
+  await expect(status(page)).toContainText(conflict);
+  const [reset] = await states(other, 'shared:');
+  expect(reset.inputs).toEqual([]);
+  expect(reset.quiz).toBeUndefined();
+
+  await page.reload();
+  await expect(start(page)).toBeVisible();
+  await start(page).click();
+  await expect(answer(page)).toHaveValue('');
+});
