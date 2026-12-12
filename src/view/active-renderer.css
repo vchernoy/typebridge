@@ -44,7 +44,9 @@
   max-width: 100%;
   overflow-x: auto;
 }
-.active-reading details {
+/* Authored `:::details` blocks get a quote-like bar. ActiveMD's own disclosures
+   (the line chart's "Show data" toggle) keep the package's styling (#539). */
+.active-reading details:not(.active-line-toggle) {
   border-inline-start: 3px solid var(--border);
   padding: 0.5rem 1rem;
   margin-block: 0.75rem;
