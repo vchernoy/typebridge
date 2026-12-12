@@ -48,3 +48,41 @@ test('a shared document with arrays and the 0.23.0 syntax renders and updates', 
   await expect(root.locator('output[data-active-value="balance"]')).toHaveText('1,000');
   await expect(root.locator('.active-error')).toHaveCount(0);
 });
+
+// ActiveMD 0.25.0: a for body can start with "{" or "if" without "do", and an if without else leaves
+// the element out, also on a value computed in the body.
+const bodies = [
+  '```calc',
+  'input limit = 10 in 0..40',
+  'prices = [12, 30, 7.5]',
+  'big = for p in prices if p > limit then p',
+  'taxed = for p in prices {',
+  '  t = p * 1.2',
+  '  if t > limit then t',
+  '}',
+  '```',
+  '',
+  ':slider[Limit]{input=limit step=1}',
+  '',
+  'Above the limit: :value[len(big)] prices, :value[sum(big)] in all; after tax :value[len(taxed)] of them, :value[sum(taxed)]{format=fixed:1}.',
+  '',
+].join('\n');
+
+test('a shared document with 0.25.0 for bodies filters live', async ({ page }) => {
+  const encoded = await encodeSharePayload({ title: 'For bodies', text: bodies, format: 'markdown', view: 'rendered', edit: false });
+  if (!encoded.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + encoded.payload);
+  const root = page.locator('#read-text');
+  await expect(root.locator('output[data-active-value="len(big)"]')).toHaveText('2');
+  await expect(root.locator('output[data-active-value="sum(big)"]')).toHaveText('42');
+  await expect(root.locator('output[data-active-value="len(taxed)"]')).toHaveText('2');
+  await expect(root.locator('output[data-active-value="sum(taxed)"]')).toHaveText('50.4');
+  await root.getByRole('slider', { name: 'Limit' }).fill('8');
+  await expect(root.locator('output[data-active-value="len(big)"]')).toHaveText('2');
+  await expect(root.locator('output[data-active-value="len(taxed)"]')).toHaveText('3');
+  await expect(root.locator('output[data-active-value="sum(taxed)"]')).toHaveText('59.4');
+  await root.getByRole('slider', { name: 'Limit' }).fill('20');
+  await expect(root.locator('output[data-active-value="len(big)"]')).toHaveText('1');
+  await expect(root.locator('output[data-active-value="sum(taxed)"]')).toHaveText('36.0');
+  await expect(root.locator('.active-error')).toHaveCount(0);
+});
