@@ -67,7 +67,8 @@ describe('account keys (#435)', () => {
     await expect(openDocument(reopened, 'doc-2', 3, 'content', sealed)).rejects.toBeInstanceOf(WrongKeyError);
     // Nor pass the content off as the title.
     await expect(openDocument(reopened, 'doc-1', 3, 'title', sealed)).rejects.toBeInstanceOf(WrongKeyError);
-    const tampered = { ...sealed, ct: sealed.ct.slice(0, -2) + (sealed.ct.endsWith('A') ? 'BB' : 'AA') };
+    // Change the first six ciphertext bits; replacing a random suffix can be a no-op.
+    const tampered = { ...sealed, ct: (sealed.ct.startsWith('A') ? 'B' : 'A') + sealed.ct.slice(1) };
     await expect(openDocument(reopened, 'doc-1', 3, 'content', tampered)).rejects.toBeInstanceOf(WrongKeyError);
   });
 });
