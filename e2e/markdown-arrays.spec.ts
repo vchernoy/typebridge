@@ -1,0 +1,50 @@
+import { test, expect } from '@playwright/test';
+import { encodeSharePayload } from '../src/editor/share-link';
+
+// ActiveMD 0.23.0: arrays of numbers, `if … then … else`, destructuring and expression function bodies.
+const source = [
+  '```calc',
+  'input n = 4 in 1..12',
+  'input rate = 5 in 0..20',
+  'fn grow(x) x * (1 + rate / 100)',
+  'prices = [12, 30, 7.5]',
+  'months = range(1, n)',
+  'paid = sum(for m in months do 100)',
+  'big = len(for p in prices if p > 10 do p)',
+  '{ balance, start } = { balance: grow(1000), start: 1000 }',
+  'over = if sum(prices) > 40',
+  '  then 1',
+  '  else 0',
+  '```',
+  '',
+  ':slider[Months]{input=n step=1} :slider[Growth]{input=rate step=1}',
+  '',
+  'Total :value[sum(prices)], :value[big] above 10, paid :value[paid]{format=int} over :value[len(months)] months, :value[balance]{format=fixed:0} from :value[start]{format=int}.',
+  '',
+  ':::when[over]',
+  'Over forty.',
+  ':::',
+  '',
+  '$$ \\bar p = {{mean(prices) | fixed:1}} $$',
+  '',
+].join('\n');
+
+test('a shared document with arrays and the 0.23.0 syntax renders and updates', async ({ page }) => {
+  const encoded = await encodeSharePayload({ title: 'Arrays', text: source, format: 'markdown', view: 'rendered', edit: false });
+  if (!encoded.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + encoded.payload);
+  const root = page.locator('#read-text');
+  const paid = root.locator('output[data-active-value="paid"]');
+  await expect(root.locator('output[data-active-value="sum(prices)"]')).toHaveText('49.5');
+  await expect(root.locator('output[data-active-value="big"]')).toHaveText('2');
+  await expect(paid).toHaveText('400');
+  await expect(root.locator('output[data-active-value="balance"]')).toHaveText('1,050');
+  await expect(root.getByText('Over forty.')).toBeVisible();
+  await expect(root.locator('.katex')).toContainText('16.5');
+  await root.getByRole('slider', { name: 'Months' }).fill('10');
+  await expect(paid).toHaveText('1,000');
+  await expect(root.locator('output[data-active-value="len(months)"]')).toHaveText('10');
+  await root.getByRole('slider', { name: 'Growth' }).fill('0');
+  await expect(root.locator('output[data-active-value="balance"]')).toHaveText('1,000');
+  await expect(root.locator('.active-error')).toHaveCount(0);
+});
