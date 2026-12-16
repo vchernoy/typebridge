@@ -120,3 +120,35 @@ test('a shared document with 0.28.0 arrays of records updates live', async ({ pa
   await expect(root.locator('output[data-active-value="same"]')).toHaveText('0');
   await expect(root.locator('.active-error')).toHaveCount(0);
 });
+
+// ActiveMD 0.29.0: `fold` and `scan` with a record state.
+const loops = [
+  '```calc',
+  'input rate = 0 in 0..24',
+  'fn month(s) { bal: s.bal * (1 + rate / 1200) - 100, paid: s.paid + 100 }',
+  'start = { bal: 1000, paid: 0 }',
+  'last = fold s = start for i in range(1, 3) do month(s)',
+  'path = scan s = start for i in range(1, 3) do month(s)',
+  '```',
+  '',
+  ':slider[Rate]{input=rate step=1}',
+  '',
+  'Left :value[last.bal]{format=fixed:0}, paid :value[last.paid], after one month :value[path[0].bal]{format=fixed:0}, months :value[len(path)].',
+  '',
+].join('\n');
+
+test('a shared document with 0.29.0 record-state fold and scan updates live', async ({ page }) => {
+  const encoded = await encodeSharePayload({ title: 'Loops', text: loops, format: 'markdown', view: 'rendered', edit: false });
+  if (!encoded.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + encoded.payload);
+  const root = page.locator('#read-text');
+  await expect(root.locator('output[data-active-value="last.bal"]')).toHaveText('700');
+  await expect(root.locator('output[data-active-value="last.paid"]')).toHaveText('300');
+  await expect(root.locator('output[data-active-value="path[0].bal"]')).toHaveText('900');
+  await expect(root.locator('output[data-active-value="len(path)"]')).toHaveText('3');
+  await root.getByRole('slider', { name: 'Rate' }).fill('12');
+  await expect(root.locator('output[data-active-value="last.bal"]')).toHaveText('727');
+  await expect(root.locator('output[data-active-value="path[0].bal"]')).toHaveText('910');
+  await expect(root.locator('output[data-active-value="last.paid"]')).toHaveText('300');
+  await expect(root.locator('.active-error')).toHaveCount(0);
+});
