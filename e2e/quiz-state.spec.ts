@@ -370,3 +370,43 @@ test('Private session rolls back an in-flight quiz-only shared-reader write (#52
   expect(await numbers(root)).toEqual(drawn);
   expect(await states(page, 'shared:')).toEqual([baseline]);
 });
+
+test('removing a shared link discards a queued quiz-only update (#525)', async ({ page, context }) => {
+  const title = 'Seeded removal race';
+  const made = await encodeSharePayload({ title, text: seeded, format: 'markdown', view: 'rendered', edit: false });
+  if (!made.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + made.payload);
+  const root = page.locator('#read-text');
+  const status = page.locator('#reader-input-status');
+  await root.getByRole('button', { name: 'Start' }).click();
+  await expect(status).toHaveText('Inputs saved on this device.');
+  const drawn = await numbers(root);
+  const [baseline] = await states(page, 'shared:');
+  expect(baseline.quiz?.groups[0]).toMatchObject({ status: 'started' });
+
+  const editor = await context.newPage();
+  await editor.goto('/editor.html');
+  await expect(editor.locator('#editor')).toBeEnabled();
+  await editor.locator('#doc-menu-open').click();
+  await editor.getByText('Shared with me', { exact: true }).click();
+  await editor.locator('#shared-library .shared-actions > summary').click();
+  await editor.getByRole('button', { name: 'Remove shared document ' + title, exact: true }).click();
+  const dialog = editor.getByRole('dialog', { name: 'Remove received link?', exact: true });
+
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  const answer = root.getByRole('textbox', { name: 'Your answer' });
+  await answer.fill(String(drawn[1]! * drawn[2]!));
+  await expect(status).toHaveText('Saving inputs…');
+  expect(await states(page, 'shared:')).toEqual([baseline]);
+
+  await dialog.getByRole('button', { name: 'Remove link', exact: true }).click();
+  await expect(status).toContainText('temporary');
+  await page.clock.runFor(1000);
+  expect(await states(page, 'shared:')).toEqual([]);
+  expect(await numbers(root)).toEqual(drawn);
+  await expect(answer).toHaveValue(String(drawn[1]! * drawn[2]!));
+  await page.reload();
+  await expect(root.getByRole('button', { name: 'Start' })).toBeVisible();
+  expect(await states(page, 'shared:')).toEqual([]);
+});
