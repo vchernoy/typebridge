@@ -86,3 +86,37 @@ test('a shared document with 0.25.0 for bodies filters live', async ({ page }) =
   await expect(root.locator('output[data-active-value="sum(taxed)"]')).toHaveText('36.0');
   await expect(root.locator('.active-error')).toHaveCount(0);
 });
+
+// ActiveMD 0.27.0 and 0.28.0: fold accumulates over an array, an array can hold records, and
+// arrays compare with ==.
+const records = [
+  '```calc',
+  'input gb = 8 in 0..40',
+  'plans = [{ fee: 10, included: 2, extra: 4 }, { fee: 20, included: 10, extra: 2 }, { fee: 45, included: 40, extra: 0 }]',
+  'bills = for p in plans do p.fee + max(gb - p.included, 0) * p.extra',
+  'cheapest = min(bills)',
+  'total = fold t = 0 for b in bills do t + b',
+  'same = bills == [34, 20, 45]',
+  '```',
+  '',
+  ':slider[Data]{input=gb step=1}',
+  '',
+  'Second plan includes :value[plans[1].included] GB. Cheapest :value[cheapest], all :value[total], same :value[same].',
+  '',
+].join('\n');
+
+test('a shared document with 0.28.0 arrays of records updates live', async ({ page }) => {
+  const encoded = await encodeSharePayload({ title: 'Records', text: records, format: 'markdown', view: 'rendered', edit: false });
+  if (!encoded.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + encoded.payload);
+  const root = page.locator('#read-text');
+  await expect(root.locator('output[data-active-value="plans[1].included"]')).toHaveText('10');
+  await expect(root.locator('output[data-active-value="cheapest"]')).toHaveText('20');
+  await expect(root.locator('output[data-active-value="total"]')).toHaveText('99');
+  await expect(root.locator('output[data-active-value="same"]')).toHaveText('1');
+  await root.getByRole('slider', { name: 'Data' }).fill('20');
+  await expect(root.locator('output[data-active-value="cheapest"]')).toHaveText('40');
+  await expect(root.locator('output[data-active-value="total"]')).toHaveText('167');
+  await expect(root.locator('output[data-active-value="same"]')).toHaveText('0');
+  await expect(root.locator('.active-error')).toHaveCount(0);
+});
