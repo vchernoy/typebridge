@@ -319,3 +319,54 @@ test('shared reader Reset clears a quiz-only conflict across tabs and reload', a
   await start(page).click();
   await expect(answer(page)).toHaveValue('');
 });
+
+
+test('Private session rolls back an in-flight quiz-only shared-reader write (#525)', async ({ page }) => {
+  const made = await encodeSharePayload({ title: 'Seeded privacy race', text: seeded, format: 'markdown', view: 'rendered', edit: false });
+  if (!made.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + made.payload);
+  const root = page.locator('#read-text');
+  const status = page.locator('#reader-input-status');
+  await root.getByRole('button', { name: 'Start' }).click();
+  await expect(status).toHaveText('Inputs saved on this device.');
+  const drawn = await numbers(root);
+  const [baseline] = await states(page, 'shared:');
+  expect(baseline.quiz?.groups[0]).toMatchObject({ status: 'started' });
+
+  // Flip the real preference after put succeeds but before the transaction can commit.
+  // Numeric inputs are already saved: only answers/check status change in this write.
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const request = put.call(this, value, key);
+      if (this.name === 'readerStates' && value?.id?.startsWith('shared:') && value.quiz?.groups[0]?.status === 'checked') {
+        request.addEventListener('success', () => {
+          localStorage.setItem('typebridge.autosave.v1', 'off');
+          (window as unknown as { quizWriteWentPrivate: boolean }).quizWriteWentPrivate = true;
+          IDBObjectStore.prototype.put = put;
+        }, { once: true });
+      }
+      return request;
+    };
+  });
+  await root.getByRole('textbox', { name: 'Your answer' }).fill(String(drawn[1]! * drawn[2]!));
+  await root.getByRole('group', { name: 'Question 2' }).getByRole('radio', { name: '11' }).check();
+  await root.getByRole('button', { name: 'Check' }).click();
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+  await expect.poll(() => page.evaluate(() => (window as unknown as { quizWriteWentPrivate?: boolean }).quizWriteWentPrivate)).toBe(true);
+  await expect(status).not.toContainText('Saving');
+  expect(await numbers(root)).toEqual(drawn);
+  expect(await states(page, 'shared:')).toEqual([baseline]);
+
+  // Private reload does not hydrate the old attempt or commit the checked private one.
+  await page.reload();
+  await expect(root.getByRole('button', { name: 'Start' })).toBeVisible();
+  expect(await states(page, 'shared:')).toEqual([baseline]);
+  await page.evaluate(() => localStorage.setItem('typebridge.autosave.v1', 'on'));
+  await page.reload();
+  await expect(root.getByRole('button', { name: 'Check' })).toBeVisible();
+  await expect(root.getByRole('textbox', { name: 'Your answer' })).toHaveValue('');
+  await expect(root.getByRole('group', { name: 'Question 2' }).getByRole('radio', { name: '11' })).not.toBeChecked();
+  expect(await numbers(root)).toEqual(drawn);
+  expect(await states(page, 'shared:')).toEqual([baseline]);
+});
