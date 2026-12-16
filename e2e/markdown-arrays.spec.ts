@@ -152,3 +152,36 @@ test('a shared document with 0.29.0 record-state fold and scan updates live', as
   await expect(root.locator('output[data-active-value="last.paid"]')).toHaveText('300');
   await expect(root.locator('.active-error')).toHaveCount(0);
 });
+
+// ActiveMD 0.30.0: a table from computed rows (rows=), after a from row.
+const tableRows = [
+  '```calc',
+  'input stop = 2 in 0..10',
+  'fn month(s) { n: s.n + 1, bal: s.bal - 100 }',
+  'start = { n: 0, bal: 1000 }',
+  'path = scan s = start for i in range(1, 5) do month(s)',
+  '```',
+  '',
+  ':slider[Stop]{input=stop step=1}',
+  '',
+  ':::table[Months]{from=start rows=path until="row.n >= stop" limit=10 format=int}',
+  '::col[Month]{value=row.n}',
+  '::col[Balance]{value=row.bal}',
+  ':::',
+  '',
+].join('\n');
+
+test('a shared document with a 0.30.0 rows= table follows an input', async ({ page }) => {
+  const encoded = await encodeSharePayload({ title: 'Rows', text: tableRows, format: 'markdown', view: 'rendered', edit: false });
+  if (!encoded.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + encoded.payload);
+  const root = page.locator('#read-text');
+  const rows = root.locator('.active-table tbody tr');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last()).toContainText('800');
+  await root.getByRole('slider', { name: 'Stop' }).fill('10');
+  await expect(rows).toHaveCount(6);
+  await expect(rows.last()).toContainText('500');
+  await expect(root.locator('.active-table .active-chart-status')).toBeHidden();
+  await expect(root.locator('.active-error')).toHaveCount(0);
+});
