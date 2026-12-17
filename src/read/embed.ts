@@ -4,7 +4,7 @@ import '../styles/read.css';
 import './embed.css';
 import { decodeSharePayload, sharePayloadFromHash, type DecodeFailure } from '../editor/share-link';
 import { keepShareFragment } from './local-anchors';
-import { readingView } from './view';
+import { readingView, suppliesPageHeading } from './view';
 
 const heading = document.querySelector<HTMLElement>('#embed-title')!;
 const content = document.querySelector<HTMLElement>('#embed-content')!;
@@ -68,6 +68,7 @@ async function render(): Promise<void> {
     if (doc.heading !== false && title.includes('$')) renderTitle(heading, title);
     mounted = renderDocument(content, doc.text, navigator.language, doc.inputs ? new Map(doc.inputs.values) : undefined, doc.quiz);
     await mounted.settled();
+    if (current === generation && suppliesPageHeading(content.querySelector(':scope > .active-doc > :first-child'))) heading.hidden = true;
   } catch {
     if (current !== generation) return;
     mounted?.destroy();

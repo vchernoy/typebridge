@@ -1,3 +1,4 @@
+import { suppliesPageHeading } from '../read/view';
 /**
  * Documents → Share link… (#39): a dialog that makes a share link for the shown title and
  * text, says plainly what sharing means, and copies the link. The link format and its limits
@@ -142,6 +143,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     const current = ++previewGeneration;
     live?.destroy();
     live = undefined;
+    previewTitle.hidden = !showHeading;
     previewText.className = 'share-preview-text';
     previewText.textContent = sharePreview(text) || '(empty)';
     preview.setAttribute('aria-label', format === 'markdown' ? 'Document source preview' : 'What the reader sees');
@@ -151,6 +153,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
       if (current !== previewGeneration) return;
       previewText.className = 'share-preview-rendered active-reading';
       live = renderDocument(previewText, text, navigator.language, include.checked && snapshot ? new Map(snapshot.values) : undefined);
+      previewTitle.hidden = !showHeading || suppliesPageHeading(previewText.querySelector(':scope > .active-doc > :first-child'));
       preview.setAttribute('aria-label', 'Rendered document preview');
     } catch {
       if (current !== previewGeneration) return;
@@ -307,7 +310,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   edit.addEventListener('change', regenerate);
   heading.addEventListener('change', () => {
     showHeading = heading.checked;
-    previewTitle.hidden = !showHeading;
+    previewTitle.hidden = !showHeading || suppliesPageHeading(previewText.querySelector(':scope > .active-doc > :first-child'));
     regenerate();
   });
   viewSelect.addEventListener('change', () => { regenerate(); void updatePreview(); });

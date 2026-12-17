@@ -14,7 +14,7 @@ import { setupRememberShared } from './remember-shared';
  */
 import '../style.css';
 import '../styles/read.css';
-import { readingView } from './view';
+import { readingView, suppliesPageHeading } from './view';
 import { keepShareFragment } from './local-anchors';
 import { decodeSharePayload, sharePayloadFromHash, type DecodeFailure, type SharedDocument } from '../editor/share-link';
 
@@ -51,6 +51,7 @@ const FAILURE_MESSAGES: Record<DecodeFailure, string> = {
 function showFailure(reason: DecodeFailure): void {
   stopLive();
   document.title = 'Shared document · TypeBridge';
+  title.hidden = false;
   title.classList.remove('visually-hidden');
   title.textContent = 'This shared document cannot be opened';
   body.textContent = FAILURE_MESSAGES[reason];
@@ -64,6 +65,7 @@ function showFailure(reason: DecodeFailure): void {
 function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Promise<void>): void {
   const heading = shared.title.trim() || 'Untitled document';
   document.title = `${heading} · TypeBridge`;
+  title.hidden = false;
   title.textContent = heading;
   title.classList.toggle('visually-hidden', shared.heading === false);
   const view = readingView(shared);
@@ -92,7 +94,9 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
       live = mounted;
       await mounted.settled();
       if (generation !== viewGeneration) return;
-      attachment.bind(mounted); stage.style.removeProperty('visibility');
+      attachment.bind(mounted);
+      title.hidden = suppliesPageHeading(stage.querySelector(':scope > .active-doc > :first-child'));
+      stage.style.removeProperty('visibility');
       readyToShare = true; shareButton.hidden = false;
       if (focusInputReset === location.hash && document.activeElement === document.body) document.querySelector<HTMLButtonElement>('#reader-input-reset')!.focus({ preventScroll: true });
       focusInputReset = undefined;
@@ -101,6 +105,7 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
         inputs?.destroy(); inputs = undefined; live?.destroy(); live = undefined;
         document.querySelector<HTMLElement>('#reader-input-state')!.hidden = true;
         body.className = 'read-text';
+        title.hidden = false;
         body.textContent = shared.text;
         readyToShare = true; shareButton.hidden = false;
         notice.textContent = 'Could not render this document. Showing its text as written.';
