@@ -95,6 +95,31 @@ not establish real CMS compatibility or cross-site storage-partitioning behavior
 Medium integration is unverified; see the [Medium feasibility report](MEDIUM-EMBEDS.md)
 for provider requirements, fragment disclosure and the remaining published-article test.
 
+### Embed a calculator in MkDocs
+
+1. In TypeBridge, open **Share document** and choose **Full link**. Leave
+   **Include current parameters** off for the author's defaults, or select it to
+   share the values shown in Preview. Anyone who can read the Markdown or the
+   published HTML can recover the document and any included values.
+2. Expand **Embed on another website** and choose **Copy embed code**.
+3. Paste the entire `<iframe>…</iframe>` into `docs/index.md` on its own line,
+   with a blank line before and after. Keep it unindented and outside code
+   fences so MkDocs treats it as HTML. Keep the full `#doc=` fragment in `src`.
+4. Run `mkdocs build --strict`, then `mkdocs serve` and open the local address
+   it prints. Change an input and check that the result updates inside the page.
+
+Start with `width="100%"` and `height="450"`. If the result falls below the
+controls and readers have to scroll inside the frame, try `height="700"` and
+check again at phone and desktop widths. The height is fixed in pixels even
+when the content wraps. Give the iframe a specific `title`, such as
+`title="Compare phone plans"`, so screen reader users can identify it.
+
+[Verified with MkDocs 1.6.1 and desktop Chrome](https://github.com/vchernoy/typebridge/issues/385#issuecomment-7800288162)
+using the default theme on a local server. MkDocs passed the HTML through
+without a plugin. The browser loads the interactive reader from TypeBridge.
+Check the deployed page too. If the host removes the iframe or its content
+security policy blocks the reader, offer the regular share link instead.
+
 ## Link previews
 
 `read.html` and `/s/` carry Open Graph and Twitter card tags, so a pasted link shows a card
