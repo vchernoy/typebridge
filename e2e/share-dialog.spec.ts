@@ -348,6 +348,7 @@ test('Markdown share preview follows the reader view and header X closes with fo
   await sheet.locator('#share-preview-toggle').click();
   const rendered = sheet.getByLabel('Rendered document preview');
   await expect(rendered.getByRole('heading', { name: 'Preview heading' })).toBeVisible();
+  await expect(sheet.locator('.share-preview > strong')).toBeHidden();
   await expect(rendered.locator('strong').filter({ hasText: 'Formatted preview' })).toBeVisible();
   await expect(rendered.locator('[data-active-value="x"]')).toHaveText('2');
   const editorUrl = page.url();
@@ -356,6 +357,7 @@ test('Markdown share preview follows the reader view and header X closes with fo
   expect((await decodeShown(page)).decoded).toMatchObject({ ok: true, document: { text, view: 'rendered' } });
   await sheet.locator('#share-options-toggle').click();
   await sheet.getByLabel('Readers see:').selectOption('source');
+  await expect(sheet.locator('.share-preview > strong')).toBeVisible();
   await expect(sheet.getByLabel('Document source preview')).toContainText('**Formatted preview**');
   await expect(sheet.locator('.active-doc')).toHaveCount(0);
   expect((await decodeShown(page)).decoded).toMatchObject({ ok: true, document: { text, view: 'source' } });
@@ -397,7 +399,7 @@ test('a failed rendered preview shows source while leaving the generated reader 
 for (const format of ['plain', 'markdown'] as const) {
   test(`optional page title matches preview and preserves copy name (${format}, #312)`, async ({ page, context }) => {
     const title = 'Письмо $x^2$';
-    const text = '# Own heading\n\nBody stays intact.';
+    const text = '## Own heading\n\nBody stays intact.';
     await setText(page, title, text);
     await expect(page.locator('#status')).toContainText('Saved locally');
     if (format === 'markdown') {

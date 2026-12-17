@@ -161,3 +161,20 @@ test('source body still typesets a static title without interpreting title HTML'
   await expect(page.locator('#read-text math')).toHaveCount(0);
   expect(unexpected).toEqual([]);
 });
+
+test('leading Markdown H1 replaces the working title and navigation restores it (#468)', async ({ page }) => {
+  const titles = page.getByRole('heading', { level: 1 });
+  await page.goto(await link('Published title\n==============='));
+  await expect(page.locator('#read-text h1')).toBeVisible();
+  await expect(titles).toHaveText(['Published title']);
+  await expect(page.locator('#read-title')).toBeHidden();
+  await expect(page).toHaveTitle('Shared Markdown · TypeBridge');
+  await expect(page.locator('#read-share')).toBeVisible();
+  await expect(page.locator('#edit-copy')).toBeVisible();
+  await page.goto(await link('Intro\n\n# Later section'));
+  await expect(titles).toHaveText(['Shared Markdown', 'Later section']);
+  await page.goto(await link('# First\n\n# Second'));
+  await expect(titles).toHaveText(['First', 'Second']);
+  await page.goto(await link('# Source', 'source'));
+  await expect(titles).toHaveText(['Shared Markdown']);
+});

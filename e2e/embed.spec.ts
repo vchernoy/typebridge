@@ -93,3 +93,9 @@ async function setText(page: Page, title: string, text: string): Promise<void> {
     area.dispatchEvent(new Event('input', { bubbles: true }));
   }, text);
 }
+
+test('a leading Markdown heading replaces the iframe heading (#468)', async ({ page }) => {
+  await page.goto(await link(markdown('# Published')));
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(['Published']);
+  await expect(page.locator('#embed-title')).toBeHidden();
+});
