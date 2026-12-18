@@ -279,6 +279,11 @@ values for this source yet, Share can still create a source-only link. Quiz
 attempt seeds are omitted from the numeric snapshot; the same checkbox also
 includes current quiz attempts (see [Quiz attempts](#quiz-attempts-327)).
 
+The snapshot covers numeric inputs, including independent numeric checkboxes.
+Multi-select lists and checkbox groups bound to arrays open with the author's
+defaults, even with **Include current parameters** checked. Share explains this
+for rendered documents that declare array inputs.
+
 Rendered shared pages restore accepted numeric inputs, including model-only inputs, from
 one versioned record keyed by the exact remembered shared item. Source, payload, authored
 defaults, editable documents and history stay unchanged. Local saves never write to

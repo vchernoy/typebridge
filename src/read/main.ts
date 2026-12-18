@@ -140,6 +140,7 @@ shareButton.addEventListener('click', () => {
   const accepted = live && inspectInputSnapshot({ version: 1, values: [...live.session.inputValues()] });
   const quiz = live && storedQuizState(live.quizState());
   void openShareDialog({ surface: () => ({ ...shared,
+    hasArrayInputs: !!live?.session.program.arrayInputs?.length,
     inputs: accepted && accepted.ok ? accepted.snapshot : undefined, quiz }),
     editLocked: !shared.edit,
     openedShort: openedShortFor(sharePayloadFromHash(hash)),
