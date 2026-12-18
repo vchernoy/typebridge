@@ -20,7 +20,7 @@ const PREVIEW_CHARS = 280;
 
 export type ShareDialogDeps = {
   /** Title (or the Untitled default) and text currently shown, like Export. */
-  surface: () => { title: string; text: string; format?: string; view?: ShareView; edit?: boolean; heading?: false; inputs?: InputSnapshot; quiz?: StoredQuizState };
+  surface: () => { title: string; text: string; format?: string; view?: ShareView; edit?: boolean; heading?: false; inputs?: InputSnapshot; hasArrayInputs?: boolean; quiz?: StoredQuizState };
   /** The site root links point to. */
   base: () => string;
   /** The signed-in account's short-link allowance (#435), in builds with accounts. */
@@ -403,10 +403,17 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   }
 
   // What the link contains comes first: parameters and reader options change it (#481).
-  if (snapshot && (!deps.explainMissingInputs || snapshot.values.length || quiz)) content.append(inputLabel, inputSummary);
+  if (snapshot && ((!deps.explainMissingInputs && !surface.hasArrayInputs) || snapshot.values.length || quiz)) content.append(inputLabel, inputSummary);
   else if (format === 'markdown' && deps.explainMissingInputs && !snapshot) {
     inputSummary.textContent = 'Current parameters are unavailable. Open Rendered view to load parameters before sharing.';
     content.append(inputSummary);
+  }
+  if (surface.hasArrayInputs) {
+    const note = document.createElement('p');
+    note.id = 'share-array-defaults';
+    note.textContent = 'Multi-select lists and checkbox groups that use arrays always open with their default selections.';
+    include.setAttribute('aria-describedby', note.id);
+    content.append(note);
   }
   content.append(readerOptions);
 

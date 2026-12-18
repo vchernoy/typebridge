@@ -162,3 +162,16 @@ function withoutWebAssembly(): void {
   const refuse = () => Promise.reject(new Error('WebAssembly blocked'));
   Object.assign(WebAssembly, { instantiate: refuse, instantiateStreaming: refuse, compile: refuse, compileStreaming: refuse });
 }
+
+test('array-only checkbox groups explain defaults without offering an empty snapshot', async ({ page }) => {
+  const text = '```calc\ninput extras = [5]\n```\n\n:::checkbox[Extras]{input=extras}\n::option[Lock]{value=5}\n::option[Basket]{value=10}\n:::';
+  const made = await encodeSharePayload({ title: 'Extras', text, format: 'markdown', view: 'rendered', edit: true });
+  if (!made.ok) throw new Error('Fixture refused');
+  await page.goto('/read.html#doc=' + made.payload);
+  await page.getByRole('checkbox', { name: 'Basket' }).check();
+  await page.locator('#read-share').click();
+  const dialog = page.getByRole('dialog', { name: 'Share link', exact: true });
+  await expect(dialog.locator('#share-array-defaults')).toBeVisible();
+  await expect(dialog.getByLabel('Include current parameters')).toHaveCount(0);
+  await expect(dialog.locator('#share-copy')).toBeEnabled();
+});
