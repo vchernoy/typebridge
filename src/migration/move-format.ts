@@ -1,10 +1,11 @@
+import type { InputValue } from '@vchernoy/calc';
 /**
  * Moving local data from the old address to typebridge.net (#426). Browsers keep documents and
  * settings per address, so the old page (served by vchernoy/typebridge-redirect) runs
  * `migration/source.js` to read them and hands them to `migrate.html` here, browser to browser.
  * This module is the shared format and its validation; nothing in it touches storage.
  */
-import { numericInputs } from '../editor/numeric-inputs';
+import { readerInputs } from '../editor/reader-values';
 import { SHARE_PAYLOAD_MAX_CHARS } from '../editor/share-link';
 
 /** The only address a move is accepted from. */
@@ -44,8 +45,8 @@ export const MAX_BACKUP_BYTES = 1024 * 1024 * 1024;
 const MAX_SETTING_CHARS = 100_000;
 const TITLE_MAX = 150;
 
-/** Saved values of a document's or received link's numeric inputs (the reader-state sidecar). */
-export type MovedInputs = [string, number][];
+/** Saved values of a document's or received link's reader inputs (the reader-state sidecar). */
+export type MovedInputs = [string, InputValue][];
 export type MovedDocument = { title: string; text: string; format: 'plain' | 'markdown'; private: boolean; updatedAt: number; inputs?: MovedInputs };
 export type MovedShared = { payload: string; inputs?: MovedInputs };
 export type MoveData = {
@@ -68,7 +69,7 @@ export type MoveSummary = { documents: number; skippedDocuments: number; shared:
 
 function inputsOf(value: unknown): MovedInputs | undefined {
   // Empty is kept: a saved "reset" differs from no saved values.
-  const inputs = value === undefined ? undefined : numericInputs(value);
+  const inputs = value === undefined ? undefined : readerInputs(value);
   return inputs ? [...inputs] : undefined;
 }
 

@@ -132,7 +132,7 @@ The [research design](adr/322-local-reader-state.md) proposes automatic local re
 separate reader-input sidecars, privacy/opt-out and deletion rules, and safe editable-copy
 reuse. It records current API limitations and the ordered #323–#326 acceptance matrix.
 The shared-library slice (#323) implements automatic remembering with an explicit opt-out;
-Shared rendered numeric inputs are persisted separately in #324 when permitted; editable-document numeric inputs are persisted separately in #326; quiz attempts are saved in the same records since #327 (see [SHARING.md](SHARING.md#quiz-attempts-327)).
+Shared rendered inputs are persisted separately in #324 when permitted; editable-document inputs are persisted separately in #326; quiz attempts are saved in the same records since #327 (see [SHARING.md](SHARING.md#quiz-attempts-327)).
 
 
 ### Received-link storage (#323)
@@ -148,7 +148,7 @@ library epoch so pending remembers cannot restore removed content. Reader operat
 connections in finally and close/invalidate on versionchange; editor collection actions
 reuse the core lifecycle-owned connection and never independently reopen it, using existing successful
 global-clear reload behavior. At that stage readerStates held only removal epoch metadata;
-numeric inputs (#324, #326) and quiz attempts (#327) were added to it later.
+inputs (#324, #326) and quiz attempts (#327) were added to it later.
 
 Removal and global Clear local data publish a content-free localStorage cancellation
 token before their write transaction or database deletion. Readers capture it before initial decoding (and explicit Remember captures a
@@ -164,7 +164,14 @@ proof before exact host selection (ADR #330). Protocol outcomes/warnings stay in
 source/history, recovery and renderer inputs are not rewritten by activation.
 
 
-Shared numeric input persistence is implemented by `editor/shared-input-state.ts` and
+Reader state (#543) uses `session.allInputValues()` in the editor, reader and Share.
+The pure `editor/reader-values.ts` validator bounds recursive data before serialization.
+The inner input snapshot and reader row keep version 1 for numbers and empty
+resets and use version 2 when any array or record is present. Existing outer
+codecs, CAS and privacy gates apply. ActiveMD owns validation against the
+current document. See [limits](SHARING.md#shared-reader-inputs-324).
+
+Shared input persistence is implemented by `editor/shared-input-state.ts` and
 `read/shared-inputs.ts`. It reuses database v7's readerStates store (`shared:<item-id>`),
 requires the original immutable item in the same transaction, and checks the existing
 removal token plus successful current preference reads around writes. Revision CAS orders
@@ -175,19 +182,19 @@ Subscriptions, timers, channels and DB connections are ended with each reader ge
 See SHARING.md for limits, conflicts and best-effort flush/durability behavior.
 
 
-### Editable numeric reader state (#326)
+### Editable reader state (#326)
 
-`readerStates` stores `editable:<document ID>` numeric records using the same bounded envelope as shared inputs (256 finite pairs, 64 KiB). Source/title/history/revision and share/export payloads are untouched. Each editor caches at most 100 document snapshots in memory across Preview remounts; current runtime names/types/ranges validate restored values before the connected hidden stage is revealed. A full editor reload starts a fresh cache. Source punctuation and title changes do not invalidate ordinary inputs. Removed or incompatible inputs are skipped.
+`readerStates` stores `editable:<document ID>` records using the same bounded envelope as shared inputs (256 pairs, 64 KiB). Source/title/history/revision and share/export payloads are untouched. Each editor caches at most 100 document snapshots in memory across Preview remounts; current runtime names/types/ranges validate restored values before the connected hidden stage is revealed. A full editor reload starts a fresh cache. Source punctuation and title changes do not invalidate ordinary inputs. Removed or incompatible inputs are skipped.
 
-Only saved, public documents may have sidecars. Each write checks document existence/private flag and input-policy generation in the same readwrite transaction, then uses whole-snapshot numeric-state revision CAS. Rendered windows, including source-read-only/comparison windows, have an independent input-edit capability and never acquire or alter source editing ownership to save inputs. Source and numeric state can be edited through different windows of the same document; source/history saves do not rewrite sidecars. Concurrent numeric writers preserve local controls and require explicit conflict resolution instead of silent stale overwrite. The memory cache retains the CAS base belonging to its snapshot across remounts and ownership handoff; reopening storage never rebases pending values. A newer baseline enters explicit conflict without a write. A pending snapshot’s base advances only after its successful commit; explicit Load saved inputs discards the pending snapshot and reads a new baseline. Clean caches may refresh values and baseline together on remount. Conflict remains visible across remounts and local reset. Reset retains its empty-snapshot intent if interrupted, and commits with a new revision. Document deletion (including Clear saved data and Autosave Delete) removes its sidecar in the same transaction; global clear deletes the database.
+Only saved, public documents may have sidecars. Each write checks document existence/private flag and input-policy generation in the same readwrite transaction, then uses whole-snapshot input-state revision CAS. Rendered windows, including source-read-only/comparison windows, have an independent input-edit capability and never acquire or alter source editing ownership to save inputs. Source and input state can be edited through different windows of the same document; source/history saves do not rewrite sidecars. Concurrent input writers preserve local controls and require explicit conflict resolution instead of silent stale overwrite. The memory cache retains the CAS base belonging to its snapshot across remounts and ownership handoff; reopening storage never rebases pending values. A newer baseline enters explicit conflict without a write. A pending snapshot’s base advances only after its successful commit; explicit Load saved inputs discards the pending snapshot and reads a new baseline. Clean caches may refresh values and baseline together on remount. Conflict remains visible across remounts and local reset. Reset retains its empty-snapshot intent if interrupted, and commits with a new revision. Document deletion (including Clear saved data and Autosave Delete) removes its sidecar in the same transaction; global clear deletes the database.
 
-500 ms saves are best effort; wait for Inputs saved on this device before leaving. View remounts retain pending changes in memory. Navigation cancels stale mounts and writes; their pending values cannot target another ID. Private/Autosave-off values stay in memory. Privacy or failed preference proof permanently freezes the cached document's writing for this editor session, including after re-enabling; reload the editor to restore the prior public baseline and rearm permitted writes. Storage load has a two-second deadline; timeout, incompatible state or write failure leaves inputs usable in memory. No source recovery/journal stores contain numeric reader state.
+500 ms saves are best effort; wait for Inputs saved on this device before leaving. View remounts retain pending changes in memory. Navigation cancels stale mounts and writes; their pending values cannot target another ID. Private/Autosave-off values stay in memory. Privacy or failed preference proof permanently freezes the cached document's writing for this editor session, including after re-enabling; reload the editor to restore the prior public baseline and rearm permitted writes. Storage load has a two-second deadline; timeout, incompatible state or write failure leaves inputs usable in memory. No source recovery/journal stores contain reader state.
 
 ### Quiz attempts (#327)
 
 The same `editable:`/`shared:` row carries an optional `quiz` field: ActiveMD's `QuizState` (version 1) with Not started groups left out, bounded by `editor/quiz-state.ts` (pure: 64 groups, 64 KiB UTF-8, known statuses; ActiveMD re-validates everything on restore). It shares the row's revision CAS, privacy/epoch gates, 500 ms debounce, conflict handling, reset and deletion, so no new store, key or lifecycle exists. `view/active-renderer.ts` passes the saved state to `mount({ quizState })` and installs one `onQuizState` listener that the input controllers (`view/editable-inputs.ts`, `read/shared-inputs.ts`) bind with the inputs. Older rows without `quiz` load as before; an invalid `quiz` field is dropped without discarding the row's inputs. Older builds ignore the field but a write from them drops it. When mount validation prunes a saved attempt (including after removing the quiz), the controllers queue the mounted state through the same write gates, so restoring the old source cannot resurrect a discarded attempt after that save.
 
-Each attachment owns the shared numeric-state panel only while its stop callback is current. Late prepare completion, timeout and destroy cannot hide or update a newer attachment’s controls.
+Each attachment owns the shared input-state panel only while its stop callback is current. Late prepare completion, timeout and destroy cannot hide or update a newer attachment’s controls.
 
 Ordinary Edit/Rendered cancellation retires the attachment, pending load and subscriptions without freezing cached permissions. Privacy, failed preference proof, active storage timeout and actual storage failure use a separate permanent freeze path. Cancelled read completions cannot freeze a replacement using the same document cache.
 

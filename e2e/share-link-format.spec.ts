@@ -17,7 +17,7 @@ const moduleScript = async (): Promise<string> => {
   if (!chunk || chunk.type !== 'chunk') throw new Error('No codec fixture');
   return script = chunk.code;
 };
-const DOCUMENT: SharedDocument = { title: 'Письмо 🙂', text: 'Привет, мир!\nЁлка — é 👩‍💻\tконец', format: 'plain', view: 'source', edit: true };
+const DOCUMENT = { title: 'Письмо 🙂', text: 'Привет, мир!\nЁлка — é 👩‍💻\tконец', format: 'plain', view: 'source', edit: true } satisfies SharedDocument;
 /** Made by Node's CompressionStream from DOCUMENT. */
 const GOLDEN = '1.HcxBCoJAFAbgq0xvPSfwLG6kXjBgGvasIILRRatcFG1azbpdBIKoeYIW_1zBE3iEqPUH34HESMwUEBwaX_gzegxqcveSNAnv5U_eosELtS-1Qo_G21mYoECHFk812pviT6Emd3mMtprctQsFLQa8UfsTaVqm2Sr6Ves4Mglp2hreUUCbNM_mTJp4YYQCyXI-fgE';
 
@@ -39,7 +39,7 @@ test('share link payloads decode the same in Node and in this browser', async ({
 
 for (const values of [[], [['x', 7], ['seed', 0], ['__proto__', 5]]] as [string, number][][]) {
   test(`snapshot codec opt-in cross-engine vector with ${values.length} inputs`, async ({ page }) => {
-    const document: SharedDocument = { ...DOCUMENT, format: 'markdown', inputs: { version: 1, values } };
+    const document = { ...DOCUMENT, format: 'markdown', inputs: { version: 1, values } } satisfies SharedDocument;
     const made = await encodeSharePayload(document, { inputSnapshots: true });
     if (!made.ok) throw new Error('Node fixture refused');
     const requests: string[] = []; page.on('request', request => requests.push(request.url()));

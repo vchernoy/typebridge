@@ -1,4 +1,4 @@
-import { inputRecord } from './numeric-inputs';
+import { inputRecord } from './reader-values';
 import type { InputSnapshot } from './input-snapshot';
 import { sameSharedCopy, type SharedCopyFields } from './shared-copy';
 import { documentFields, sameFields, type DocumentFields, type DocumentFieldsInput } from './document-fields';
@@ -295,7 +295,7 @@ export async function reuseOrCreateSharedCopy(
     assertCurrent();
     if (initialInputs?.values.length) {
       const id = 'editable:' + draft.id;
-      const row = inputRecord({ id, version: 1, revision: 1, inputs: initialInputs.values }, id);
+      const row = inputRecord({ id, version: initialInputs.version, revision: 1, inputs: initialInputs.values }, id);
       if (!row) throw new Error('Copy inputs exceed local storage limits');
       await request(tx.objectStore('readerStates').add(row));
       assertCurrent();

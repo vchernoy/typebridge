@@ -2,7 +2,7 @@
 import { renderActive } from '@vchernoy/remark-active';
 import { mount } from '@vchernoy/active-runtime';
 import katex from 'katex';
-import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
+import { captureInputs, inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
 
 /** Apply supported model/control validation without mounting a visible document or touching storage. */
 export function compatibleInputSnapshot(source: string, locale: string, candidate: unknown): InputSnapshot | undefined {
@@ -15,7 +15,7 @@ export function compatibleInputSnapshot(source: string, locale: string, candidat
   root.innerHTML = rendered.html;
   const live = mount(root, { locale, initialInputs: new Map(checked.snapshot.values), loadKatex: async () => katex });
   try {
-    const accepted = inspectInputSnapshot({ version: 1, values: [...live.session.inputValues()] });
+    const accepted = captureInputs(live.session.allInputValues());
     return accepted.ok ? accepted.snapshot : undefined;
   } finally { live.destroy(); }
 }

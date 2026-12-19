@@ -681,3 +681,29 @@ test('a Never preview link is not extended when the record kept before the exten
   const saved = await savedRecords(page);
   expect(saved.map((item) => [item.expiresAt, item.expiryUnconfirmed])).toEqual([[row.meta.expiresAt, undefined]]);
 });
+
+test('encrypted short links carry only opted-in structured parameters', async ({ page, context }) => {
+  await serveApi(context);
+  await page.goto('/editor.html');
+  const editor = page.locator('#editor');
+  await expect(editor).toBeEnabled();
+  await editor.fill('```calc\ninput pt = {x: 1, y: 2}\ntotal = pt.x + pt.y\n```\n\n::button[Move]{apply="{pt: {x: 4, y: 5}}"}\n\n:value[total]');
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#document-format').selectOption('markdown');
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#document-view-preview').click();
+  await page.locator('#rendered-document').getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(page.locator('#rendered-document output')).toHaveText('9');
+  await expect(page.locator('#editable-input-status')).toHaveText('Inputs saved on this device.');
+  await page.locator('#share-open').click();
+  await dialog(page).getByLabel('Include current parameters').check();
+  await expect(page.locator('#share-copy')).toBeEnabled();
+  const link = await makeShortLink(page);
+  const reader = await context.newPage();
+  await reader.goto(link);
+  await expect(reader.locator('#read-text output')).toHaveText('9');
+  await reader.locator('#reader-input-reset').click();
+  await expect(reader.locator('#read-text output')).toHaveText('3');
+  await page.reload();
+  await expect(page.locator('#rendered-document output')).toHaveText('9');
+});

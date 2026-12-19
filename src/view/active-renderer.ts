@@ -1,3 +1,4 @@
+import type { InputValue } from '@vchernoy/calc';
 /** Loaded only for Rendered Markdown, on either editor or shared reading page. */
 import { renderActive } from '@vchernoy/remark-active';
 import katex from 'katex';
@@ -12,7 +13,7 @@ import { fitFractionFences } from './math-fences';
  * `quizState` restores saved or shared quiz attempts (#327); ActiveMD treats it as untrusted and drops
  * groups whose fingerprint no longer matches. `onQuizState` installs the one listener for later changes.
  */
-export function renderDocument(root: HTMLElement, text: string, locale: string, initialInputs?: ReadonlyMap<string, number>, quizState?: unknown) {
+export function renderDocument(root: HTMLElement, text: string, locale: string, initialInputs?: ReadonlyMap<string, InputValue>, quizState?: unknown) {
   // Quizzes (ActiveMD 0.7.0): question groups render as controls; the answers stay in the
   // returned manifest, which goes straight to the runtime and never into the HTML.
   const result = renderActive(text, { locale, quizManifest: true });

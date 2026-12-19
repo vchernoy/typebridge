@@ -267,7 +267,7 @@ test('a stale public view observing a private row cannot rearm cached inputs aft
   expect(await states(page)).toEqual([]);await expect(status(page)).toContainText('temporary');
 });
 
-test('Share explains array defaults in the editor and reader, but only for the matching source', async ({ page }) => {
+test('Share preserves a mixed numeric and multi-select snapshot for the matching source', async ({ page }) => {
   await makeDocument(page);
   const mixed = source + '\n```calc\ninput extras = [5]\n```\n\n:::select[Extras]{input=extras multiple size=2}\n::option[Lock]{value=5}\n::option[Basket]{value=10}\n:::';
   await page.locator('#editor').fill(mixed);
@@ -278,9 +278,9 @@ test('Share explains array defaults in the editor and reader, but only for the m
   const dialog = page.getByRole('dialog', { name: 'Share link', exact: true });
   const notice = dialog.getByText(/Multi-select lists and checkbox groups.*default selections/);
   const include = dialog.getByLabel('Include current parameters');
-  await expect(notice).toBeVisible();
+  await expect(notice).toHaveCount(0);
   await include.check();
-  await expect(include).toHaveAccessibleDescription(/default selections/);
+  await expect(include).toBeChecked();
   await expect(dialog.locator('#share-copy')).toBeEnabled();
   const link = await dialog.locator('#share-url').inputValue();
   await page.keyboard.press('Escape');
@@ -292,9 +292,9 @@ test('Share explains array defaults in the editor and reader, but only for the m
   await page.keyboard.press('Escape');
   await page.goto(link);
   await expect(page.locator('#read-text input')).toHaveValue('7');
-  await expect(page.locator('#read-text select[multiple]')).toHaveValues(['5']);
+  await expect(page.locator('#read-text select[multiple]')).toHaveValues(['10']);
   await page.locator('#read-share').click();
-  await expect(notice).toBeVisible();
+  await expect(notice).toHaveCount(0);
 });
 
 test('editor shares a fixed input snapshot and Edit initializes only new copies', async ({ page, browser }) => {

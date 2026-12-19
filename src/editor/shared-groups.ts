@@ -48,7 +48,7 @@ export function searchSharedGroups(groups: readonly SharedGroup[], query: string
     const variants = wholeGroup ? group.variants : group.variants.filter(({ document }) => {
       const pairs = document.inputs?.values ?? [];
       return matches(sharedVariantHints(document)) || (pairs.length === 0 && matches('Authored defaults'))
-        || pairs.some(([name, value]) => matches(name) || matches(String(value)) || matches(`${name} = ${value}`));
+        || pairs.some(([name, value]) => matches(name) || matches(JSON.stringify(value)) || matches(`${name} = ${JSON.stringify(value)}`));
     });
     return variants.length ? [{ group, variants }] : [];
   });

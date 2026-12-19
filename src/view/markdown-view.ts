@@ -26,7 +26,7 @@ export function setupMarkdownView(deps: {
   let generation = 0;
   let previous = '';
   let live: ReturnType<typeof import('./active-renderer').renderDocument> | undefined;
-  let acceptedSource: { id: string; text: string; hasArrayInputs: boolean; quizSeeds: ReadonlySet<string | undefined> } | undefined;
+  let acceptedSource: { id: string; text: string; quizSeeds: ReadonlySet<string | undefined> } | undefined;
   let pageActive = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stop = (): void => { generation++; clearTimeout(timer); attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; };
@@ -50,7 +50,7 @@ export function setupMarkdownView(deps: {
       live = renderDocument(stage, text, navigator.language, prepared.initialInputs, prepared.initialQuiz);
       await live.settled();
       if (generation !== started) return;
-      prepared.bind(live); acceptedSource = { id: documentId, text, hasArrayInputs: !!live.session.program.arrayInputs?.length, quizSeeds: live.quizSeeds }; stage.style.removeProperty('visibility');
+      prepared.bind(live); acceptedSource = { id: documentId, text, quizSeeds: live.quizSeeds }; stage.style.removeProperty('visibility');
       // WebKit can retain focus on the now-hidden Load button during remount.
       // Return it to Reset, but preserve an explicit move to another control.
       const load = document.querySelector<HTMLButtonElement>('#editable-input-load');
@@ -114,7 +114,6 @@ export function setupMarkdownView(deps: {
     if (pageActive && documentFormat(draft) === 'markdown' && acceptedSource?.id === draft.id && acceptedSource.text === deps.text()) return acceptedSource;
   }
   return { sync, edit,
-    hasArrayInputs: () => currentSource()?.hasArrayInputs,
     /** Only share values accepted against this exact document and source. */
     captureInputs() {
       const source = currentSource();

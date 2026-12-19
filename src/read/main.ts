@@ -1,7 +1,7 @@
 import { openShareDialog } from '../ui/share-dialog';
 import { openedShortFor } from '../editor/short-link';
 import { readerShortLinkAccount } from './short-link-account';
-import { inspectInputSnapshot } from '../editor/input-snapshot';
+import { captureInputs } from '../editor/input-snapshot';
 import { storedQuizState } from '../editor/quiz-state';
 import { prepareSharedInputs } from './shared-inputs';
 import { setupSharedEdit } from './edit-shared';
@@ -137,10 +137,9 @@ shareButton.addEventListener('click', () => {
   const generation = viewGeneration;
   const hash = location.hash;
   const shared = currentShared;
-  const accepted = live && inspectInputSnapshot({ version: 1, values: [...live.session.inputValues()] });
+  const accepted = live && captureInputs(live.session.allInputValues());
   const quiz = live && storedQuizState(live.quizState());
   void openShareDialog({ surface: () => ({ ...shared,
-    hasArrayInputs: !!live?.session.program.arrayInputs?.length,
     inputs: accepted && accepted.ok ? accepted.snapshot : undefined, quiz }),
     editLocked: !shared.edit,
     openedShort: openedShortFor(sharePayloadFromHash(hash)),

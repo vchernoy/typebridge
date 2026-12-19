@@ -163,7 +163,7 @@ function withoutWebAssembly(): void {
   Object.assign(WebAssembly, { instantiate: refuse, instantiateStreaming: refuse, compile: refuse, compileStreaming: refuse });
 }
 
-test('array-only checkbox groups explain defaults without offering an empty snapshot', async ({ page }) => {
+test('array-only checkbox changes survive save, reshare, clean recipient and reset', async ({ page, browser }) => {
   const text = '```calc\ninput extras = [5]\n```\n\n:::checkbox[Extras]{input=extras}\n::option[Lock]{value=5}\n::option[Basket]{value=10}\n:::';
   const made = await encodeSharePayload({ title: 'Extras', text, format: 'markdown', view: 'rendered', edit: true });
   if (!made.ok) throw new Error('Fixture refused');
@@ -171,7 +171,22 @@ test('array-only checkbox groups explain defaults without offering an empty snap
   await page.getByRole('checkbox', { name: 'Basket' }).check();
   await page.locator('#read-share').click();
   const dialog = page.getByRole('dialog', { name: 'Share link', exact: true });
-  await expect(dialog.locator('#share-array-defaults')).toBeVisible();
-  await expect(dialog.getByLabel('Include current parameters')).toHaveCount(0);
+  await dialog.getByLabel('Include current parameters').check();
   await expect(dialog.locator('#share-copy')).toBeEnabled();
+  const link = await dialog.locator('#share-url').inputValue();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#reader-input-status')).toContainText('Inputs saved');
+  await page.reload();
+  await expect(page.getByRole('checkbox', { name: 'Basket' })).toBeChecked();
+  const recipient = await browser.newPage();
+  try {
+    await recipient.goto(link);
+    const basket = recipient.getByRole('checkbox', { name: 'Basket' });
+    await expect(basket).toBeChecked();
+    await recipient.locator('#reader-input-reset').click();
+    await expect(basket).not.toBeChecked();
+    await expect(recipient.locator('#reader-input-status')).toContainText('Inputs saved');
+    await recipient.reload();
+    await expect(basket).not.toBeChecked();
+  } finally { await recipient.close(); }
 });
