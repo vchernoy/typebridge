@@ -61,3 +61,15 @@ describe('quiz attempts in snapshot links (#327)', () => {
     expect(parseSharedDocument({ ...withInputs, quiz })).toEqual(base);
   });
 });
+
+it('round-trips typed parameters through both link codecs and preserves the capability gate', async () => {
+  const document: SharedDocument = { ...base, inputs: { version: 2, values: [
+    ['weights', [3, 1, 3]], ['p', { x: 1, nested: { y: 2 } }], ['count', 0],
+  ] } };
+  for (const compact of [false, true]) {
+    const encoded = await encodeSharePayload(document, { ...options, compact });
+    if (!encoded.ok) throw new Error('Fixture refused');
+    expect(await decodeSharePayload(encoded.payload)).toEqual({ ok: false, reason: 'version' });
+    expect(await decodeSharePayload(encoded.payload, options)).toEqual({ ok: true, document, knownFormat: true });
+  }
+});

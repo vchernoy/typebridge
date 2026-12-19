@@ -1,5 +1,5 @@
 /** Explicit saved-value choice only; never a substitute for accepted current memory. */
-import { inputRecord } from './numeric-inputs';
+import { inputRecord } from './reader-values';
 import { inspectInputSnapshot, type InputSnapshot } from './input-snapshot';
 import type { StoredDraft } from './indexeddb';
 export type SavedInputBaseline = { kind: 'saved'; snapshot: InputSnapshot; documentRevision: number; inputRevision: number };
@@ -33,7 +33,7 @@ export async function readSavedInputBaseline(db: IDBDatabase, documentId: string
     if (draft.inputEpoch !== undefined && (typeof draft.inputEpoch !== 'string' || !draft.inputEpoch || draft.inputEpoch.length > 128)) return;
     const saved = inputRecord(raw, 'editable:' + documentId);
     if (!saved) return;
-    const checked = inspectInputSnapshot({ version: 1, values: saved.inputs });
+    const checked = inspectInputSnapshot({ version: saved.version, values: saved.inputs });
     return checked.ok ? { kind: 'saved', snapshot: checked.snapshot, documentRevision: draft.revision, inputRevision: saved.revision } : undefined;
   } catch { return; /* Failed proof leaves source-only sharing available. */ }
   finally { clearTimeout(deadline); }

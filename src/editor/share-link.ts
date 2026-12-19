@@ -8,7 +8,7 @@ import { storedQuizState, type StoredQuizState } from './quiz-state';
  * The opt-in compact `3.` codec (#421) packs the JSON with one byte per Cyrillic letter and
  * compresses it with brotli: about a quarter shorter. Its encoder and decoder load on demand.
  *
- * Default calls carry title, text, format and presentation hints. Explicit numeric
+ * Default calls carry title, text, format and presentation hints. Explicit snapshot
  * capability is used by routes with supported snapshot initialization. Undo
  * history and settings stay local. Decoding treats every link as untrusted input: it enforces
  * size limits before and during decompression and validates the shape. A format this build
@@ -17,7 +17,7 @@ import { storedQuizState, type StoredQuizState } from './quiz-state';
 
 /** Format of the current payload, written as the fragment's prefix. */
 export const SHARE_LINK_VERSION = 1;
-/** Numeric-snapshot wire version; routes must explicitly support initialization. */
+/** Input-snapshot wire version; routes must explicitly support initialization. */
 export const SNAPSHOT_SHARE_LINK_VERSION = 2;
 /** Compact wire version (#421): packed text bytes, brotli, base64url; inputs optional. */
 export const COMPACT_SHARE_LINK_VERSION = 3;
@@ -53,7 +53,7 @@ export type SharedDocument = {
   edit: boolean;
   /** False hides the visible page title; omitted means shown (old-link default). */
   heading?: false;
-  /** Numeric snapshot; requires explicit inputSnapshots capability. */
+  /** Input snapshot; requires explicit inputSnapshots capability. */
   inputs?: InputSnapshot;
   /**
    * Quiz attempts (#327), carried only beside `inputs`. Optional and ignored by older builds, so
@@ -185,7 +185,7 @@ export function shareLinkLength(url: string): 'ok' | 'long' {
   return url.length > SHARE_LINK_WARN_CHARS ? 'long' : 'ok';
 }
 
-/** Validate legacy document fields; only the version/capability decoder interprets numeric inputs. */
+/** Validate legacy document fields; only the version/capability decoder interprets reader inputs. */
 export function parseSharedDocument(value: unknown): SharedDocument | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;

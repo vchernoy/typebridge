@@ -1,5 +1,7 @@
 # Shared numeric snapshots (#349)
 
+Update (#543). The [current snapshot contract](../SHARING.md#shared-reader-inputs-324) also covers arrays and records in the version 2 inner envelope. Numeric snapshots retain version 1.
+
 Status: editor Share supports explicit inclusion from accepted memory, and public
 new copies initialize their separate numeric state from the link. Private
 session offers a source-only copy after confirmation. Source-only editor

@@ -100,7 +100,7 @@ export function setupSharedLibrary(database: () => IDBDatabase | undefined): { r
     link.setAttribute('aria-label', title + (singleton ? '' : ', received link ' + ordinal) + ' (shared, opens a new tab)');
     const description = document.createElement('p'); description.className = 'shared-description';
     // Summaries use immutable incoming intent, never recipient-local sidecar values.
-    description.textContent = (doc.inputs?.values.length ? doc.inputs.values.slice(0, 2).map(([name, value]) => `${name} = ${value}`).join(' · ') + (doc.inputs.values.length > 2 ? ` · +${doc.inputs.values.length - 2} parameters` : '') : 'Authored defaults') + ' · ' + sharedVariantHints(doc);
+    description.textContent = (doc.inputs?.values.length ? doc.inputs.values.slice(0, 2).map(([name, value]) => `${name} = ${JSON.stringify(value).slice(0, 80)}`).join(' · ') + (doc.inputs.values.length > 2 ? ` · +${doc.inputs.values.length - 2} parameters` : '') : 'Authored defaults') + ' · ' + sharedVariantHints(doc);
     if (singleton) description.textContent += ' · ' + format(group.format);
     li.append(link, description, actions(item, title, group, singleton ? undefined : ordinal)); return li;
   }

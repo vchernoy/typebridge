@@ -189,11 +189,11 @@ title, the image is public.
 
 ## Reading page
 
-`/#doc=…` forwards to `/read.html#doc=…`; the fragment stays in the browser. Pasting a share link into a tab that already shows TypeBridge at `/` forwards too, since only the fragment changes. The page shows the title and document, with **Share** (the primary action) and, when the sender allowed editing, an **Edit** link drawn as a secondary button, top right and kept in view while scrolling, and **Written with TypeBridge** below the document. It honors the sender’s source/rendered view choice without a reading toolbar. Source presentation preserves the text, line breaks and spaces as written. Rendered Markdown dynamically loads active-md and inserts only its sanitized output, with KaTeX `trust: false` and MathML output. Raw HTML is dropped, dangerous links are filtered, and remote images are links that require a click. If rendering fails, the page automatically shows the source with a notice. Accepted numeric inputs can be saved in a separate local record. Local saves leave source and existing links unchanged. You can explicitly include a snapshot of accepted inputs in a new link. See [Shared reader inputs](#shared-reader-inputs-324). Editable Preview inputs are stored separately when permitted, as described below. Only `{{…}}` placeholders inside math and `:value[…]` bindings are live; typed-in numbers stay as written, including numbers in a second `aligned` block. For example, `{{final | fixed:2}}` updates with the same formatting as `:value[final]{format=fixed:2}`. It opens offline once TypeBridge itself (`/` or the editor) has been opened in that browser, which installs offline support; the reading page does not install it, so opening only share links does not.
+`/#doc=…` forwards to `/read.html#doc=…`; the fragment stays in the browser. Pasting a share link into a tab that already shows TypeBridge at `/` forwards too, since only the fragment changes. The page shows the title and document, with **Share** (the primary action) and, when the sender allowed editing, an **Edit** link drawn as a secondary button, top right and kept in view while scrolling, and **Written with TypeBridge** below the document. It honors the sender’s source/rendered view choice without a reading toolbar. Source presentation preserves the text, line breaks and spaces as written. Rendered Markdown dynamically loads active-md and inserts only its sanitized output, with KaTeX `trust: false` and MathML output. Raw HTML is dropped, dangerous links are filtered, and remote images are links that require a click. If rendering fails, the page automatically shows the source with a notice. Accepted inputs can be saved in a separate local record. Local saves leave source and existing links unchanged. You can explicitly include a snapshot of accepted inputs in a new link. See [Shared reader inputs](#shared-reader-inputs-324). Editable Preview inputs are stored separately when permitted, as described below. Only `{{…}}` placeholders inside math and `:value[…]` bindings are live; typed-in numbers stay as written, including numbers in a second `aligned` block. For example, `{{final | fixed:2}}` updates with the same formatting as `:value[final]{format=fixed:2}`. It opens offline once TypeBridge itself (`/` or the editor) has been opened in that browser, which installs offline support; the reading page does not install it, so opening only share links does not.
 
 Markdown titles typeset inline `$…$` in the visible page heading, including with a source body. Titles do not interpret Markdown or live `{{…}}` bindings; display fences and invalid TeX remain plain text. The browser tab, title input, Documents list, share preview and export names keep the original plain title, with the same 150-character limit. Plain documents are unchanged.
 
-- **Valid received links are remembered locally by default** in Documents → Shared with me, separately from editable drafts. The Local shared library disclosure on the reader explains this and offers the same remembering preference as Settings. Private session or opt-out prevents automatic content writes; failed preference reads deny writes. Existing items remain until removed. Re-enabling does not save this page retroactively: use Remember explicitly or reopen in a fresh page. Accepted shared-reader numeric inputs are saved separately when permitted (see below).
+- **Valid received links are remembered locally by default** in Documents → Shared with me, separately from editable drafts. The Local shared library disclosure on the reader explains this and offers the same remembering preference as Settings. Private session or opt-out prevents automatic content writes; failed preference reads deny writes. Existing items remain until removed. Re-enabling does not save this page retroactively: use Remember explicitly or reopen in a fresh page. Accepted shared-reader inputs are saved separately when permitted (see below).
 - **Edit** (shown unless the sender turned it off) can select an exact clean existing editor after fresh owner/source/privacy/lock checks. It leaves the shared page open and preserves current calc inputs on both surfaces. The status says to switch to the existing TypeBridge window if the browser did not bring its tab forward. No source, history or backups are changed.
 - If no activation commit was sent, or the owner confirms non-activation, Edit uses the atomic safe-copy fallback: reuse an exact unowned match or save a new document. Private/owned/recovery candidates and unapplied changes stay ineligible in that fallback. Recovery inspection is a conservative localStorage/own-sessionStorage snapshot, not an atomic cross-storage guarantee; unreadable storage disables reuse, and no backup is deleted. Unowned matches use lexical document ID order. It opens `/?open=<id>` and reports whether an existing document was opened or a new copy saved; at the four-window cap the copy is saved with guidance to open it from Documents after closing a window.
 - **An unknown activation result never automatically creates a copy.** Edit stays disabled for that unresolved action; **Check status** asks about the same activation without retrying it. **Create new copy** warns that the existing document may already be open and asks for confirmation before making a separate copy. Late old replies cannot change that new action. Hash/navigation/privacy/clear changes cancel pending work; a restored page keeps an unresolved warning in memory, with Check status disabled if its old transport was abandoned. Protocol state is not saved across a full reload. Sender-disabled Edit does not probe or create anything.
@@ -219,7 +219,7 @@ The [research design](adr/322-local-reader-state.md) proposes automatic local re
 separate reader-input sidecars, privacy/opt-out and deletion rules, and safe editable-copy
 reuse. It records current API limitations and the ordered #323–#326 acceptance matrix.
 The shared-library slice (#323) implements automatic remembering with an explicit opt-out;
-Shared rendered numeric inputs are persisted separately in #324 when permitted; editable-document numeric inputs are persisted separately in #326; quiz attempts are saved in the same records since #327 (see [Quiz attempts](#quiz-attempts-327)).
+Shared rendered inputs are persisted separately in #324 when permitted; editable-document inputs are persisted separately in #326; quiz attempts are saved in the same records since #327 (see [Quiz attempts](#quiz-attempts-327)).
 
 
 ## Local Shared with me library (#323)
@@ -270,21 +270,32 @@ no document identity or content and may survive content erasure.
 
 The [snapshot contract](adr/349-shared-input-snapshots.md) covers compatibility,
 initialization, reset and copy/privacy boundaries. The shared reader can already
-include accepted numeric inputs through [Re-share current parameters](#re-share-current-parameters-372).
+include accepted inputs through [Re-share current parameters](#re-share-current-parameters-372).
 In the editor, open Rendered view to load the current inputs, then choose Share and
 check **Include current parameters**. The option starts unchecked. It uses the
 accepted values for the exact source at the time you open Share, including when
 you return to Edit without changing the source. If the editor has no accepted
 values for this source yet, Share can still create a source-only link. Quiz
-attempt seeds are omitted from the numeric snapshot; the same checkbox also
+attempt seeds are omitted from the input snapshot; the same checkbox also
 includes current quiz attempts (see [Quiz attempts](#quiz-attempts-327)).
 
-The snapshot covers numeric inputs, including independent numeric checkboxes.
-Multi-select lists and checkbox groups bound to arrays open with the author's
-defaults, even with **Include current parameters** checked. Share explains this
-for rendered documents that declare array inputs.
+The snapshot includes accepted numbers, checkbox groups, multiple selects,
+ordered arrays and records, including inputs updated by buttons. A fresh reader
+gets the checked selections and computed scenario when the sender opts in.
+Unchecked links start with authored defaults. Both full links and encrypted
+short links use this same snapshot. Old numeric links still work. Older builds
+that do not support structured snapshots cannot open links containing them.
+The installed ActiveMD version determines which input shapes a document can declare.
 
-Rendered shared pages restore accepted numeric inputs, including model-only inputs, from
+The inner snapshot and stored row use version 1 for numeric values and empty
+resets, version 2 for any structured value. The link prefix stays unchanged.
+Each array allows 256 elements, with 2,000 array slots across the snapshot.
+Nested values are limited to 32 levels, 8,192 nodes and 256 fields per record.
+All leaves must be finite numbers. The host preserves order and repeated items.
+ActiveMD rechecks input shapes, ranges and available options during restore.
+A saved number for a field now declared as an array is skipped.
+
+Rendered shared pages restore accepted inputs, including model-only inputs, from
 one versioned record keyed by the exact remembered shared item. Source, payload, authored
 defaults, editable documents and history stay unchanged. Local saves never write to
 the URL. Readers can explicitly include the current values when creating a new link.
@@ -299,7 +310,7 @@ saving; re-enabling does not retroactively save its private values. Reopen to st
 allowed mount. Existing saved values remain until reset, item removal or global clear.
 
 Only accepted model snapshots are saved, after 500 ms debounce. Invalid control text is
-never persisted. Each record permits 256 finite numeric pairs, 128-character names and
+never persisted. Each record permits 256 name/value pairs, 128-character names and
 64 KiB UTF-8; the 100-item library bounds shared sidecars to at most 6.25 MiB. Oversize,
 quota and other failures leave current values usable in memory. Hidden-page flushing is best effort; navigation/destroy cancels queued work.
 Closing, reloading or crashing before a transaction completes can lose recent changes;
@@ -316,13 +327,13 @@ and reloads them through the existing clear lifecycle. No tombstones outlive rem
 
 ## Editable rendered inputs (#326)
 
-Each saved editable document has its own local numeric input state, separate from source, history and shared links. Switching Edit/Rendered, remounting after source edits and reopening restores compatible input names and current ranges. Two documents with identical Markdown remain independent. Plain documents still load no renderer.
+Each saved editable document has its own local input state, separate from source, history and shared links. Switching Edit/Rendered, remounting after source edits and reopening restores compatible input names and current ranges. Two documents with identical Markdown remain independent. Plain documents still load no renderer.
 
 Autosave-off/private and unsaved documents keep inputs in memory. Any permitted Rendered window can save the document’s inputs, including a comparison window or a window where source is read-only because another window edits it. This does not acquire source ownership or change source/title/history. Concurrent input edits use independent revisions and explicit conflict resolution. Privacy or preference-read failure freezes that editor's cached state even after re-enabling: reload to resume permitted saving from the public baseline. Storage failure leaves the current inputs usable. Wait for Inputs saved on this device before leaving; rapid navigation or a crash can lose the latest changes. Reset inputs to defaults clears the sidecar, quiz attempts included; deleting/clearing a document removes it too. Quiz attempts are saved in the same sidecar (see [Quiz attempts](#quiz-attempts-327)).
 
 ## Quiz attempts (#327)
 
-Rendered documents remember each quiz group's attempt with the numeric inputs: Not started,
+Rendered documents remember each quiz group's attempt with the inputs: Not started,
 a started draft (the drawn numbers, choice order and answers typed so far, including unfinished
 text such as `1.`) or a checked attempt (the same numbers, answers, feedback and score). The
 state comes from ActiveMD's quiz state API (`mounted.quizState()` / `onQuizState`) and is
@@ -335,7 +346,7 @@ answer key and does not grade; Retake and a seeded variant's new draw remain Act
   handling) and only when the inputs would be written: Private session, private or unsaved
   documents, opted-out remembering and failed preference reads keep attempts in memory only.
   Deleting a document, removing a shared item and Clear local data remove it with the record.
-  Moving data from the old domain copies numeric inputs only, not attempts.
+  Moving data from the old domain copies inputs and skips attempts.
 - **Reset inputs to defaults** returns every quiz to Not started (ActiveMD's `resetInputs`) and
   writes a record without quiz state.
 - **Restoring does not draw again.** A seeded attempt keeps its snapshot's seed; only Start or
@@ -362,7 +373,7 @@ answer key and does not grade; Retake and a seeded variant's new draw remain Act
 ## Re-share current parameters (#372)
 
 A valid shared reading page offers **Share** independently of **Edit**. It captures
-its title/source/format/presentation and the live model's accepted numeric values
+its title/source/format/presentation and the live model's accepted values
 when opened. **Include current parameters** is explicit and off by default; checking
 it creates a bounded version-2 snapshot link. Unchecked links remain legacy version 1
 and use authored defaults. Invalid/uncommitted control text, computed outputs,

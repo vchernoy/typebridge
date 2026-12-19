@@ -1,17 +1,18 @@
+import type { InputValue } from '@vchernoy/calc';
 import { openEditableInputs } from '../editor/editable-input-state';
-import { numericInputs } from '../editor/shared-input-state';
+import { readerInputs } from '../editor/shared-input-state';
 import { AUTOSAVE_PREF_KEY } from '../editor/drafts';
 import { onStorageClear } from '../editor/clear-data';
 import { PREFS_EVENT } from './prefs-sync';
 import type { StoredDraft } from '../editor/indexeddb';
 import type { renderDocument } from './active-renderer';
-import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
+import { captureInputs, type InputSnapshot } from '../editor/input-snapshot';
 import { sameQuizState, storedQuizState, type StoredQuizState } from '../editor/quiz-state';
 type Live = ReturnType<typeof renderDocument>;
 export type EditableInputAccess = { db?: IDBDatabase; draft: StoredDraft; public: boolean; canEditInputs: boolean };
 /** Memory belongs to document IDs in this editor, never to source strings or DOM controls. */
 export function createEditableInputs(access: () => EditableInputAccess, reload: () => void) {
-  const cache = new Map<string, { values: Map<string, number>; quiz?: StoredQuizState; frozen: boolean; pending: boolean; version: number; base: number; conflict: boolean; reset: boolean; epoch?: string; ready: boolean; acceptedEpoch?: string; observedEpoch?: string }>();
+  const cache = new Map<string, { values: Map<string, InputValue>; quiz?: StoredQuizState; frozen: boolean; pending: boolean; version: number; base: number; conflict: boolean; reset: boolean; epoch?: string; ready: boolean; acceptedEpoch?: string; observedEpoch?: string }>();
   const panel = document.createElement('div'); panel.hidden = true; panel.id = 'editable-input-state';
   const status = document.createElement('p'); status.id = 'editable-input-status'; status.setAttribute('role', 'status');
   const reset = document.createElement('button'); reset.type = 'button'; reset.id = 'editable-input-reset'; reset.textContent = 'Reset inputs to defaults';
@@ -34,7 +35,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
       // alive. The accepted in-memory values remain available for explicit sharing.
       if (!state.public && memory) { memory.frozen = true; freezeCurrent?.(); }
       if (!memory?.ready || memory.acceptedEpoch !== (state.draft.inputEpoch ?? '')) return;
-      const snapshot = inspectInputSnapshot({ version: 1, values: [...memory.values] });
+      const snapshot = captureInputs(memory.values);
       return snapshot.ok ? snapshot.snapshot : undefined;
     },
     /** Quiz attempts accepted with the same memory, under the same conditions as `capture` (#327). */
@@ -112,7 +113,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
       // A reopened connection's revision is not proof that cached pending values
       // were based on it. Keep their original CAS base until commit or explicit load.
       if (store && memory.pending && memory.base !== store.revision) showConflict();
-      const write = async (values: ReadonlyMap<string, number> = memory.reset ? new Map() : memory.values) => {
+      const write = async (values: ReadonlyMap<string, InputValue> = memory.reset ? new Map() : memory.values) => {
         clearTimer(); if (!dirty || !store || !valid() || writing) return;
         writing = true; dirty = false; const version = memory.version;
         try {
@@ -135,7 +136,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
         bind(value: Live) {
           if (!ownsPanel()) return;
           live = value;
-          const accepted = numericInputs([...value.session.inputValues()]);
+          const accepted = readerInputs([...value.session.allInputValues()]);
           memory.ready = !!accepted; memory.acceptedEpoch = acceptedEpoch;
           if (!accepted) { temporary(); memory.values = new Map(); } else memory.values = accepted;
           // ActiveMD dropped saved groups that no longer fit this source; memory follows what is mounted.
@@ -144,16 +145,16 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
             memory.pending = true; memory.reset = false; memory.version++;
           }
           memory.quiz = mountedQuiz;
-          panel.hidden = value.session.inputValues().size === 0 && value.quizState().groups.length === 0;
+          panel.hidden = value.session.allInputValues().size === 0 && value.quizState().groups.length === 0;
           status.textContent = store && access().canEditInputs ? 'Inputs are saved separately from source.' : 'Inputs are temporary in this editor.';
           load.hidden = !memory.conflict;
           if (memory.conflict) status.textContent = 'Saved inputs changed. Load saved inputs to continue saving.';
           let observed = JSON.stringify([...memory.values]);
           unsubscribe = value.session.subscribe(() => {
             if (!active || !current()) return;
-            const values = value.session.inputValues(); const next = JSON.stringify([...values]);
+            const values = value.session.allInputValues(); const next = JSON.stringify([...values]);
             if (next === observed) return; observed = next;
-            if (!numericInputs([...values])) { memory.ready = false; temporary(); return; }
+            if (!readerInputs([...values])) { memory.ready = false; temporary(); return; }
             memory.values = new Map(values); memory.pending = true; memory.reset = false; memory.version++;
             memory.ready = true; memory.acceptedEpoch = acceptedEpoch;
             if (valid() && store && access().canEditInputs) { dirty = true; status.textContent = 'Saving inputs…'; clearTimer(); timer = setTimeout(() => { void write(); }, 500); }
@@ -171,7 +172,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
           reset.onclick = () => {
             if (!ownsPanel() || writing) return;
             live?.resetInputs();
-            const defaults = numericInputs([...value.session.inputValues()]);
+            const defaults = readerInputs([...value.session.allInputValues()]);
             if (!defaults) { memory.ready = false; temporary(); memory.values = new Map(); return; }
             memory.values = defaults; memory.quiz = undefined; memory.pending = true; memory.reset = true; memory.version++;
             memory.ready = true; memory.acceptedEpoch = acceptedEpoch;

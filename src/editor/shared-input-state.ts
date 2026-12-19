@@ -1,10 +1,11 @@
-/** Numeric reader state only; immutable payload/source and editable drafts are never changed. */
+import type { InputValue } from '@vchernoy/calc';
+/** Reader state only; immutable payload/source and editable drafts are never changed. */
 import { openDraftDatabase } from './indexeddb';
 import { readerStorageAllowed, SHARED_ITEMS, type SharedItem } from './shared-library';
 import { sharedRemovalToken } from './shared-invalidation';
-import { inputRecord, numericInputs, type InputRecord } from './numeric-inputs';
+import { inputVersion, inputRecord, readerInputs, type InputRecord } from './reader-values';
 import { storedQuizState, type StoredQuizState } from './quiz-state';
-export { INPUT_LIMIT, INPUT_BYTES, numericInputs } from './numeric-inputs';
+export { INPUT_LIMIT, INPUT_BYTES, readerInputs } from './reader-values';
 const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
   r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error);
 });
@@ -37,7 +38,7 @@ export async function openSharedInputs(payload: string, current: () => boolean, 
     let saved = inputRecord(raw, id);
     if (raw !== undefined && !saved) throw new Error('Saved reader state is incompatible');
     let revision = saved?.revision ?? 0;
-    const read = async (): Promise<Map<string, number>> => {
+    const read = async (): Promise<Map<string, InputValue>> => {
       if (!valid()) throw new Error('Reader storage ended');
       const tx = db.transaction([SHARED_ITEMS, 'readerStates']); const done = finished(tx); void done.catch(() => undefined);
       const itemNow = await request(tx.objectStore(SHARED_ITEMS).get(item.id)) as SharedItem | undefined;
@@ -52,9 +53,9 @@ export async function openSharedInputs(payload: string, current: () => boolean, 
       id: item.id, get revision() { return revision; }, get hasSnapshot() { return revision > 0; }, inputs: new Map(saved?.inputs ?? []), read,
       /** Quiz attempts saved beside the inputs (#327); ActiveMD re-validates them on mount. */
       quiz: saved?.quiz,
-      async save(inputs: ReadonlyMap<string, number>, quiz?: StoredQuizState): Promise<InputSave> {
+      async save(inputs: ReadonlyMap<string, InputValue>, quiz?: StoredQuizState): Promise<InputSave> {
         const values = [...inputs];
-        if (!numericInputs(values)) throw new Error('Reader inputs exceed the storage limit');
+        if (!readerInputs(values)) throw new Error('Reader inputs exceed the storage limit');
         if (!valid()) return 'cancelled';
         const tx = db.transaction([SHARED_ITEMS, 'readerStates'], 'readwrite'); const done = finished(tx); void done.catch(() => undefined);
         try {
@@ -66,7 +67,7 @@ export async function openSharedInputs(payload: string, current: () => boolean, 
           const written = revision + 1;
           if (!Number.isSafeInteger(written)) throw new Error('Reader revision exhausted');
           const kept = storedQuizState(quiz);
-          const row: InputRecord = { id, version: 1, revision: written, inputs: values, ...(kept ? { quiz: kept } : {}) };
+          const row: InputRecord = { id, version: inputVersion(values), revision: written, inputs: values, ...(kept ? { quiz: kept } : {}) };
           if (!inputRecord(row, id)) throw new Error('Reader state exceeds the storage limit');
           await request(store.put(row));
           if (!valid()) { tx.abort(); await done; return 'cancelled'; }

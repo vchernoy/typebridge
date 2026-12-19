@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { QUIZ_GROUP_LIMIT, QUIZ_STATE_BYTES, sameQuizState, storedQuizState } from './quiz-state';
-import { inputRecord } from './numeric-inputs';
+import { inputRecord } from './reader-values';
 const checked = { group: 'q1', fingerprint: 'f1', status: 'checked', inputs: [['price', 40]], responses: [{ questionId: 'a', type: 'number', text: '120' }] };
 const started = { group: 'q2', fingerprint: 'f2', status: 'started', inputs: [['seed', 7]], responses: [{ questionId: 'b', type: 'single', choices: [] }] };
 const idle = { group: 'q3', fingerprint: 'f3', status: 'idle', inputs: [], responses: [] };

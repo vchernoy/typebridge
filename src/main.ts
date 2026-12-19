@@ -1253,7 +1253,6 @@ document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('clic
     title: draftTitle.value.trim() || UNTITLED_TITLE,
     text: field.value, format: state.active.format,
     inputs: markdownView?.captureInputs(),
-    hasArrayInputs: markdownView?.hasArrayInputs(),
     quiz: markdownView?.captureQuiz(),
   }),
     base: () => new URL('/', location.href).toString(),

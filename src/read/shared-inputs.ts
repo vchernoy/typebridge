@@ -1,3 +1,4 @@
+import type { InputValue } from '@vchernoy/calc';
 /** One mounted shared reader: accepted model snapshots, never DOM scraping or source edits. */
 import { openSharedInputs, type SharedInputs } from '../editor/shared-input-state';
 import { readerStorageAllowed, REMEMBER_SHARED_KEY, REMEMBER_SHARED_EVENT } from '../editor/shared-library';
@@ -79,7 +80,7 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
       if (active && current() && !ui.panel.hidden && document.activeElement === document.body) target.focus({ preventScroll: true });
     }
   };
-  const write = async (values: ReadonlyMap<string, number>, quiz?: StoredQuizState) => {
+  const write = async (values: ReadonlyMap<string, InputValue>, quiz?: StoredQuizState) => {
     if (!store || !valid() || saving) return;
     saving = true; controls(true);
     try {
@@ -97,7 +98,7 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
   const flush = () => {
     clearTimer();
     if (!dirty || !live || !store || conflict || saving || !valid()) return;
-    dirty = false; void write(live.session.inputValues(), storedQuizState(live.quizState()));
+    dirty = false; void write(live.session.allInputValues(), storedQuizState(live.quizState()));
   };
   function schedule() { clearTimer(); timer = setTimeout(flush, 500); }
   const visibility = () => { if (document.visibilityState === 'hidden') flush(); };
@@ -107,14 +108,14 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
     initialInputs,
     initialQuiz,
     bind(value: Live) {
-      live = value; ui.panel.hidden = value.session.inputValues().size === 0 && value.quizState().groups.length === 0;
+      live = value; ui.panel.hidden = value.session.allInputValues().size === 0 && value.quizState().groups.length === 0;
       actions(false); controls(false);
       ui.status.textContent = store ? 'Inputs are saved locally for this shared document.'
         : incoming && storageFailed ? 'Saved inputs are unavailable. Link parameters are temporary in this page.' : 'Inputs are temporary in this page.';
-      observed = JSON.stringify([...value.session.inputValues()]);
+      observed = JSON.stringify([...value.session.allInputValues()]);
       unsubscribe = value.session.subscribe(() => {
         if (muted || !active || !current()) return;
-        const next = JSON.stringify([...value.session.inputValues()]);
+        const next = JSON.stringify([...value.session.allInputValues()]);
         if (next === observed) return; observed = next;
         if (store && valid() && !conflict) { dirty = true; ui.status.textContent = 'Saving inputs…'; schedule(); }
       });
@@ -141,7 +142,7 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
       ui.keep.onclick = async () => {
         if (!store || !conflict || !valid() || saving || resolving) return;
         resolving = true; controls(true);
-        try { await store.read(); if (!valid()) return; conflict = false; dirty = false; actions(false); await write(value.session.inputValues(), storedQuizState(value.quizState())); }
+        try { await store.read(); if (!valid()) return; conflict = false; dirty = false; actions(false); await write(value.session.allInputValues(), storedQuizState(value.quizState())); }
         catch { memory(); }
         finally { resolving = false; if (active && current()) controls(false); }
       };
@@ -152,7 +153,7 @@ export async function prepareSharedInputs(payload: string, remembered: Promise<v
           if (store && valid()) { try { await store.read(); } catch { memory(); } }
           if (!active || !current()) return;
           muted = true; value.resetInputs(); muted = false;
-          observed = JSON.stringify([...value.session.inputValues()]); observedQuiz = undefined; conflict = false; actions(false);
+          observed = JSON.stringify([...value.session.allInputValues()]); observedQuiz = undefined; conflict = false; actions(false);
           if (store && valid()) await write(new Map());
           else ui.status.textContent = 'Inputs reset to authored defaults in this page.';
         } catch { muted = false; memory(); }
