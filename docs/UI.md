@@ -75,13 +75,15 @@ Documents → Format chooses Plain text (the default for new and old documents) 
 The format belongs to the document and follows ownership, Autosave/private state, recovery,
 JSON export/import and the document change sequence. A private format change stays in memory.
 Markdown uses ActiveMD for GFM, callouts/details, MathML math, calc bindings and pie charts.
-Use `:edit{input=name}` for a numeric field or `:slider[Accessible name]{input=name step=0.1}`
+Use `:edit{input=name}` for a numeric or single-line text field or `:slider[Accessible name]{input=name step=0.1}`
 for a slider. The optional bracket label supplies an accessible name without adding prose.
 Both also have standalone `::` forms, and legacy `:input[name]` remains supported.
 
 Use `:::radio[Delivery]{input=delivery}` for native radio buttons or
 `:::select[Delivery]{input=delivery}` for a dropdown. Each contains
-`::option[Label]{value=number}` options under a visible group label. The calc default
+`::option[Label]{value=number}` options under a visible group label. A text input
+uses literal values such as `::option[Vanguard]{value=VOO}`. Checkbox groups
+and multiple selects can also use string arrays. The calc default
 must match an option and determines the value used by Reset. Controls bound to
 the same input stay synchronized. See the [copyable calculators](examples/README.md), including delivery choices and a trip budget with radio travel and dropdown lodging controls.
 
@@ -89,7 +91,7 @@ Markdown calc supports ln, log, exp, trigonometric functions, pi and e.
 
 The title row has a one-click **Edit | Preview** button group for Markdown, after the save state, which immediately follows Autosave, in both normal and Focus mode. Pressed state identifies the current view; Enter/Space operate either button. At 640 px and below, labelled text becomes pencil/eye icons with accessible names and 44 px touch targets. Plain documents have no switch.
 Each window independently remembers Edit or Preview in sessionStorage (the stored reading value remains `rendered`). Preview is a reading
-surface; accepted numeric values may persist in a separate input sidecar when policy permits, and never change the Markdown source or its text history.
+surface; accepted input values may persist in a separate input sidecar when policy permits, and never change the Markdown source or its text history.
 Only `{{…}}` placeholders inside math and `:value[…]` bindings update when calc inputs change;
 typed-in numbers stay as written, even inside an `aligned` block. Use `{{final | fixed:2}}`
 for a formatted live math value matching `:value[final]{format=fixed:2}`.
@@ -117,18 +119,18 @@ The [research design](adr/322-local-reader-state.md) proposes automatic local re
 separate reader-input sidecars, privacy/opt-out and deletion rules, and safe editable-copy
 reuse. It records current API limitations and the ordered #323–#326 acceptance matrix.
 The shared-library slice (#323) implements automatic remembering with an explicit opt-out;
-Shared rendered numeric inputs are persisted separately in #324 when permitted; editable-document numeric inputs are persisted separately in #326; quiz attempts are saved in the same records since #327 (see [SHARING.md](SHARING.md#quiz-attempts-327)).
+Shared rendered inputs are persisted separately in #324 when permitted; editable-document inputs are persisted separately in #326; quiz attempts are saved in the same records since #327 (see [SHARING.md](SHARING.md#quiz-attempts-327)).
 
 
 Documents → Shared with me lists received links separately from editable documents, with
 a search field, read-only links labelled as opening a new tab, and named Remove buttons.
 Settings and the reader's Local shared library disclosure expose “Remember shared documents
-and reader inputs on this device”; shared-reader numeric state is separate from source. Private session overrides remembering. Saved local
+and reader inputs on this device”; shared-reader input state is separate from source. Private session overrides remembering. Saved local
 items remain until removal; turning remembering back on requires explicit Remember for
 the current page. Failure/full/private status is honest and never blocks reading.
 
 
-Rendered editable Markdown with numeric inputs shows a separate input-save status and Reset inputs to defaults. These controls do not modify source or its Undo/Redo. A revision conflict preserves current controls in memory and offers Load saved inputs; it does not replace values automatically. Private, unsaved and failed-storage cases remain usable with a temporary-input status. Read-only source does not make Rendered inputs read-only: permitted Rendered/comparison windows save inputs independently while another window may edit source.
+Rendered editable Markdown with inputs shows a separate input-save status and Reset inputs to defaults. These controls do not modify source or its Undo/Redo. A revision conflict preserves current controls in memory and offers Load saved inputs; it does not replace values automatically. Private, unsaved and failed-storage cases remain usable with a temporary-input status. Read-only source does not make Rendered inputs read-only: permitted Rendered/comparison windows save inputs independently while another window may edit source.
 
 The shared reading page offers Share even when Edit a copy is hidden. Its existing
 Share sheet includes an explicit default-off Include current parameters control when

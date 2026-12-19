@@ -19,7 +19,7 @@ describe('untrusted numeric input snapshot', () => {
     expect(inspectInputSnapshot(value)).toEqual({ ok: false, reason: 'malformed' });
   });
   it('distinguishes future versions and count/name/UTF-8 bounds', () => {
-    expect(inspectInputSnapshot({ version: 3, values: [] })).toEqual({ ok: false, reason: 'version' });
+    expect(inspectInputSnapshot({ version: 4, values: [] })).toEqual({ ok: false, reason: 'version' });
     for (const values of [Array.from({ length: INPUT_LIMIT + 1 }, (_, i) => ['v' + i, i]), [['x'.repeat(129), 1]],
       Array.from({ length: INPUT_LIMIT }, (_, i) => ['界'.repeat(120) + i, i])]) {
       expect(inspectInputSnapshot({ version: 1, values })).toEqual({ ok: false, reason: 'too-large' });
@@ -61,4 +61,13 @@ it('round-trips ordinary numeric fields even with prototype-sensitive names and 
   expect(inspectInputSnapshot(snapshot)).toEqual({ ok: true, snapshot });
   const fields = { get n(): number { throw new Error('no getter calls'); } };
   expect(inspectInputSnapshot({ version: 2, values: [['r', fields]] }).ok).toBe(false);
+});
+
+it('requires version 3 for text leaves and validates decoded UTF-8', () => {
+  const values = [['ticker', 'SPY'], ['lots', [{ name: 'Вклад 😀' }]]];
+  const snapshot = { version: 3, values };
+  expect(inspectInputSnapshot(snapshot)).toEqual({ ok: true, snapshot });
+  expect(inspectInputSnapshot({ version: 2, values }).ok).toBe(false);
+  for (const bad of ['\ud800', '😀'.repeat(1025)])
+    expect(inspectInputSnapshot({ version: 3, values: [['name', bad]] }).ok).toBe(false);
 });

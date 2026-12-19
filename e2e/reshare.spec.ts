@@ -190,3 +190,37 @@ test('array-only checkbox changes survive save, reshare, clean recipient and res
     await expect(basket).not.toBeChecked();
   } finally { await recipient.close(); }
 });
+
+test('text values persist locally and travel only with an explicit share', async ({ page, browser }) => {
+  const source = '```calc\ninput label = "Original"\ninput ticker = "SPY" in ["SPY", "001"]\n```\n\n' +
+    '::edit[Label]{input=label}\n\n:::select[Ticker]{input=ticker}\n::option[SPY]{value=SPY}\n::option[Other]{value=001}\n:::';
+  const made = await encodeSharePayload({ title: 'Text', text: source, format: 'markdown', view: 'rendered', edit: true });
+  if (!made.ok) throw new Error('Fixture refused');
+  await page.goto('/read.html#doc=' + made.payload);
+  const label = page.locator('#read-text input[type=text]');
+  await label.fill('Мой фонд 😀');
+  await page.locator('#read-text select').selectOption('001');
+  await expect(page.locator('#reader-input-status')).toContainText('Inputs saved');
+  await page.reload();
+  await expect(label).toHaveValue('Мой фонд 😀');
+  await expect(page.locator('#read-text select')).toHaveValue('001');
+  await page.locator('#read-share').click();
+  const dialog = page.getByRole('dialog', { name: 'Share link', exact: true });
+  const field = dialog.locator('#share-url');
+  const include = dialog.getByLabel('Include current parameters');
+  await expect(include).not.toBeChecked();
+  await expect(include).toHaveAccessibleDescription(/text fields/);
+  const unchecked = await decodeSharePayload(sharePayloadFromHash(new URL(await field.inputValue()).hash), { inputSnapshots: true });
+  expect(unchecked.ok && unchecked.document.inputs).toBeUndefined();
+  await include.check();
+  await expect(dialog.locator('#share-copy')).toBeEnabled();
+  const recipient = await browser.newPage();
+  try {
+    await recipient.goto(await field.inputValue());
+    await expect(recipient.locator('#read-text input[type=text]')).toHaveValue('Мой фонд 😀');
+    await expect(recipient.locator('#read-text select')).toHaveValue('001');
+    await recipient.locator('#reader-input-reset').click();
+    await expect(recipient.locator('#read-text input[type=text]')).toHaveValue('Original');
+    await expect(recipient.locator('#read-text select')).toHaveValue('SPY');
+  } finally { await recipient.close(); }
+});

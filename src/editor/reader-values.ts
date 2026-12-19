@@ -4,16 +4,15 @@ import { storedQuizState, type StoredQuizState } from './quiz-state';
 export const INPUT_LIMIT = 256;
 export const INPUT_BYTES = 64 * 1024;
 export type InputFailure = 'malformed' | 'too-large';
-export type InputVersion = 1 | 2;
+export type InputVersion = 1 | 2 | 3;
 
-/** Preserve the exact legacy version for numeric snapshots and empty Reset rows. */
-export function inputVersion(values: readonly (readonly [string, InputValue])[]): InputVersion {
-  return values.some(([, value]) => typeof value !== 'number') ? 2 : 1;
-}
-
-export function inspectInputs(value: unknown): { ok: true; inputs: Map<string, InputValue> } | { ok: false; reason: InputFailure } {
+/** Version 1 numbers, version 2 structured numbers, version 3 whenever a text leaf occurs. */
+export function inspectInputs(value: unknown): { ok: true; version: InputVersion; inputs: Map<string, InputValue> } | { ok: false; reason: InputFailure } {
   if (!Array.isArray(value)) return { ok: false, reason: 'malformed' };
   if (value.length > INPUT_LIMIT) return { ok: false, reason: 'too-large' };
+  const encoder = new TextEncoder();
+  let textBytes = 0;
+  let version: InputVersion = 1;
   let arraySlots = 0, nodes = 0;
   let failure: InputFailure = 'malformed';
   const tooLarge = () => { failure = 'too-large'; return false; };
@@ -21,8 +20,16 @@ export function inspectInputs(value: unknown): { ok: true; inputs: Map<string, I
   // No toJSON or prototype lookups through field names. Arrays preserve order and duplicates.
   function valid(item: unknown, depth: number): item is InputValue {
     if (depth > 32 || ++nodes > 8192) return tooLarge();
+    if (typeof item === 'string') {
+      version = 3;
+      if (item.length > 4096) return tooLarge();
+      const bytes = encoder.encode(item).length;
+      if (bytes > 4096 || (textBytes += bytes) > INPUT_BYTES) return tooLarge();
+      return !/[\uD800-\uDFFF]/u.test(item);
+    }
     if (typeof item === 'number') return Number.isFinite(item);
     if (item === null || typeof item !== 'object') return false;
+    if (version === 1) version = 2;
     if (Array.isArray(item)) {
       arraySlots += item.length;
       if (item.length > 256 || arraySlots > 2000) return tooLarge();
@@ -45,10 +52,10 @@ export function inspectInputs(value: unknown): { ok: true; inputs: Map<string, I
     if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || !entry[0] || inputs.has(entry[0])) return { ok: false, reason: 'malformed' };
     if (entry[0].length > 128) return { ok: false, reason: 'too-large' };
     if (!valid(entry[1], 0)) return { ok: false, reason: failure };
-    inputs.set(entry[0], typeof entry[1] === 'number' ? entry[1] : structuredClone(entry[1]));
+    inputs.set(entry[0], typeof entry[1] === 'object' ? structuredClone(entry[1]) : entry[1]);
   }
-  if (new TextEncoder().encode(JSON.stringify([...inputs])).byteLength > INPUT_BYTES) return { ok: false, reason: 'too-large' };
-  return { ok: true, inputs };
+  if (encoder.encode(JSON.stringify([...inputs])).byteLength > INPUT_BYTES) return { ok: false, reason: 'too-large' };
+  return { ok: true, inputs, version };
 }
 export function readerInputs(value: unknown): Map<string, InputValue> | undefined {
   const result = inspectInputs(value);
@@ -61,8 +68,11 @@ export type InputRecord = { id: string; version: InputVersion; revision: number;
 export function inputRecord(value: unknown, id: string): InputRecord | undefined {
   if (!value || typeof value !== 'object') return;
   const row = value as InputRecord;
-  if (row.id !== id || id.length > 137 || !Number.isSafeInteger(row.revision) || row.revision < 1 || !readerInputs(row.inputs) || row.version !== inputVersion(row.inputs)) return;
-  const { version, revision, inputs } = row;
+  if (row.id !== id || id.length > 137 || !Number.isSafeInteger(row.revision) || row.revision < 1) return;
+  const checked = inspectInputs(row.inputs);
+  if (!checked.ok || row.version !== checked.version) return;
+  const { version, revision } = row;
+  const inputs = [...checked.inputs];
   if (new TextEncoder().encode(JSON.stringify({ id, version, revision, inputs })).byteLength > INPUT_BYTES) return;
   const quiz = row.quiz === undefined ? undefined : storedQuizState(row.quiz);
   return { id, version, revision, inputs, ...(quiz ? { quiz } : {}) };

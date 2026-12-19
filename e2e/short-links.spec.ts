@@ -691,6 +691,8 @@ test('encrypted short links carry only opted-in structured parameters', async ({
   await page.locator('#doc-menu-open').click();
   await page.locator('#document-format').selectOption('markdown');
   await page.locator('#doc-menu-open').click();
+  // Persistence requires a first saved revision before the rendered view mounts.
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
   await page.locator('#document-view-preview').click();
   await page.locator('#rendered-document').getByRole('button', { name: 'Move', exact: true }).click();
   await expect(page.locator('#rendered-document output')).toHaveText('9');

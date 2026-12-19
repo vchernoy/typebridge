@@ -89,9 +89,12 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const inputLabel = document.createElement('label'); inputLabel.className = 'share-option';
   inputLabel.append(include, ' Include current parameters');
   const inputSummary = document.createElement('p');
+  inputSummary.id = 'share-inputs-summary';
+  include.setAttribute('aria-describedby', inputSummary.id);
   // Quiz attempts (#327) travel only with the parameters, under the same checkbox.
   const quiz = snapshot ? storedQuizState(surface.quiz) : undefined;
   inputSummary.textContent = snapshot ? `${snapshot.values.length} accepted parameters${quiz ? ' and current quiz answers and results' : ''} available. Unchecked uses authored defaults${quiz ? ' and starts quizzes fresh' : ''}.` : '';
+  if (snapshot?.version === 3) inputSummary.textContent += ' Included parameters share text fields with everyone who has the link.';
   const initialEdit = surface.edit !== false;
   const make = async (edit: boolean): Promise<string | undefined> => {
     const encoded = await encodeSharePayload({ title, text, format, view, edit: deps.editLocked ? initialEdit : edit, ...(showHeading ? {} : { heading: false } as const), ...(include.checked && snapshot ? { inputs: snapshot, ...(quiz ? { quiz } : {}) } : {}) }, { inputSnapshots: true, compact: true });

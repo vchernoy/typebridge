@@ -22,9 +22,9 @@ describe('parseMoveData (#426)', () => {
   it('normalizes documents and keeps only allow-listed string settings', () => {
     const parsed = parseMoveData(valid({
       documents: [
-        { title: 'т'.repeat(200), text: 'Текст', format: 'weird', private: 'yes', updatedAt: -5, inputs: [['a', 1], ['b', 'bad']] },
+        { title: 'т'.repeat(200), text: 'Текст', format: 'weird', private: 'yes', updatedAt: -5, inputs: [['a', 1], ['b', false]] },
         { title: 'M', text: '# M', format: 'markdown', private: true, updatedAt: 42, inputs: [['a', 1]] },
-        { title: 'I', text: 'x', inputs: [['a', 1]] },
+        { title: 'I', text: 'x', inputs: [['a', 1], ['code', '001']] },
       ],
       shared: [{ payload: '3.abc', inputs: [['r', 2]] }, { payload: '2.def', inputs: 'no' }, { payload: '3.reset', inputs: [] }, '3.bare', { payload: 7 }, { payload: 'x'.repeat(60_000) }],
       settings: { 'typebridge.appearance.v1': 'dark', 'typebridge.autosave.v1': 1, 'evil.key': 'x' },
@@ -36,7 +36,7 @@ describe('parseMoveData (#426)', () => {
     expect(first.updatedAt).toBeGreaterThan(0);
     expect(first.inputs).toBeUndefined(); // Malformed input values are dropped, not the document.
     expect(second).toEqual({ title: 'M', text: '# M', format: 'markdown', private: true, updatedAt: 42 }); // Private: never.
-    expect(third.inputs).toEqual([['a', 1]]);
+    expect(third.inputs).toEqual([['a', 1], ['code', '001']]);
     expect(parsed.data.shared).toEqual([{ payload: '3.abc', inputs: [['r', 2]] }, { payload: '2.def' }, { payload: '3.reset', inputs: [] }]);
     expect(parsed.data.settings).toEqual({ 'typebridge.appearance.v1': 'dark' });
   });

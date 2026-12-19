@@ -4,7 +4,8 @@ describe('bounded numeric reader envelope', () => {
   it('accepts finite numeric pairs as a Map, without object/prototype semantics', () => {
     expect(readerInputs([['x', 5], ['seed', 0], ['__proto__', -2]] )).toEqual(new Map([['x', 5], ['seed', 0], ['__proto__', -2]]));
   });
-  it.each([undefined, null, {}, [['x', NaN]], [['x', Infinity]], [['x', '5']], [['x', {}]], [['x', 1], ['x', 2]], [['', 1]], [['x'.repeat(129), 1]], [['x', 1, 2]]].map(value => [value]))('rejects malformed snapshots %j', value => {
+  it('preserves numeric-looking strings', () => { expect(readerInputs([['x','5']])).toEqual(new Map([['x','5']])); });
+  it.each([undefined, null, {}, [['x', NaN]], [['x', Infinity]], [['x', true]], [['x', {}]], [['x', 1], ['x', 2]], [['', 1]], [['x'.repeat(129), 1]], [['x', 1, 2]]].map(value => [value]))('rejects malformed snapshots %j', value => {
     expect(readerInputs(value)).toBeUndefined();
   });
   it('bounds count and UTF-8 bytes independently without traversing arbitrary graphs', () => {

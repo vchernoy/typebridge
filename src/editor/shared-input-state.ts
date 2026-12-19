@@ -3,7 +3,7 @@ import type { InputValue } from '@vchernoy/calc';
 import { openDraftDatabase } from './indexeddb';
 import { readerStorageAllowed, SHARED_ITEMS, type SharedItem } from './shared-library';
 import { sharedRemovalToken } from './shared-invalidation';
-import { inputVersion, inputRecord, readerInputs, type InputRecord } from './reader-values';
+import { inspectInputs, inputRecord, type InputRecord } from './reader-values';
 import { storedQuizState, type StoredQuizState } from './quiz-state';
 export { INPUT_LIMIT, INPUT_BYTES, readerInputs } from './reader-values';
 const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
@@ -54,8 +54,8 @@ export async function openSharedInputs(payload: string, current: () => boolean, 
       /** Quiz attempts saved beside the inputs (#327); ActiveMD re-validates them on mount. */
       quiz: saved?.quiz,
       async save(inputs: ReadonlyMap<string, InputValue>, quiz?: StoredQuizState): Promise<InputSave> {
-        const values = [...inputs];
-        if (!readerInputs(values)) throw new Error('Reader inputs exceed the storage limit');
+        const checked = inspectInputs([...inputs]);
+        if (!checked.ok) throw new Error('Reader inputs exceed the storage limit');
         if (!valid()) return 'cancelled';
         const tx = db.transaction([SHARED_ITEMS, 'readerStates'], 'readwrite'); const done = finished(tx); void done.catch(() => undefined);
         try {
@@ -67,7 +67,7 @@ export async function openSharedInputs(payload: string, current: () => boolean, 
           const written = revision + 1;
           if (!Number.isSafeInteger(written)) throw new Error('Reader revision exhausted');
           const kept = storedQuizState(quiz);
-          const row: InputRecord = { id, version: inputVersion(values), revision: written, inputs: values, ...(kept ? { quiz: kept } : {}) };
+          const row: InputRecord = { id, version: checked.version, revision: written, inputs: [...checked.inputs], ...(kept ? { quiz: kept } : {}) };
           if (!inputRecord(row, id)) throw new Error('Reader state exceeds the storage limit');
           await request(store.put(row));
           if (!valid()) { tx.abort(); await done; return 'cancelled'; }
