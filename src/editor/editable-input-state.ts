@@ -1,6 +1,6 @@
 import type { InputValue } from '@vchernoy/calc';
 /** Editable reader sidecars never modify the authoritative source or its revision. */
-import { inputVersion, inputRecord, readerInputs, type InputRecord } from './reader-values';
+import { inspectInputs, inputRecord, type InputRecord } from './reader-values';
 import type { InputSave } from './shared-input-state';
 import type { StoredDraft } from './indexeddb';
 import { storedQuizState, type StoredQuizState } from './quiz-state';
@@ -31,8 +31,8 @@ export async function openEditableInputs(db: IDBDatabase, documentId: string, cu
     get revision() { return revision; },
     async save(values: ReadonlyMap<string, InputValue>, expectedRevision = revision, quiz?: StoredQuizState): Promise<InputSave> {
       if (!valid() || !canEditInputs()) return 'cancelled';
-      const inputs = [...values];
-      if (!readerInputs(inputs)) throw new Error('Reader inputs exceed limits');
+      const checked = inspectInputs([...values]);
+      if (!checked.ok) throw new Error('Reader inputs exceed limits');
       const tx = db.transaction(['documents', 'readerStates'], 'readwrite');
       const done = finished(tx); void done.catch(() => undefined);
       try {
@@ -42,7 +42,7 @@ export async function openEditableInputs(db: IDBDatabase, documentId: string, cu
         if (!valid() || !canEditInputs()) { await done; return 'cancelled'; }
         if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || (raw !== undefined && !previous) || (previous?.revision ?? 0) !== expectedRevision) { await done; return 'conflict'; }
         const kept = storedQuizState(quiz);
-        const next: InputRecord = { id, version: inputVersion(inputs), revision: expectedRevision + 1, inputs, ...(kept ? { quiz: kept } : {}) };
+        const next: InputRecord = { id, version: checked.version, revision: expectedRevision + 1, inputs: [...checked.inputs], ...(kept ? { quiz: kept } : {}) };
         if (!inputRecord(next, id)) throw new Error('Reader state exceeds limits');
         await request(store.put(next));
         if (!valid() || !canEditInputs()) { tx.abort(); await done; return 'cancelled'; }

@@ -73,3 +73,15 @@ it('round-trips typed parameters through both link codecs and preserves the capa
     expect(await decodeSharePayload(encoded.payload, options)).toEqual({ ok: true, document, knownFormat: true });
   }
 });
+
+it('round-trips text parameters and nested text through full and compact links', async () => {
+  const document: SharedDocument = { ...base, inputs: { version: 3, values: [
+    ['ticker', '001'], ['name', '  Портфель 😀  '], ['tags', ['', 'A', 'A']], ['lot', { fund: 'SPY', shares: 2 }],
+  ] } };
+  for (const compact of [false, true]) {
+    const encoded = await encodeSharePayload(document, { ...options, compact });
+    if (!encoded.ok) throw new Error('Fixture refused');
+    expect(await decodeSharePayload(encoded.payload)).toEqual({ ok: false, reason: 'version' });
+    expect(await decodeSharePayload(encoded.payload, options)).toEqual({ ok: true, document, knownFormat: true });
+  }
+});

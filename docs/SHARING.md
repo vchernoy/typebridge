@@ -279,7 +279,7 @@ values for this source yet, Share can still create a source-only link. Quiz
 attempt seeds are omitted from the input snapshot; the same checkbox also
 includes current quiz attempts (see [Quiz attempts](#quiz-attempts-327)).
 
-The snapshot includes accepted numbers, checkbox groups, multiple selects,
+The snapshot includes accepted numbers, text fields, checkbox groups, multiple selects,
 ordered arrays and records, including inputs updated by buttons. A fresh reader
 gets the checked selections and computed scenario when the sender opts in.
 Unchecked links start with authored defaults. Both full links and encrypted
@@ -288,10 +288,14 @@ that do not support structured snapshots cannot open links containing them.
 The installed ActiveMD version determines which input shapes a document can declare.
 
 The inner snapshot and stored row use version 1 for numeric values and empty
-resets, version 2 for any structured value. The link prefix stays unchanged.
+resets, version 2 for arrays or records with no text leaves, and version 3
+if any value is a string, even inside a record or array. The link prefix stays
+unchanged. Earlier builds cannot open snapshots with text. The Share dialog
+flags text parameters because anyone with the link can read included values.
 Each array allows 256 elements, with 2,000 array slots across the snapshot.
 Nested values are limited to 32 levels, 8,192 nodes and 256 fields per record.
-All leaves must be finite numbers. The host preserves order and repeated items.
+Each leaf is a finite number or a Unicode string of at most 4,096 UTF-8 bytes.
+The host preserves order, repeated items, whitespace and leading zeros.
 ActiveMD rechecks input shapes, ranges and available options during restore.
 A saved number for a field now declared as an array is skipped.
 
@@ -375,7 +379,7 @@ answer key and does not grade; Retake and a seeded variant's new draw remain Act
 A valid shared reading page offers **Share** independently of **Edit**. It captures
 its title/source/format/presentation and the live model's accepted values
 when opened. **Include current parameters** is explicit and off by default; checking
-it creates a bounded version-2 snapshot link. Unchecked links remain legacy version 1
+it includes a bounded snapshot with the schema described above. Unchecked links omit reader values
 and use authored defaults. Invalid/uncommitted control text, computed outputs,
 history and settings are excluded. Nothing is uploaded. Private/opted-out readers
 can explicitly re-share without saving locally or taking source ownership.

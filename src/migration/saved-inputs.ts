@@ -1,5 +1,5 @@
 /** Saved reader input values (reader-state sidecar `editable:<id>` or `shared:<id>`) for a move (#426). */
-import { inputVersion, inputRecord, type InputRecord } from '../editor/reader-values';
+import { inspectInputs, inputRecord, type InputRecord } from '../editor/reader-values';
 import type { MovedInputs } from './move-format';
 
 export async function readSavedInputs(db: IDBDatabase, id: string): Promise<MovedInputs | undefined> {
@@ -27,7 +27,9 @@ export type AddInputs = 'added' | 'same' | 'conflict' | 'failed';
  * these values, 'conflict' when it holds others; 'failed' when nothing could be saved.
  */
 export async function addSavedInputs(db: IDBDatabase, id: string, inputs: MovedInputs): Promise<AddInputs> {
-  const row: InputRecord = { id, version: inputVersion(inputs), revision: 1, inputs };
+  const checked = inspectInputs(inputs);
+  if (!checked.ok) return 'failed';
+  const row: InputRecord = { id, version: checked.version, revision: 1, inputs: [...checked.inputs] };
   if (!inputRecord(row, id)) return 'failed';
   return new Promise<AddInputs>(resolve => {
     let outcome: AddInputs = 'added';
@@ -38,7 +40,7 @@ export async function addSavedInputs(db: IDBDatabase, id: string, inputs: MovedI
       existing.onsuccess = () => {
         if (existing.result === undefined) { store.add(row); return; }
         const current = inputRecord(existing.result, id);
-        outcome = current && canonicalInputs(current.inputs) === canonicalInputs(inputs) ? 'same' : 'conflict';
+        outcome = current && canonicalInputs(current.inputs) === canonicalInputs(row.inputs) ? 'same' : 'conflict';
       };
       tx.oncomplete = () => resolve(outcome);
       tx.onabort = tx.onerror = () => resolve('failed');

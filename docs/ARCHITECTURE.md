@@ -167,7 +167,8 @@ source/history, recovery and renderer inputs are not rewritten by activation.
 Reader state (#543) uses `session.allInputValues()` in the editor, reader and Share.
 The pure `editor/reader-values.ts` validator bounds recursive data before serialization.
 The inner input snapshot and reader row keep version 1 for numbers and empty
-resets and use version 2 when any array or record is present. Existing outer
+resets, version 2 for structured data without strings, and version 3 for any
+text value, including a nested one. Existing outer
 codecs, CAS and privacy gates apply. ActiveMD owns validation against the
 current document. See [limits](SHARING.md#shared-reader-inputs-324).
 
