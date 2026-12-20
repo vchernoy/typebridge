@@ -120,6 +120,11 @@ The build graph excludes eager shared dependencies from the lazy set. First-time
 needs connectivity; after its first online use the renderer works offline, including live math.
 This implements the explicit plain-document no-renderer-request requirement in #244.
 
+ActiveMD 0.37.0 supports local Calc modules (#569). Module imports resolve within the document.
+TypeBridge supplies no external modules. Only document inputs participate in saved and shared
+reader values. Module parameters and per-call overrides are evaluated from the source and those
+inputs. A shared document includes all its source, including private module helpers.
+
 The reading page uses the same dynamic renderer boundary. Source/unknown-format paths only
 use textContent; changing the link, presentation or page lifecycle destroys the old mount and
 invalidates an outstanding import. Share payloads carry the actual document format and chosen

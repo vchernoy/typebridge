@@ -224,3 +224,47 @@ test('text values persist locally and travel only with an explicit share', async
     await expect(recipient.locator('#read-text select')).toHaveValue('SPY');
   } finally { await recipient.close(); }
 });
+
+test('a shared Calc module recomputes from document inputs without persisting module parameters', async ({ page, browser }) => {
+  const source = [
+    '```calc',
+    'module quote {',
+    '  input units = 1',
+    '  input price = 10',
+    '  cost = units * price',
+    '  export {cost}',
+    '}',
+    'input quantity = 2 in 1..10',
+    'module cart = quote with {units: quantity}',
+    'regular = cart().cost',
+    'sale = cart({price: 7}).cost',
+    '```',
+    '',
+    '::edit[Quantity]{input=quantity}',
+    '',
+    'Regular :value[regular] and sale :value[sale]',
+  ].join('\n');
+  const made = await encodeSharePayload({ title: 'Prices', text: source, format: 'markdown', view: 'rendered', edit: false });
+  if (!made.ok) throw new Error('Fixture refused');
+  await page.goto('/read.html#doc=' + made.payload);
+  const outputs = page.locator('#read-text output');
+  await expect(outputs).toHaveText(['20', '14']);
+  await page.locator('#read-text input').fill('5');
+  await expect(outputs).toHaveText(['50', '35']);
+  await page.locator('#read-share').click();
+  const dialog = page.getByRole('dialog', { name: 'Share link', exact: true });
+  await dialog.getByLabel('Include current parameters').check();
+  await expect(dialog.locator('#share-copy')).toBeEnabled();
+  const url = await dialog.locator('#share-url').inputValue();
+  const payload = await decodeSharePayload(sharePayloadFromHash(new URL(url).hash), { inputSnapshots: true });
+  expect(payload.ok && payload.document.inputs?.values).toEqual([['quantity', 5]]);
+
+  const context = await browser.newContext();
+  try {
+    const recipient = await context.newPage();
+    await recipient.goto(url);
+    await expect(recipient.locator('#read-text output')).toHaveText(['50', '35']);
+    await recipient.locator('#reader-input-reset').click();
+    await expect(recipient.locator('#read-text output')).toHaveText(['20', '14']);
+  } finally { await context.close(); }
+});
