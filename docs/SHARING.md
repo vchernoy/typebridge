@@ -2,6 +2,22 @@
 
 Status: #39 v1 is built: the **link format** (`src/editor/share-link.ts`), the **reading page** (`read.html`, `src/read/main.ts`) and **Share document** (formerly Documents → Share link…; `src/ui/share-dialog.ts`). Plain and Markdown documents are supported, with source or rendered presentation. The design is in [#244](https://github.com/vchernoy/typebridge/issues/244).
 
+## Where a shared document goes
+
+```mermaid
+flowchart TD
+  doc["Document in<br/>your browser"]
+  doc -->|Short link| enc["Encrypted in<br/>your browser"]
+  doc -->|Full link| full(["<b>In the link</b><br/>document,<br/>not encrypted"])
+  enc --> copy[("<b>On the server</b><br/>encrypted copy,<br/>no key")]
+  enc --> key(["<b>In the link</b><br/>document id<br/>and key"])
+  copy -.-|"If you add a<br/>title preview"| card[("<b>On the server</b><br/>title, description,<br/>image: public")]
+```
+
+A **full link** holds the whole document, compressed but not encrypted, after the `#`; browsers never send that part to a server, so nothing is uploaded. For a **short link**, your browser encrypts the document and uploads only the encrypted copy. The key stays after the `#` in the link, so the server cannot read the document. The server also keeps the link's id, creation and expiry times, size and a hash of its delete token. If you turn on **Show title in link previews** for a short link, the preview title, description and card image are stored on the server unencrypted, and they are public.
+
+Anyone who has either link can read the document. Details: [What a link carries](#what-a-link-carries), [Short links](#short-links-425) and [Link previews](#link-previews).
+
 ## What a link carries
 
 A shared document travels inside the link's fragment, `https://typebridge.net/#doc=1.…`. Browsers never send the fragment to a server, so nothing is uploaded. The link still appears in browser history and wherever it is pasted, and anyone with the link can read the text.
