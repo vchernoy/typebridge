@@ -308,8 +308,10 @@ test('editor shares a fixed input snapshot and Edit initializes only new copies'
   const parameters = dialog.getByLabel('Include current parameters');
   const url = dialog.locator('#share-url');
   await expect(parameters).not.toBeChecked();
+  await expect(parameters).toHaveAccessibleDescription(/^Readers start with the author’s values, not your \d+ current parameters?\.$/);
   const defaultsLink = await url.inputValue();
   await parameters.check();
+  await expect(parameters).toHaveAccessibleDescription(/^Readers start with your \d+ current parameters?\.$/);
   await expect(dialog.locator('#share-copy')).toBeEnabled();
   const snapshotLink = await url.inputValue();
   expect(snapshotLink).not.toBe(defaultsLink);

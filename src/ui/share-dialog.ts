@@ -12,7 +12,9 @@ import { askConfirmChoice } from './confirm-dialog';
 import { shortLinksAvailable } from '../editor/short-link';
 import { createShortLinkSection, SHORT_LINK_PRIVACY_TEXT } from './short-link-section';
 
-export const SHARE_PRIVACY_TEXT = 'Anyone with the link can read this document. The text travels inside the link itself; nothing is uploaded. The link also stays in your browser history and wherever you paste it.';
+// Where the document is kept, whether opening it needs the internet and who can read it (#568). Keep this
+// and SHORT_LINK_PRIVACY_TEXT short: Copy link stays on a phone screen without scrolling (#351).
+export const SHARE_PRIVACY_TEXT = 'Anyone with the link can read this document. It is stored in the link; nothing is uploaded. Opening usually needs the internet. The link stays in browser history and where you paste it.';
 const LONG_LINK_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; if it does not open for the reader, export the document as a file instead.';
 const LONG_LINK_SHORT_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; choose Short link above for a link of about 60 characters, or export the document as a file.';
 const TOO_LARGE_TEXT = 'This document is too large to share as a link. Export it as a file instead (▾ Documents → Export).';
@@ -77,6 +79,16 @@ export function sharePreview(text: string): string {
   return trimmed.length > PREVIEW_CHARS ? trimmed.slice(0, PREVIEW_CHARS).replace(/\s+\S*$/, '') + '…' : trimmed;
 }
 
+/** Which values the reader sees first, for the current state of Include current parameters (#568). */
+export function shareValuesSummary(count: number, quiz: boolean, included: boolean): string {
+  const yours = [
+    ...(count ? [`${count} current parameter${count === 1 ? '' : 's'}`] : []),
+    ...(quiz ? ['current quiz answers and results'] : []),
+  ].join(' and ');
+  if (!yours) return 'This document has no current parameters to include.';
+  return included ? `Readers start with your ${yours}.` : `Readers start with the author’s values${quiz ? ' and fresh quizzes' : ''}, not your ${yours}.`;
+}
+
 export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const surface = deps.surface();
   const { title, text } = surface;
@@ -93,8 +105,13 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   include.setAttribute('aria-describedby', inputSummary.id);
   // Quiz attempts (#327) travel only with the parameters, under the same checkbox.
   const quiz = snapshot ? storedQuizState(surface.quiz) : undefined;
-  inputSummary.textContent = snapshot ? `${snapshot.values.length} accepted parameters${quiz ? ' and current quiz answers and results' : ''} available. Unchecked uses authored defaults${quiz ? ' and starts quizzes fresh' : ''}.` : '';
-  if (snapshot?.version === 3) inputSummary.textContent += ' Included parameters share text fields with everyone who has the link.';
+  inputSummary.setAttribute('aria-live', 'polite');
+  const describeValues = (): void => {
+    if (!snapshot) return;
+    inputSummary.textContent = shareValuesSummary(snapshot.values.length, !!quiz, include.checked)
+      + (snapshot.version === 3 ? ' Included parameters share text fields with everyone who has the link.' : '');
+  };
+  describeValues();
   const initialEdit = surface.edit !== false;
   const make = async (edit: boolean): Promise<string | undefined> => {
     const encoded = await encodeSharePayload({ title, text, format, view, edit: deps.editLocked ? initialEdit : edit, ...(showHeading ? {} : { heading: false } as const), ...(include.checked && snapshot ? { inputs: snapshot, ...(quiz ? { quiz } : {}) } : {}) }, { inputSnapshots: true, compact: true });
@@ -309,7 +326,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
       status.textContent = lengthNote();
     });
   };
-  include.addEventListener('change', () => { regenerate(); void updatePreview(); });
+  include.addEventListener('change', () => { describeValues(); regenerate(); void updatePreview(); });
   edit.addEventListener('change', regenerate);
   heading.addEventListener('change', () => {
     showHeading = heading.checked;
@@ -408,7 +425,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   // What the link contains comes first: parameters and reader options change it (#481).
   if (snapshot && (!deps.explainMissingInputs || snapshot.values.length || quiz)) content.append(inputLabel, inputSummary);
   else if (format === 'markdown' && deps.explainMissingInputs && !snapshot) {
-    inputSummary.textContent = 'Current parameters are unavailable. Open Rendered view to load parameters before sharing.';
+    inputSummary.textContent = 'Readers start with the author’s values. To include current ones, open Preview before sharing.';
     content.append(inputSummary);
   }
   content.append(readerOptions);

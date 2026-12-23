@@ -164,7 +164,12 @@
                     <button id="export-txt" type="button" role="menuitem">TXT</button>
                     <button id="export-md" type="button" role="menuitem">Markdown</button>
                     <button id="export-json" type="button" role="menuitem">JSON</button>
-                    <button id="export-html" type="button" role="menuitem">Interactive HTML</button>
+                    <button id="export-html" type="button" role="menuitem" aria-describedby="export-html-note">
+                      Interactive HTML
+                    </button>
+                    <div id="export-html-note" class="doc-action-reason">
+                      One file with live controls that opens offline. Nothing is uploaded.
+                    </div>
                   </div>
                 </div>
                 <div id="doc-group-shared" class="doc-group" role="group" aria-labelledby="doc-group-shared-title">

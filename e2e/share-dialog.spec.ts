@@ -117,6 +117,7 @@ test('Share link explains sharing, previews and makes a link the reading page op
   await expect(dialog(page)).toContainText('Anyone with the link can read this document.');
   await expect(dialog(page)).toContainText('nothing is uploaded');
   await expect(dialog(page)).toContainText('browser history');
+  await expect(dialog(page)).toContainText('needs the internet');
   await expect(dialog(page).getByLabel('What the reader sees')).toContainText('Письмо');
   await expect(dialog(page).getByLabel('What the reader sees')).toContainText('Это текст для ссылки');
   const { url, decoded } = await decodeShown(page);
