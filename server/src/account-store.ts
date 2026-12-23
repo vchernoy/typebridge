@@ -148,7 +148,8 @@ export class AccountStore {
    * Writes revision `base + 1` only if the stored revision is still `base` and the user stays
    * within `limits`. All checks are part of the one statement that switches the row, so concurrent
    * saves cannot pass them together. The document limits apply to a write that adds a live
-   * document, a new or a deleted one; saving a live one is never refused by them. The new content goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
+   * document, a new or a deleted one; saving a live one is never refused by them. The new content
+   * goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
    * The new revision is always `base + 1`: `base` 0 creates a document that never existed, and a
    * deleted one is created again from the revision it was deleted at (a conflict names it).
    */
