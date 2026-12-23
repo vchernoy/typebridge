@@ -9,12 +9,9 @@ flowchart TD
   doc["Document in<br/>your browser"]
   doc -->|Full link| full(["<b>In the link</b><br/>whole document,<br/>not encrypted"])
   doc -->|Short link| enc["Encrypted in<br/>your browser"]
-  doc -.->|"Optional<br/>title preview"| card[("<b>On the server</b><br/>title, description,<br/>image: public")]
   enc --> key(["<b>In the link</b><br/>document id<br/>and key"])
   enc --> copy[("<b>On the server</b><br/>encrypted copy,<br/>no key")]
-  full --> reader["Reader's browser<br/>opens the document"]
-  key --> reader
-  copy --> reader
+  copy -.-|"If you add a<br/>title preview"| card[("<b>On the server</b><br/>title, description,<br/>image: public")]
 ```
 
 A **full link** holds the whole document, compressed but not encrypted, after the `#`; browsers never send that part to a server, so nothing is uploaded. For a **short link**, your browser encrypts the document and uploads only the encrypted copy. The key stays after the `#` in the link, so the server cannot read the document. The server also keeps the link's id, creation and expiry times, size and a hash of its delete token. If you turn on **Show title in link previews** for a short link, the preview title, description and card image are stored on the server unencrypted, and they are public.
