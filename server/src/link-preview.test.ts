@@ -10,7 +10,9 @@ import {
 } from "./api";
 import { CloudflareStore, MemoryStore, type Store } from "./store";
 import { MemoryR2, SqliteD1 } from "./test-helpers";
+import { AccountStore } from "./account-store";
 import { GENERIC_TITLE } from "./preview-page";
+import worker, { type Env } from "./worker";
 
 // Opt-in link previews (#514): public title/description stored with a short link and served as
 // Open Graph tags at /p/<id>. Only the author's plain text; the key never reaches the server.
@@ -199,6 +201,135 @@ for (const [name, makeStore] of [
     });
   });
 }
+
+// R2 and D1 share no transaction (#514): a deletion can run while a card is being written.
+describe("link preview images racing a deletion", () => {
+  const HOUR = 3_600_000;
+
+  async function racing() {
+    const d1 = new SqliteD1();
+    const r2 = new MemoryR2();
+    const store = new CloudflareStore(d1, r2);
+    const server = await setup(store);
+    const made = await server.create(q({ expires: "1", previewTitle: "Card" }));
+    const { id, deleteToken } = made.body;
+    const upload = (bytes = png()) => server.putImage(id, deleteToken, bytes);
+    const remove = async () => expect((await server.remove(id, deleteToken)).status).toBe(204);
+    /** Runs `during` once, after the next upload was accepted and just before its image reaches R2. */
+    const duringNextWrite = (during: () => Promise<unknown>, options: { thenDie?: boolean } = {}) => {
+      const write = r2.put.bind(r2);
+      r2.put = async (key, value) => {
+        r2.put = write;
+        await during();
+        await write(key, value);
+        if (options.thenDie) throw new Error("Worker died");
+      };
+    };
+    const images = () => [...r2.objects.keys()].filter((key) => key.startsWith("p/"));
+    const unfinished = () => d1.db.prepare("SELECT object_key FROM account_orphans").all().length;
+    return { ...server, r2, d1, store, id, upload, remove, duringNextWrite, images, unfinished };
+  }
+
+  it("keeps no image when the link is deleted during the upload", async () => {
+    const { upload, remove, duringNextWrite, images, unfinished } = await racing();
+    duringNextWrite(remove);
+    expect(await upload()).toBe(403);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+  });
+
+  it("keeps no image when the link expires and is cleaned up during the upload", async () => {
+    const { store, upload, duringNextWrite, images, unfinished } = await racing();
+    duringNextWrite(async () => expect(await store.deleteExpired(START + DAY, 100)).toBe(1));
+    expect(await upload()).toBe(403);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+  });
+
+  it("keeps no image when a deletion stops half-way, after its R2 delete", async () => {
+    const { d1, store, upload, remove, duringNextWrite, images, unfinished } = await racing();
+    // The row is still there, claimed for deletion, when the upload lands.
+    duringNextWrite(async () => {
+      d1.db.exec("CREATE TRIGGER stuck BEFORE DELETE ON blobs BEGIN SELECT RAISE(ABORT, 'D1 unavailable'); END");
+      await expect(remove()).rejects.toThrow("D1 unavailable");
+    });
+    expect(await upload()).toBe(403);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+    d1.db.exec("DROP TRIGGER stuck");
+    expect(await store.deleteExpired(START, 100)).toBe(1);
+  });
+
+  it("writes nothing for a link deleted before the image arrived in full", async () => {
+    const { store, id, remove, images, unfinished } = await racing();
+    await remove();
+    expect(await store.putPreviewImage(id, png(), START)).toBe(false);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+  });
+
+  it("keeps no image when a second upload finishes and the link is deleted during the first", async () => {
+    const { upload, remove, duringNextWrite, images, unfinished } = await racing();
+    duringNextWrite(async () => {
+      expect(await upload()).toBe(204);
+      expect(unfinished()).toBe(1); // The first upload stays on record while it is still writing.
+      await remove();
+    });
+    expect(await upload()).toBe(403);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+  });
+
+  it("keeps the image written last when replacements overlap on a live link", async () => {
+    const { id, image, upload, duringNextWrite, unfinished } = await racing();
+    const held = png(1200, 630, 80);
+    duringNextWrite(async () => expect(await upload()).toBe(204));
+    expect(await upload(held)).toBe(204);
+    expect(new Uint8Array(await (await image(id)).arrayBuffer())).toEqual(held);
+    expect(unfinished()).toBe(0);
+  });
+
+  it("leaves the image of an upload that died to the hourly cleanup, if its link is gone", async () => {
+    const { store, id, r2, upload, remove, duringNextWrite, images, unfinished } = await racing();
+    duringNextWrite(remove, { thenDie: true });
+    await expect(upload()).rejects.toThrow("Worker died");
+    expect(images()).toEqual([`p/${id}.png`]);
+    expect(await store.sweepPreviewImages(START + HOUR - 1, HOUR, 10)).toBe(0); // May still be uploading.
+    // A failed R2 delete is retried by the next run.
+    const realDelete = r2.delete.bind(r2);
+    r2.delete = async () => {
+      throw new Error("R2 unavailable");
+    };
+    expect(await store.sweepPreviewImages(START + HOUR, HOUR, 10)).toBe(0);
+    expect(unfinished()).toBe(1);
+    r2.delete = realDelete;
+    expect(await store.sweepPreviewImages(START + HOUR, HOUR, 10)).toBe(1);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+  });
+
+  it("keeps the image of an upload that died, if its link is live", async () => {
+    const { d1, r2, store, id, image, upload, duringNextWrite, unfinished } = await racing();
+    duringNextWrite(async () => {}, { thenDie: true });
+    await expect(upload()).rejects.toThrow("Worker died");
+    // The account cleanup shares the table and must leave these entries alone.
+    expect(await new AccountStore(d1, r2, () => "").sweep(START + HOUR, HOUR, 10)).toBe(0);
+    expect(unfinished()).toBe(1);
+    expect(await store.sweepPreviewImages(START + HOUR, HOUR, 10)).toBe(1);
+    expect(unfinished()).toBe(0);
+    expect((await image(id)).status).toBe(200);
+  });
+
+  it("settles uploads that died from the scheduled cleanup", async () => {
+    const { d1, r2, upload, remove, duringNextWrite, images, unfinished } = await racing();
+    duringNextWrite(remove, { thenDie: true });
+    await expect(upload()).rejects.toThrow("Worker died");
+    d1.db.exec("UPDATE account_orphans SET since = 1");
+    await worker.scheduled(undefined, { DB: d1, BLOBS: r2 } as Env);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+  });
+});
 
 describe("preview PNG check", () => {
   it("accepts only 1200×630 PNG headers", () => {
