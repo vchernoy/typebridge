@@ -1,9 +1,5 @@
 # Which phone plan is cheaper?
 
-Paste this document into TypeBridge, choose Markdown, and open Preview, then share it
-as a rendered page. The recipient moves the slider or edits the prices; both bills
-and the verdict update for them.
-
 Move the slider to your monthly data use. Both bills and the verdict update as you go.
 
 ```calc

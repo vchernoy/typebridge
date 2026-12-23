@@ -45,6 +45,5 @@ Only the three listed rates are accepted; the menu and number field stay in sync
 
 Try Flight and Hotel: for two travelers and three nights the total is 660.00,
 or 330.00 each. Calc owns the defaults (Train and Guesthouse), regardless of
-option order. A host's Reset inputs action restores those defaults; changing
-controls never rewrites the Markdown source. These are numeric calculator
-choices, not quiz answers or checkbox collections.
+option order. **Reset inputs** restores those defaults; changing a control never
+rewrites the text of this document.

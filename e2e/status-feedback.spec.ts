@@ -953,7 +953,7 @@ test('a template after a conflict flush keeps the left-draft conflict notice (#3
   await page.locator('#template-price-quote').click();
   await expect(field).toHaveValue(/^# Price quote\n/);
   await expect.poll(() => storedTexts(page)).toContain('Исходный — правка');
-  await expect(status(page)).toHaveText(CONFLICT_COPY_LEFT + ' New document from the Price quote template.');
+  await expect(status(page)).toHaveText(CONFLICT_COPY_LEFT + ' New document “Price quote”.');
 });
 
 test('import after a conflict flush keeps the left-draft conflict notice', async ({ page, context }) => {

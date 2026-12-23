@@ -1228,20 +1228,29 @@ setupExportImport({
   confirmImport: () => askConfirmChoice({ title: 'Import document?', message: 'Import as a new document? Your current document will be kept.', confirmLabel: 'Import document', cancelLabel: 'Cancel import', returnFocus: document.querySelector<HTMLButtonElement>('#doc-menu-open')! }),
   importDocument: createDocumentFrom,
 });
-// Documents → New from template… (#390): a bundled starter becomes a new document, like Import.
+// Documents → From template or example… (#390, #568): it becomes a new document, like Import, open for editing.
 document.querySelector<HTMLButtonElement>('#new-from-template')!.addEventListener('click', () => {
   if (viewMode) return;
   void chooseTemplate(document.querySelector<HTMLButtonElement>('#doc-menu-open')).then(async template => {
     if (!template) return;
+    let text: string;
     try {
-      const switched = await createDocumentFrom({ title: template.title, text: template.text, format: template.format });
+      text = typeof template.text === 'string' ? template.text : await template.text();
+    } catch {
+      announceAction(`Could not load “${template.title}”. Check your connection and try again.`, { kind: 'failure' });
+      return;
+    }
+    try {
+      const switched = await createDocumentFrom({ title: template.title, text, format: template.format });
+      // The copy is there to be changed, also when this window was showing Preview.
+      if (switched.opened) markdownView?.edit();
       // Like Import: always confirm, and keep a conflict notice the switch flush created.
       announceAction(
-        switched.opened ? `New document from the ${template.title} template.` : `The ${template.title} template was saved in Documents; current text was kept.`,
+        switched.opened ? `New document “${template.title}”.` : `“${template.title}” was saved in Documents; current text was kept.`,
         { keepConflict: switched.conflict },
       );
     } catch {
-      announceAction('Could not create a document from the template: browser storage cannot be used.');
+      announceAction('Could not create the document: browser storage cannot be used.');
     }
   });
 });
