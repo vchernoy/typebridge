@@ -56,6 +56,7 @@ describe('Markdown names without a # heading', () => {
   it('reads a heading line with long runs of spaces quickly (#629)', () => {
     const start = performance.now();
     expect(name('# ' + 'words '.repeat(10_000) + ' '.repeat(60_000) + 'x')).toMatch(/^words words/);
+    expect(name('# ' + ' '.repeat(3000) + '\u2028x')).toBe('x');
     expect(performance.now() - start).toBeLessThan(1500);
   });
 });

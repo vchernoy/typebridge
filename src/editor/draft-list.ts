@@ -128,7 +128,7 @@ function capName(text: string): string {
 export function firstMarkdownHeading(text: string): string {
   let fence = '';
   for (const whole of text.split(/\r\n|\r|\n/)) {
-    const line = whole.slice(0, PREVIEW_SOURCE_MAX); // The heading pattern is slow on long runs of spaces.
+    const line = whole.slice(0, PREVIEW_SOURCE_MAX);
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (marker) {
       if (!fence) fence = marker;
@@ -136,9 +136,13 @@ export function firstMarkdownHeading(text: string): string {
       continue;
     }
     if (fence) continue;
-    const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
-    if (!heading) continue;
-    const body = (heading[1] ?? '').replace(/(?:^|[ \t]+)#+$/, '').trim();
+    // By hand, not with one pattern, which would try every split of a long run of spaces (#629).
+    const start = /^ {0,3}#{1,6}(?=[ \t]|$)/.exec(line)?.[0].length;
+    if (start === undefined) continue;
+    let body = line.slice(start).trim();
+    let end = body.length;
+    while (body[end - 1] === '#') end--;
+    if (end === 0 || /[ \t]/.test(body[end - 1]!)) body = body.slice(0, end).trimEnd();
     if (body) return body;
   }
   return '';

@@ -178,13 +178,13 @@ export class Account {
   /** Re-reads which unlock methods exist. Keeps the key unlocked if the account still uses it. */
   async refresh(): Promise<void> {
     this.checkIdle();
-    if (!this.signIn.signedIn()) return this.set({ kind: 'signed-out' });
+    if (!this.signIn.signedIn()) return this.expired();
     let keys;
     try {
       keys = await this.client.keys();
     } catch (error) {
       if (error instanceof AccountError && error.status === 403 && error.code === 'not_invited') return this.set({ kind: 'not-invited' });
-      if (error instanceof AccountError && error.status === 401) return this.set({ kind: 'signed-out' });
+      if (error instanceof AccountError && error.status === 401) return this.expired();
       throw error;
     }
     const methods = keys.map((key) => key.method);
@@ -197,6 +197,12 @@ export class Account {
     }
     const stillOurs = this.key !== null && keys.every((key) => key.keyId === this.key!.keyId);
     this.set({ kind: stillOurs ? 'unlocked' : 'locked', methods });
+  }
+
+  /** Forgets an unfinished set-up too: the next person to sign in on this page may be someone else. */
+  private expired(): void {
+    this.setPending(null);
+    this.set({ kind: 'signed-out' });
   }
 
   /**

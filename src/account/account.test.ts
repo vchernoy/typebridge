@@ -371,6 +371,27 @@ describe('locking after an hour without account use (#448)', () => {
     expect(account.state).toEqual({ kind: 'locked', methods: ['recovery-code'] });
   });
 
+  it('forgets an unfinished set-up when the sign-in expires, so the next person gets another code (#628)', async () => {
+    const server = accountTestServer({ now: NOW });
+    let user = 'user_a';
+    let expired = false;
+    const provider = signInAs('user_a');
+    provider.token = async () => (expired ? 'expired' : testToken(user, NOW));
+    const account = new Account(provider, TEST_API, server.fetch);
+    await account.signInAndLoad();
+    const first = await account.startSetUp();
+    expired = true;
+    await account.refresh();
+    expect(account.state.kind).toBe('signed-out');
+    expect(vi.getTimerCount()).toBe(0);
+    expired = false;
+    user = 'user_b';
+    await account.signInAndLoad();
+    const second = await account.startSetUp();
+    expect(second.recoveryCode).not.toBe(first.recoveryCode);
+    expect(second.keyId).not.toBe(first.keyId);
+  });
+
   it('counts the hour of an unfinished set-up from the last attempt', async () => {
     const { account, pending } = await unfinishedSetUp();
     vi.advanceTimersByTime(IDLE_LOCK_MS - 1);

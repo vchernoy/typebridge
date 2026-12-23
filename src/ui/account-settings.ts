@@ -119,7 +119,10 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
       await account.refresh();
       if (account.state.kind === 'unlocked') return SET_UP_TEXT;
       if (account.state.kind === 'locked') return ALREADY_SET_UP_TEXT;
-      if (account.state.kind === 'signed-out') return 'Your sign-in expired. Sign in again.';
+      if (account.state.kind === 'signed-out') {
+        await account.signOut(); // Ends the sign-in service's session too, as `run` does on a 401.
+        return 'Your sign-in expired. Sign in again.';
+      }
       if (account.state.kind !== 'needs-setup') return;
       const pending = await account.startSetUp();
       if (!(await showRecoveryCode(pending.recoveryCode, 'Set up encryption', opener))) return 'Encryption was not set up. Nothing was stored.';
@@ -128,7 +131,7 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
       } catch (error) {
         if (error instanceof AlreadySetUpError) {
           await account.refresh();
-          return ALREADY_SET_UP_TEXT;
+          return 'Another device set this account up meanwhile. The code you just saved does not open it; use the one saved there.';
         }
         throw error;
       }
