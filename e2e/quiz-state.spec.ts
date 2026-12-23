@@ -1,5 +1,5 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
-import { setAutosave } from './settings-helpers';
+import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
+import { currentDocumentId, setAutosave } from './settings-helpers';
 import { decodeSharePayload, encodeSharePayload, sharePayloadFromHash } from '../src/editor/share-link';
 
 // Quiz attempts persist beside reader inputs (#327), through ActiveMD's quiz state API.
@@ -17,7 +17,7 @@ async function makeDocument(page: Page, text = seeded) {
 async function preview(page: Page) {
   await page.locator('#document-view-preview').click(); await expect(page.locator('#rendered-document .active-doc')).toBeVisible();
 }
-type Row = { id: string; inputs: [string, number][]; quiz?: { version: 1; groups: Array<{ status: string; inputs: [string, number][] }> } };
+type Row = { id: string; revision: number; inputs: [string, number][]; quiz?: { version: 1; groups: Array<{ status: string; inputs: [string, number][] }> } };
 async function states(page: Page, prefix: string) {
   return page.evaluate(prefix => new Promise<Row[]>(resolve => {
     const r = indexedDB.open('typebridge'); r.onsuccess = () => {
@@ -320,6 +320,130 @@ test('shared reader Reset clears a quiz-only conflict across tabs and reload', a
   await expect(answer(page)).toHaveValue('');
 });
 
+test('shared reader: an autosave still pending after Keep cannot replace the kept attempt (#525)', async ({ page, context }) => {
+  const made = await encodeSharePayload({ title: 'Seeded', text: seeded, format: 'markdown', view: 'rendered', edit: false });
+  if (!made.ok) throw new Error('Share encoding failed');
+  const url = '/read.html#doc=' + made.payload;
+  const saved = 'Inputs saved on this device.';
+  const conflict = 'Inputs changed in another tab.';
+  const status = (reader: Page) => reader.locator('#reader-input-status');
+  const answer = (reader: Page) => reader.locator('#read-text').getByRole('textbox', { name: 'Your answer' });
+
+  // This tab never hears about other tabs' saves, as when its save starts before the notice
+  // arrives. Only the revision check inside the IndexedDB transaction can stop it.
+  await page.addInitScript(() => {
+    const onmessage = Object.getOwnPropertyDescriptor(BroadcastChannel.prototype, 'onmessage')!;
+    Object.defineProperty(BroadcastChannel.prototype, 'onmessage', { ...onmessage, set(this: BroadcastChannel, handler) {
+      if (this.name !== 'typebridge-reader-inputs.v1') onmessage.set!.call(this, handler);
+    } });
+  });
+  await page.goto(url);
+  await page.locator('#read-text').getByRole('button', { name: 'Start' }).click();
+  await answer(page).fill('13');
+  await expect(status(page)).toHaveText(saved);
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(answer(other)).toHaveValue('13');
+
+  await answer(page).fill('17');
+  await expect(status(other)).toContainText(conflict);
+  await expect(status(page)).toHaveText(saved);
+  await answer(other).fill('19');
+  const [before] = await states(page, 'shared:');
+
+  // The clock is shared by both tabs: this tab's debounced save stays queued until released.
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await answer(page).fill('23');
+  await expect(status(page)).toHaveText('Saving inputs…');
+  await other.getByRole('button', { name: 'Keep these values' }).click();
+  await expect(status(other)).toHaveText(saved);
+  const [kept] = await states(other, 'shared:');
+  expect(kept.revision).toBe(before.revision + 1);
+  expect(kept.quiz).not.toEqual(before.quiz);
+  await expect(status(page)).toHaveText('Saving inputs…');
+
+  // Release it. The conflict is reported only after the refused transaction has finished.
+  await page.clock.runFor(1000);
+  await expect(status(page)).toContainText(conflict);
+  await expect(answer(page)).toHaveValue('23');
+  await expect(status(other)).toHaveText(saved);
+  expect(await states(page, 'shared:')).toEqual([kept]);
+  await page.reload();
+  await expect(answer(page)).toHaveValue('19');
+  expect(await states(page, 'shared:')).toEqual([kept]);
+});
+
+/** Two Rendered windows of one saved document: `saved` holds the stored checked attempt, `stale` a refused draft. */
+async function conflictingEditors(page: Page, context: BrowserContext) {
+  await makeDocument(page);
+  const id = await currentDocumentId(page);
+  const saved = await context.newPage(), stale = await context.newPage();
+  for (const editor of [saved, stale]) {
+    await editor.goto('/editor.html?doc=' + id + '&mode=view');
+    await expect(editor.locator('#editor')).toHaveValue(seeded);
+    await preview(editor);
+    await expect(editor.locator('#editable-input-status')).toHaveText('Inputs are saved separately from source.');
+  }
+  await saved.getByRole('spinbutton', { name: 'Shirt price' }).fill('45');
+  const drawn = await startAndCheck(saved.locator('#rendered-document'));
+  await expect.poll(async () => (await states(saved, 'editable:'))[0]?.quiz?.groups[0]?.status).toBe('checked');
+  await expect(saved.locator('#editable-input-status')).toHaveText('Inputs saved on this device.');
+  const [stored] = await states(saved, 'editable:');
+  expect(stored.inputs).toContainEqual(['price', 45]);
+
+  const root = stale.locator('#rendered-document');
+  await stale.getByRole('spinbutton', { name: 'Shirt price' }).fill('55');
+  await root.getByRole('button', { name: 'Start' }).click();
+  await root.getByRole('textbox', { name: 'Your answer' }).fill('17');
+  await expect(stale.locator('#editable-input-status')).toContainText('Saved inputs changed');
+  return { stale, root, drawn, stored };
+}
+
+test('editor conflict keeps this window\'s attempt until Load brings the saved numbers and attempt together (#525)', async ({ page, context }) => {
+  const { stale, root, drawn, stored } = await conflictingEditors(page, context);
+  const price = stale.getByRole('spinbutton', { name: 'Shirt price' });
+  const answer = root.getByRole('textbox', { name: 'Your answer' });
+  await expect(price).toHaveValue('55');
+  await expect(answer).toHaveValue('17');
+  await expect(root.getByRole('button', { name: 'Check' })).toBeVisible();
+  expect(await states(stale, 'editable:')).toEqual([stored]);
+
+  await stale.locator('#editable-input-load').click();
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+  await expect(price).toHaveValue('45');
+  await expect(answer).toHaveValue(String(drawn[1]! * drawn[2]!));
+  await expect(answer).toBeDisabled();
+  expect(await numbers(root)).toEqual(drawn);
+
+  // Saving works again from the loaded revision, and the refused draft never reached storage.
+  await expect(stale.locator('#editable-input-status')).toHaveText('Inputs are saved separately from source.');
+  await price.fill('60');
+  await expect(stale.locator('#editable-input-status')).toHaveText('Inputs saved on this device.');
+  const [next] = await states(stale, 'editable:');
+  expect(next.revision).toBe(stored.revision + 1);
+  expect(next.inputs).toContainEqual(['price', 60]);
+  expect(next.quiz).toEqual(stored.quiz);
+});
+
+test('editor Reset under a conflict clears only this window; Load still brings the saved attempt (#525)', async ({ page, context }) => {
+  const { stale, root, drawn, stored } = await conflictingEditors(page, context);
+  await stale.clock.install();
+  await stale.clock.pauseAt(new Date(Date.now() + 1000));
+  await stale.locator('#editable-input-reset').click();
+  await expect(root.getByRole('button', { name: 'Start' })).toBeVisible();
+  await expect(stale.getByRole('spinbutton', { name: 'Shirt price' })).toHaveValue('40');
+  await stale.clock.runFor(1000);
+  await expect(stale.locator('#editable-input-status')).toContainText('Saved inputs changed');
+  expect(await states(stale, 'editable:')).toEqual([stored]);
+  await stale.clock.resume();
+
+  await stale.locator('#editable-input-load').click();
+  await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
+  await expect(stale.getByRole('spinbutton', { name: 'Shirt price' })).toHaveValue('45');
+  expect(await numbers(root)).toEqual(drawn);
+  expect(await states(stale, 'editable:')).toEqual([stored]);
+});
 
 test('Private session rolls back an in-flight quiz-only shared-reader write (#525)', async ({ page }) => {
   const made = await encodeSharePayload({ title: 'Seeded privacy race', text: seeded, format: 'markdown', view: 'rendered', edit: false });
