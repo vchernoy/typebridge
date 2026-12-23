@@ -3,7 +3,7 @@
  * with session tokens signed by a test issuer. Server tests call it directly; browser-side tests
  * use its `fetch` so the client is checked against the real routes, not a mock.
  */
-import { handle, parseConfig, type Deps } from './api';
+import { handle, parseConfig, type Deps, type Limiter } from './api';
 import { parseAccountConfig } from './account-api';
 import { AccountStore } from './account-store';
 import type { AuthConfig, KeySource } from './auth';
@@ -19,7 +19,9 @@ const json = (value: unknown) => b64url(new TextEncoder().encode(JSON.stringify(
 
 const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
 const publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
-const keys: KeySource = { keys: async () => [{ kty: 'RSA', n: publicJwk.n, e: publicJwk.e, kid: 'k1', alg: 'RS256' }] };
+/** The test issuer's published keys. */
+export const TEST_JWKS = { keys: [{ kty: 'RSA', n: publicJwk.n, e: publicJwk.e, kid: 'k1', alg: 'RS256' }] };
+const keys: KeySource = { keys: async () => TEST_JWKS.keys };
 
 /** A session token for `sub`, valid for `seconds` (a minute) after `now`, presented by `origin`. */
 export async function testToken(sub: string, now: number, options: { seconds?: number; origin?: string } = {}): Promise<string> {
@@ -29,7 +31,7 @@ export async function testToken(sub: string, now: number, options: { seconds?: n
 }
 
 /** `origin` is the app's origin (TEST_ORIGIN); browser tests pass the page's. */
-export function accountTestServer(options: { now: number | (() => number); users?: string[]; env?: Record<string, string>; origin?: string }) {
+export function accountTestServer(options: { now: number | (() => number); users?: string[]; env?: Record<string, string>; origin?: string; limiter?: Limiter }) {
   const origin = options.origin ?? TEST_ORIGIN;
   const now = typeof options.now === 'number' ? () => options.now as number : options.now;
   const auth: AuthConfig = { issuer: TEST_ISSUER, authorizedParties: [origin], allowedUsers: options.users ?? ['user_a', 'user_b', 'user_owner'] };
@@ -40,6 +42,7 @@ export function accountTestServer(options: { now: number | (() => number); users
     config: parseConfig({ ALLOWED_ORIGIN: origin }),
     now,
     randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
+    limiter: options.limiter,
     auth: { config: auth, keys },
     account: { store: new AccountStore(new SqliteD1(), r2, () => String(++suffix)), config: parseAccountConfig(options.env ?? {}) },
   };

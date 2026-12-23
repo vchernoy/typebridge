@@ -50,7 +50,7 @@ export interface Config {
 
 export interface Limiter {
   /** Resolves true when the request may proceed. */
-  allow(kind: 'upload' | 'read', key: string): Promise<boolean>;
+  allow(kind: 'upload' | 'read' | 'account', key: string): Promise<boolean>;
 }
 
 export interface Deps {
@@ -289,6 +289,8 @@ async function account(deps: Deps, request: Request, url: URL, path: string[]): 
   if (!deps.account) return fail(config, request, 404, 'not_found');
   const user = await signedIn(deps, request);
   if (user instanceof Response) return user;
+  // Per user, not per address: people may share one, and one person may use several.
+  if (deps.limiter && planFor(user.userId, deps.account.config) !== 'owner' && !(await deps.limiter.allow('account', user.userId))) return fail(config, request, 429, 'rate_limited');
   return handleAccount(
     {
       store: deps.account.store,
