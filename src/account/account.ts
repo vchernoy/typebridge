@@ -2,7 +2,8 @@
  * The page's account (#435): who is signed in, whether the account's encryption is set up, and
  * the unlocked master key while this page is open. The UI reads `state` and calls the actions;
  * every action that talks to the server starts from something the person did. The master key
- * is kept in memory only: closing or reloading the page locks the account again.
+ * is kept in memory only: closing or reloading the page locks the account again, and so does an
+ * hour without account use (#448).
  */
 import { ACCOUNT_API, AccountClient, AccountError } from './client';
 import { createSignIn, type SignInProvider } from './sign-in';
@@ -29,13 +30,30 @@ export type AccountState =
   | { kind: 'not-invited' }
   /** Signed in; encryption is not set up yet. */
   | { kind: 'needs-setup' }
-  | { kind: 'locked'; methods: UnlockMethod[] }
+  /** `idle`: it has just locked itself after IDLE_LOCK_MS without account use. */
+  | { kind: 'locked'; methods: UnlockMethod[]; idle?: true }
   | { kind: 'unlocked'; methods: UnlockMethod[] };
+
+/**
+ * The key is forgotten this long after the last account use: unlocking, listing, opening or
+ * saving a document, or changing an unlock method. Typing does not count.
+ */
+export const IDLE_LOCK_MS = 60 * 60 * 1000;
+
+/** The action needs the master key, and the account is locked. */
+export class AccountLockedError extends Error {
+  constructor() {
+    super('The account is locked');
+    this.name = 'AccountLockedError';
+  }
+}
 
 export class Account {
   readonly client: AccountClient;
   private current: AccountState = { kind: 'signed-out' };
   private key: Unlocked | null = null;
+  private lastUse = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
   /** A set-up whose write has not succeeded yet; kept so a retry uses the same key and code. */
   private pending: PendingSetUp | null = null;
   /** The plan's short-link expiries, read once per sign-in (#435). */
@@ -55,9 +73,29 @@ export class Account {
     return this.current;
   }
 
-  /** The master key while unlocked on this page. */
+  /** The master key while unlocked on this page. Reading it does not count as use. */
   get unlocked(): Unlocked | null {
+    // A sleeping device or tab delays the timer, so the time is compared here as well.
+    if (this.key && Date.now() - this.lastUse >= IDLE_LOCK_MS) this.lockIdle();
     return this.key;
+  }
+
+  /** The master key for an account action, which starts the hour again; null while locked. */
+  use(): Unlocked | null {
+    const key = this.unlocked;
+    if (key) this.keep(key);
+    return key;
+  }
+
+  private keep(key: Unlocked): void {
+    this.key = key;
+    this.lastUse = Date.now();
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => this.lockIdle(), IDLE_LOCK_MS);
+  }
+
+  private lockIdle(): void {
+    if (this.current.kind === 'unlocked') this.set({ kind: 'locked', methods: this.current.methods, idle: true });
   }
 
   onChange(listener: (state: AccountState) => void): () => void {
@@ -67,7 +105,10 @@ export class Account {
 
   private set(state: AccountState): void {
     this.current = state;
-    if (state.kind !== 'unlocked') this.key = null;
+    if (state.kind !== 'unlocked') {
+      this.key = null;
+      clearTimeout(this.idleTimer);
+    }
     if (state.kind === 'signed-out') this.limits = null;
     for (const listener of this.listeners) listener(state);
   }
@@ -128,7 +169,7 @@ export class Account {
     if (keys.length === 0) return this.set({ kind: 'needs-setup' });
     // An earlier set-up from this page landed although its answer was lost.
     if (this.pending && keys.every((key) => key.keyId === this.pending!.keyId)) {
-      this.key = { masterKey: this.pending.masterKey, keyId: this.pending.keyId };
+      this.keep({ masterKey: this.pending.masterKey, keyId: this.pending.keyId });
       this.pending = null;
       this.current = { kind: 'unlocked', methods };
     }
@@ -148,7 +189,7 @@ export class Account {
   /** Stores the prepared key once the person has saved the recovery code. Safe to retry. */
   async finishSetUp(pending: PendingSetUp): Promise<void> {
     try {
-      this.key = await commitSetUp(this.client, pending);
+      this.keep(await commitSetUp(this.client, pending));
     } catch (error) {
       if (error instanceof AlreadySetUpError) this.pending = null;
       throw error;
@@ -170,7 +211,7 @@ export class Account {
 
   private async unlockWith(open: () => Promise<Unlocked>): Promise<void> {
     const known = this.current.kind === 'locked' ? this.current.methods : [];
-    this.key = await open();
+    this.keep(await open());
     // Keep the methods already known in case the refresh below fails.
     this.current = { kind: 'unlocked', methods: known };
     await this.refresh();
@@ -187,8 +228,9 @@ export class Account {
   }
 
   private need(): Unlocked {
-    if (!this.key) throw new Error('The account is locked');
-    return this.key;
+    const key = this.use();
+    if (!key) throw new AccountLockedError();
+    return key;
   }
 
   async setPassphrase(passphrase: string): Promise<void> {
@@ -203,6 +245,7 @@ export class Account {
   }
 
   async removeMethod(method: UnlockMethod): Promise<void> {
+    this.need(); // The request needs no key, but a page that locked itself changes nothing.
     await removeUnlockMethod(this.client, method);
     await this.refresh();
   }
