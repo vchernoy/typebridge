@@ -23,7 +23,7 @@ export type EmbedHooksDeps = {
   setTitle: (title: string) => void;
   commitTitle: (value: string, start?: number, end?: number) => TitleEditResult | null;
   applyTitleEdit: EditorWindowApi['__typebridgeTitleEdit'];
-  toggleTransliteration: () => void;
+  toggleOnShortcut: (event: KeyboardEvent) => boolean;
   openFind: () => void;
 };
 
@@ -50,7 +50,7 @@ export function installEmbedHooks(deps: EmbedHooksDeps): void {
     },
     __typebridgeGetTitle: deps.getTitle,
     __typebridgeSetTitle: deps.setTitle,
-    __typebridgeToggleTransliteration: deps.toggleTransliteration,
+    __typebridgeToggleOnShortcut: deps.toggleOnShortcut,
     __typebridgeOpenFind: deps.openFind,
     __typebridgeTitleCommit: deps.commitTitle,
     __typebridgeTitleEdit: deps.applyTitleEdit,

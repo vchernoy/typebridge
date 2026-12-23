@@ -8,6 +8,10 @@ body.read-page {
   background: var(--background);
   color: var(--text);
 }
+/* A scrollbar that appears with the finished document must not move the page actions either (#601). */
+:root:has(.read-actions) {
+  scrollbar-gutter: stable;
+}
 .read-heading .read-title {
   min-width: 0;
 }
@@ -147,6 +151,10 @@ body.read-page {
 }
 #read-share[hidden] {
   display: none;
+}
+/* Its place is kept while the document is prepared; unseen, it is no focus stop either (#601). */
+#read-share[data-pending] {
+  visibility: hidden;
 }
 .read-heading .read-title {
   margin-top: 8px;
