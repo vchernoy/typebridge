@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { draftListName, firstMarkdownTextLine } from '../src/editor/draft-list';
+import { draftListName } from '../src/editor/draft-list';
+
+const nameOf = (text: string) => draftListName({ title: 'Untitled document', text, format: 'markdown' });
 
 describe('Markdown names without a # heading', () => {
   it.each([
@@ -22,13 +24,22 @@ describe('Markdown names without a # heading', () => {
     ['> Quoted start', 'Quoted start'],
     ['- [ ] First task', 'First task'],
     ['1. First item', 'First item'],
-    ['**Bold** start', '**Bold** start'],
+    ['**Bold** start', 'Bold start'],
+    ['## `Plan` with [links](https://a.example) ##', 'Plan with links'],
+    ['Write to <me@example.com>', 'Write to me@example.com'],
+    ['<me@example.com>', 'me@example.com'],
+    ['<https://a.example/_x_>\nSecond line', 'https://a.example/_x_'],
+    ['<div align="center">\n</div>\n<tel:+1-555>', 'tel:+1-555'],
+    ['See [the docs][d]\n\n[d]: https://a.example', 'See the docs'],
+    ['# ![](logo.png)\n\nMy project', 'My project'],
+    ['# {{total}}\n\nMonthly total', 'Monthly total'],
+    ['Plan | Price\n---|---\nBasic | 10', 'Plan Price'],
   ])('names %j', (text, name) => {
-    expect(firstMarkdownTextLine(text)).toBe(name);
+    expect(nameOf(text)).toBe(name);
   });
 
-  it.each(['', '\n\n', '```\nonly code\n```', '---\n---', '<!-- only a comment -->', '===\n---'])('finds nothing in %j', text => {
-    expect(firstMarkdownTextLine(text)).toBe('');
+  it.each(['', '\n\n', '```\nonly code\n```', '---\n---', '<!-- only a comment -->', '===\n---', '![](logo.png)', '[d]: https://a.example'])('finds nothing in %j', text => {
+    expect(nameOf(text)).toBe('Untitled document');
   });
 
   it('prefers a # heading, then the first line; keeps explicit names; plain text unchanged', () => {
@@ -37,6 +48,12 @@ describe('Markdown names without a # heading', () => {
     expect(draftListName({ title: 'Untitled document', text: '```\ncode\n```', format: 'markdown' })).toBe('Untitled document');
     expect(draftListName({ title: 'My name', text: 'Title\n===', format: 'markdown' })).toBe('My name');
     expect(draftListName({ title: 'Untitled document', text: '```\ncode\n```', format: 'plain' })).toBe('```');
+  });
+
+  it('looks for words only so far, so a long text without any stays quick to list', () => {
+    const name = (lines: number) => draftListName({ title: 'Untitled document', format: 'markdown', text: ':value[x]\n\n'.repeat(lines) + 'Late words' });
+    expect(name(10)).toBe('Late words');
+    expect(name(3000)).toBe('Untitled document');
   });
 
   it('caps long lines', () => {
