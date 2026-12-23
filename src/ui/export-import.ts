@@ -1,5 +1,8 @@
 import { documentFormat, type DocumentFormat } from '../editor/document-fields';
-import { DATA_SLOT, exportStandalone } from '../standalone/document';
+import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
+import { storedQuizState, type StoredQuizState } from '../editor/quiz-state';
+import { DATA_SLOT, exportStandalone, supportsInputs } from '../standalone/document';
+import { askConfirmChoice } from './confirm-dialog';
 
 const STANDALONE_TEMPLATE_URL = '/standalone-template.html';
 
@@ -11,6 +14,19 @@ async function forgetCachedTemplate(): Promise<void> {
     }
   } catch { /* No Cache Storage here; nothing was cached. */ }
 }
+
+/** The published viewer template, or nothing when it cannot be loaded. */
+async function fetchTemplate(cache: RequestCache = 'default'): Promise<string | undefined> {
+  try {
+    const response = await fetch(STANDALONE_TEMPLATE_URL, { cache });
+    if (!response.ok) return;
+    const template = await response.text();
+    // Exactly one data slot: anything else is not the viewer, whatever the HTTP status said.
+    if (template.split(DATA_SLOT).length === 2) return template;
+    await forgetCachedTemplate();
+  } catch { /* Reported by the caller, like any other response that is not the viewer. */ }
+}
+
 /**
  * Export (TXT, TypeBridge JSON) and Import of one document. The file formats and checks are
  * pure functions; `setupExportImport` wires the Documents menu buttons. Saving an import and
@@ -63,9 +79,93 @@ function downloadText(filename: string, content: string, mime: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Values accepted in Preview for the exact document shown, as Share captures them (#349, #372). */
+export type CurrentValues = { inputs?: InputSnapshot; quiz?: StoredQuizState };
+
+/** Does this source declare calc inputs or quiz questions? Decides only whether export asks. */
+export function declaresInputs(text: string): boolean {
+  return /^[ \t>]*(?:`{3,}|~{3,})[ \t]*calc\b.*\n(?:(?![ \t>]*(?:`{3,}|~{3,})).*\n)*?[ \t>]*input[ \t]/m.test(text)
+    || /^[ \t>]*:{3,}question\b/m.test(text);
+}
+
+/** What the chosen file holds, in words; nothing when the document has no values to choose. */
+export function exportValuesSummary(values: CurrentValues, current: boolean): string {
+  const count = values.inputs?.values.length ?? 0;
+  const yours = [
+    ...(count ? [`${count} current parameter${count === 1 ? '' : 's'}`] : []),
+    ...(values.quiz ? ['current quiz answers and results'] : []),
+  ].join(' and ');
+  if (!yours) return '';
+  if (!current) return `The file contains the document’s title and text. It starts with the author’s values${values.quiz ? ' and fresh quizzes' : ''}, without your ${yours}.`;
+  return `The file contains the document’s title and text, and your ${yours}. Anyone with the file can read them. Reset inputs in the file returns to the author’s values.`
+    + (values.inputs?.version === 3 ? ' Included parameters share text fields with everyone who has the file.' : '');
+}
+
+/**
+ * Ask which values the interactive HTML file starts with: the author's (the default) or, on request,
+ * the current ones. Nothing to choose means no question. `undefined` when cancelled.
+ */
+async function chooseExportValues(source: { text: string; format?: DocumentFormat }, captured: CurrentValues, returnFocus: HTMLElement): Promise<CurrentValues | undefined> {
+  const checked = captured.inputs && inspectInputSnapshot(captured.inputs);
+  const inputs = checked && checked.ok ? checked.snapshot : undefined;
+  const values: CurrentValues = inputs ? { inputs, quiz: storedQuizState(captured.quiz) } : {};
+  const available = exportValuesSummary(values, true) !== '';
+  // Loaded, and nothing in it; or not loaded, and nothing declared.
+  if (!available && (inputs || source.format !== 'markdown' || !declaresInputs(source.text))) return {};
+
+  const content = document.createElement('div');
+  content.className = 'share-dialog';
+  const kind = document.createElement('fieldset');
+  kind.className = 'share-kind';
+  const legend = document.createElement('legend');
+  legend.textContent = 'The file starts with';
+  kind.append(legend);
+  const summary = document.createElement('p');
+  summary.id = 'export-values-summary';
+  summary.setAttribute('aria-live', 'polite');
+  const choice = (id: string, label: string): HTMLInputElement => {
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'export-values';
+    input.id = id;
+    const wrapper = document.createElement('label');
+    wrapper.className = 'share-kind-option';
+    wrapper.append(input, ' ', label);
+    kind.append(wrapper);
+    return input;
+  };
+  const author = choice('export-values-author', 'Author’s values');
+  const current = choice('export-values-current', 'Current values');
+  author.checked = true;
+  current.disabled = !available;
+  // The names and values themselves stay folded: some are never shown in the document.
+  const list = document.createElement('details');
+  list.className = 'share-preview-disclosure';
+  const listTitle = document.createElement('summary');
+  listTitle.textContent = 'Included parameters';
+  const listText = document.createElement('div');
+  listText.className = 'share-preview';
+  listText.textContent = (inputs?.values ?? []).map(([name, value]) => `${name} = ${JSON.stringify(value)}`).join('\n');
+  list.append(listTitle, listText);
+  const show = (): void => {
+    summary.textContent = available ? exportValuesSummary(values, current.checked)
+      : 'The file contains the document’s title and text. It starts with the author’s values. Current values are unavailable: open Preview to load them before exporting.';
+    list.hidden = !current.checked || !inputs?.values.length;
+  };
+  author.addEventListener('change', show);
+  current.addEventListener('change', show);
+  show();
+  content.append(kind, summary, list);
+  const accepted = await askConfirmChoice({ title: 'Export interactive HTML', message: content, confirmLabel: 'Export', cancelLabel: 'Cancel', returnFocus });
+  if (!accepted) return;
+  return current.checked ? values : {};
+}
+
 export type ExportImportDeps = {
   /** Title (or the Untitled default) and text currently shown. */
   exportSurface: () => { title: string; text: string; format?: DocumentFormat };
+  /** Current reader values of the same surface; asked for only by the interactive HTML export. */
+  currentValues: () => CurrentValues;
   announce: (text: string, options?: { keepConflict?: boolean }) => void;
   isViewMode: () => boolean;
   /** Ask before importing; resolves false to cancel. */
@@ -92,35 +192,39 @@ export function setupExportImport(deps: ExportImportDeps): void {
   });
   // One self-contained HTML file that works offline (#386): the published viewer template
   // (fetched from this site, cached for offline use after the first export) plus this document.
-  // Readers start from the calc defaults; inputs entered here are not included.
+  // Readers start from the author's values unless the current ones are chosen here.
   const exportHtml = document.querySelector<HTMLButtonElement>('#export-html')!;
   exportHtml.addEventListener('click', async () => {
+    // Captured together, before any wait: the file matches what was shown at the click.
     const { title, text, format } = deps.exportSurface();
+    const captured = deps.currentValues();
     exportHtml.disabled = true;
     try {
-      let template: string;
-      try {
-        const response = await fetch(STANDALONE_TEMPLATE_URL);
-        if (!response.ok) throw new Error(String(response.status));
-        template = await response.text();
-        // Exactly one data slot: anything else is not the viewer, whatever the HTTP status said.
-        if (template.split(DATA_SLOT).length !== 2) {
-          await forgetCachedTemplate();
-          throw new Error('Not the viewer template');
+      const values = await chooseExportValues({ text, format }, captured, document.querySelector<HTMLButtonElement>('#doc-menu-open')!);
+      if (!values) return;
+      let template = await fetchTemplate();
+      if (template && values.inputs && !supportsInputs(template)) {
+        // Cached by an earlier version: that viewer would open the file without the chosen values.
+        await forgetCachedTemplate();
+        template = await fetchTemplate('reload');
+        if (template && !supportsInputs(template)) {
+          deps.announce('Could not export current values: the viewer is out of date. Reload TypeBridge and try again, or export with the author’s values.');
+          return;
         }
-      } catch {
+      }
+      if (!template) {
         deps.announce('Could not export interactive HTML: the viewer could not be loaded. Connect to the internet and try again.');
         return;
       }
       let html: string;
       try {
-        html = exportStandalone(template, { title: title.slice(0, 150), text, format: format ?? 'plain' });
+        html = exportStandalone(template, { title: title.slice(0, 150), text, format: format ?? 'plain', ...values });
       } catch {
-        deps.announce('Could not export interactive HTML: the document is larger than 2 MB.');
+        deps.announce(`Could not export interactive HTML: the document ${values.inputs ? 'with its current values ' : ''}is larger than 2 MB.`);
         return;
       }
       downloadText(safeFilename(title) + '.html', html, 'text/html;charset=utf-8');
-      deps.announce('Interactive HTML exported');
+      deps.announce(values.inputs ? 'Interactive HTML exported with current values' : 'Interactive HTML exported');
     } finally {
       exportHtml.disabled = false;
     }

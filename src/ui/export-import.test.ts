@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exportJson, parseImportFile, safeFilename } from './export-import';
+import { declaresInputs, exportJson, exportValuesSummary, parseImportFile, safeFilename } from './export-import';
 
 describe('export/import formats', () => {
   it('makes file-system-safe names and keeps Cyrillic', () => {
@@ -37,5 +37,39 @@ describe('export/import formats', () => {
     expect(() => parseImportFile('x.json', '{"format":"other"}')).toThrow('Not a supported TypeBridge document');
     expect(() => parseImportFile('x.json', JSON.stringify({ format: 'typebridge-draft', version: 2, draft: { title: 't', text: 'x' } }))).toThrow('Not a supported');
     expect(() => parseImportFile('x.json', 'not json')).toThrow();
+  });
+});
+
+describe('values in an interactive HTML export', () => {
+  const numbers = { version: 1 as const, values: [['x', 7], ['y', 2]] as [string, number][] };
+  const quiz = { version: 1 as const, groups: [] };
+
+  it('says what goes into the file for each choice', () => {
+    expect(exportValuesSummary({ inputs: numbers }, false)).toBe('The file contains the document’s title and text. It starts with the author’s values, without your 2 current parameters.');
+    expect(exportValuesSummary({ inputs: numbers }, true)).toBe('The file contains the document’s title and text, and your 2 current parameters. Anyone with the file can read them. Reset inputs in the file returns to the author’s values.');
+    expect(exportValuesSummary({ inputs: { version: 1, values: [['x', 7]] }, quiz }, true)).toContain('your 1 current parameter and current quiz answers and results.');
+    expect(exportValuesSummary({ inputs: { version: 1, values: [] }, quiz }, false)).toContain('author’s values and fresh quizzes, without your current quiz answers and results.');
+  });
+
+  it('warns about text fields only when they go into the file', () => {
+    const text = { inputs: { version: 3 as const, values: [['name', 'Ann']] as [string, string][] } };
+    expect(exportValuesSummary(text, true)).toContain('text fields');
+    expect(exportValuesSummary(text, false)).not.toContain('text fields');
+    expect(exportValuesSummary({ inputs: numbers }, true)).not.toContain('text fields');
+  });
+
+  it('has nothing to choose without values or attempts', () => {
+    expect(exportValuesSummary({ inputs: { version: 1, values: [] } }, true)).toBe('');
+    expect(exportValuesSummary({}, true)).toBe('');
+  });
+
+  it('finds declared inputs and quiz questions in unrendered source', () => {
+    expect(declaresInputs('# T\n\n```calc\na = 1\n\ninput x = 2 in 0..10\n```')).toBe(true);
+    expect(declaresInputs('> ~~~~ calc\n> input x = 2\n> ~~~~')).toBe(true);
+    expect(declaresInputs('Intro\n\n:::question{type=number}\n1 + 1?\n:::')).toBe(true);
+    expect(declaresInputs('')).toBe(false);
+    expect(declaresInputs('input your name here')).toBe(false);
+    expect(declaresInputs('```calc\ny = 3\n```\n\ninput your name here')).toBe(false);
+    expect(declaresInputs('```text\ninput x = 2\n```')).toBe(false);
   });
 });
