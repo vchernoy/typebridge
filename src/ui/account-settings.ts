@@ -6,7 +6,7 @@
  * Set-up shows the recovery code before anything is stored, so a person who closes the dialog
  * has stored nothing they cannot open. The master key stays in this page's memory.
  */
-import { pageAccountOrNull, type Account, type AccountState } from '../account/account';
+import { AccountLockedError, pageAccountOrNull, type Account, type AccountState } from '../account/account';
 import { generateRecoveryCode, WrongKeyError, type UnlockMethod } from '../account/keys';
 import { AlreadySetUpError } from '../account/session';
 import { PasskeyCancelledError, PasskeyUnsupportedError } from '../account/passkey';
@@ -24,6 +24,7 @@ const RECOVERY_REPLACEMENT_TEXT =
 /** What replacing or removing an unlock method does not do (#447): the master key stays the same. */
 const NOT_REVOKED_TEXT =
   'Someone who kept the old one and a copy of your encrypted keys can still read your documents, including future saves. This does not revoke that access.';
+const UNLOCKED_TEXT = 'Unlocked on this page until you lock it, close the page, or do not use your account for an hour.';
 const PASSPHRASE_MIN = 12;
 const METHOD_LABELS: Record<UnlockMethod, string> = {
   'recovery-code': 'Recovery code',
@@ -145,7 +146,7 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
         }
         try {
           await account.unlock(method, input.value);
-          return 'Unlocked on this page until you lock it or close the page.';
+          return UNLOCKED_TEXT;
         } catch (error) {
           if (!(error instanceof WrongKeyError)) throw error;
           problem = method === 'recovery-code' ? 'That recovery code does not unlock this account.' : 'That passphrase does not unlock this account.';
@@ -194,7 +195,7 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
         if (problem) return problem;
         throw error;
       }
-      return 'Unlocked on this page until you lock it or close the page.';
+      return UNLOCKED_TEXT;
     });
 
   const setPasskey = (opener: HTMLElement, replacing: boolean) =>
@@ -277,11 +278,20 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
     actions.replaceChildren(...buttons);
   };
 
-  account.onChange(render);
+  account.onChange((state) => {
+    // Any other change comes from an action here, and `run` reports it and restores focus.
+    const lockedItself = state.kind === 'locked' && state.idle === true;
+    const focused = !busy && actions.contains(document.activeElement);
+    render(state);
+    if (!lockedItself) return;
+    status.textContent = 'Locked after an hour without account use.';
+    if (focused) actions.querySelector('button')?.focus({ preventScroll: true });
+  });
   render(account.state);
 }
 
 function describeError(error: unknown): string {
+  if (error instanceof AccountLockedError) return 'Nothing was changed: encryption is locked on this page. Unlock it and try again.';
   const status = (error as { status?: unknown }).status;
   if (typeof status === 'number') {
     if (status === 401) return 'Your sign-in expired. Sign in again.';
