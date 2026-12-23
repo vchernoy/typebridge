@@ -13,7 +13,7 @@ import {
 import { describeShortLinkExpiry as describeExpiry, UNCONFIRMED_EXPIRY_TEXT } from './short-link-settings';
 import { renderPreviewCard } from './preview-card';
 
-export const SHORT_LINK_PRIVACY_TEXT = 'Uploads an encrypted copy of this document, kept on the TypeBridge server until the link expires. The server has no key to read it; anyone with the link can. Opening needs the internet.';
+export const SHORT_LINK_PRIVACY_TEXT = 'Uploads an encrypted copy of this document, kept on the TypeBridge server until it expires or you delete it. The server has no key to read it; anyone with the link can. Opening needs the internet.';
 
 const FAILURES: Record<CreateFailure, string> = {
   'not-compact': 'A short link is unavailable for this document right now. Use the long link above.',

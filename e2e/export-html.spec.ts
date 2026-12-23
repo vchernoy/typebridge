@@ -173,6 +173,114 @@ test('quiz attempts go with the current values and Reset starts them over', asyn
   await context.close();
 });
 
+test('a quiz started with an older value names it in Share and in the export (#598)', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await writeMarkdown(page, 'Older value', source + '\n\n:::question{type=number}\nWhat is three times :value[x]?\n\n:answer[y]\n:::\n\n::quiz-submit[Check]\n');
+  await preview(page);
+  const root = page.locator('#rendered-document');
+  await root.getByRole('button', { name: 'Start' }).click();
+  await root.getByRole('textbox', { name: 'Your answer' }).fill('6');
+
+  // Nothing older yet: the quiz has the current value.
+  const share = page.getByRole('dialog', { name: 'Share link', exact: true });
+  await page.locator('#share-open').click();
+  await share.getByLabel('Include current parameters').check();
+  await expect(share.locator('#share-inputs-summary')).toHaveText('Readers start with your 1 current parameter and current quiz answers and results.');
+  await page.keyboard.press('Escape');
+
+  await root.getByRole('slider', { name: 'Amount' }).fill('7');
+  await page.locator('#share-open').click();
+  await expect(share.locator('#share-inputs-summary')).not.toContainText('older');
+  await share.getByLabel('Include current parameters').check();
+  await expect(share.locator('#share-inputs-summary')).toContainText('Started quizzes keep their older x = 2.');
+  // Copy link stays on a phone screen without scrolling (#351).
+  await expect(share.locator('#share-copy')).toBeEnabled();
+  const copy = (await share.locator('#share-copy').boundingBox())!;
+  expect(copy.y + copy.height).toBeLessThanOrEqual(568);
+  await page.keyboard.press('Escape');
+
+  await documentAction(page, '#export-html');
+  const dialog = exportDialog(page);
+  // The closed list of included parameters names it already, so only the visible summary is checked.
+  await expect(dialog.locator('#export-values-summary')).not.toContainText('older');
+  await expect(dialog.getByText('x = 2 (older value, kept by a started quiz)')).toBeHidden();
+  await dialog.getByLabel('Current values').check();
+  await expect(dialog).toContainText('Started quizzes keep their older x = 2.');
+  await dialog.getByText('Included parameters').click();
+  await expect(dialog.getByText('x = 2 (older value, kept by a started quiz)')).toBeVisible();
+  // The older value stays in the file: the quiz is graded with it.
+  expect(payload(await confirmExport(page, testInfo.outputPath('older-value.html')))).toMatchObject({
+    inputs: { values: [['x', 7]] }, quiz: { groups: [{ status: 'started', inputs: [['x', 2]] }] },
+  });
+});
+
+test('an older cached viewer stays until its replacement has arrived (#598)', async ({ page }, testInfo) => {
+  await page.goto('/editor.html');
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+    }
+  });
+  await writeMarkdown(page, 'Cached viewer', source);
+  await preview(page);
+  await page.getByRole('slider', { name: 'Amount' }).fill('7');
+  await expect(page.locator('#rendered-document output[data-active-value="y"]')).toHaveText('21');
+  await page.evaluate(async older => {
+    const name = (await caches.keys()).find(key => key.startsWith('typebridge-'))!;
+    await (await caches.open(name)).put('/standalone-template.html', new Response(older, { headers: { 'content-type': 'text/html' } }));
+  }, '<html>' + DATA_SLOT + '</html>');
+  /** Cached viewers by address, and whether each takes current values. */
+  const cached = () => page.evaluate(async marker => {
+    const found: [string, boolean][] = [];
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const request of await cache.keys()) if (request.url.includes('standalone-template')) {
+        found.push([request.url.slice(location.origin.length), (await (await cache.match(request))!.text()).includes(marker)]);
+      }
+    }
+    return found;
+  }, INPUTS_MARKER);
+
+  // Offline for the replacement only: the service worker answers for the cached viewer either way.
+  await page.evaluate(() => {
+    const online = window.fetch;
+    window.fetch = (input, init) => (String(input).includes('?fresh') ? Promise.reject(new TypeError('Offline')) : online(input, init));
+    window.addEventListener('test-online', () => { window.fetch = online; }, { once: true });
+  });
+  await documentAction(page, '#export-html');
+  await exportDialog(page).getByLabel('Current values').check();
+  await exportDialog(page).getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(page.locator('#status-line')).toContainText('the viewer could not be loaded. Connect to the internet');
+  expect(await cached()).toEqual([['/standalone-template.html', false]]);
+  // The author's values still export offline with it.
+  await documentAction(page, '#export-html');
+  expect(payload(await confirmExport(page, testInfo.outputPath('offline.html')))).not.toHaveProperty('inputs');
+
+  await page.evaluate(() => window.dispatchEvent(new Event('test-online')));
+  // The download can succeed while replacing the canonical cache entry fails.
+  await page.evaluate(() => {
+    const put = Cache.prototype.put;
+    Cache.prototype.put = function (request, response) {
+      if (request === '/standalone-template.html') return Promise.reject(new DOMException('Cache full', 'QuotaExceededError'));
+      return put.call(this, request, response);
+    };
+    window.addEventListener('test-cache-writable', () => { Cache.prototype.put = put; }, { once: true });
+  });
+  await documentAction(page, '#export-html');
+  await exportDialog(page).getByLabel('Current values').check();
+  expect(payload(await confirmExport(page, testInfo.outputPath('cache-write-failed.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
+  expect(await cached()).toEqual([['/standalone-template.html', false]]);
+  await documentAction(page, '#export-html');
+  expect(payload(await confirmExport(page, testInfo.outputPath('fallback.html')))).not.toHaveProperty('inputs');
+
+  await page.evaluate(() => window.dispatchEvent(new Event('test-cache-writable')));
+  await documentAction(page, '#export-html');
+  await exportDialog(page).getByLabel('Current values').check();
+  expect(payload(await confirmExport(page, testInfo.outputPath('refreshed.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
+  expect(await cached()).toEqual([['/standalone-template.html', true]]);
+});
+
 test('a document without inputs is exported in one step', async ({ page }) => {
   await writeMarkdown(page, 'Notes', '# Notes\n\ninput your name here');
   for (const view of ['edit', 'preview'] as const) {
@@ -187,6 +295,19 @@ test('a document without inputs is exported in one step', async ({ page }) => {
 test.describe('without the viewer', () => {
   // The offline service worker would fetch the template itself, outside page.route.
   test.use({ serviceWorkers: 'block' });
+  test('values that an open Preview cannot give are explained without asking to open it (#598)', async ({ page }) => {
+    await page.route('**/assets/active-renderer-*.js', route => route.abort());
+    await writeMarkdown(page, 'No values', source);
+    await page.locator('#document-view-preview').click();
+    await expect(page.locator('#rendered-document')).toContainText('Could not render this document');
+    await documentAction(page, '#export-html');
+    await expect(exportDialog(page)).toContainText('Preview is still loading or could not read them.');
+    await expect(exportDialog(page)).not.toContainText('open Preview');
+    await page.keyboard.press('Escape');
+    await page.locator('#share-open').click();
+    await expect(page.locator('#share-inputs-summary')).toContainText('Preview is still loading or could not read them.');
+  });
+
   test('a missing viewer explains itself and downloads nothing', async ({ page }) => {
     await writeMarkdown(page, 'No viewer', '# No viewer');
     await page.route('**/standalone-template.html', route => route.abort());
@@ -225,7 +346,8 @@ test.describe('without the viewer', () => {
     await expect(page.locator('#rendered-document output[data-active-value="y"]')).toHaveText('21');
     const older = '<html>' + DATA_SLOT + '</html>';
     let requests = 0, body = [older, older];
-    await page.route('**/standalone-template.html', route => route.fulfill({ status: 200, contentType: 'text/html', body: body[Math.min(requests++, body.length - 1)] }));
+    // The second request carries a query, so an installed service worker cannot answer it from its cache.
+    await page.route('**/standalone-template.html*', route => route.fulfill({ status: 200, contentType: 'text/html', body: body[Math.min(requests++, body.length - 1)] }));
     let downloads = 0;
     page.on('download', () => { downloads++; });
     const exportCurrent = async () => {

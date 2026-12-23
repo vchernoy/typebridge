@@ -21,4 +21,9 @@ describe('shareValuesSummary', () => {
     expect(shareValuesSummary(0, true, false)).toBe('Readers start with the author’s values and fresh quizzes, not your current quiz answers and results.');
     expect(shareValuesSummary(0, false, true)).toBe('This document has no current parameters to include.');
   });
+
+  it('names older values of a started quiz only when they are included (#598)', () => {
+    expect(shareValuesSummary(1, true, true, ['x = 2', 'y = 5'])).toBe('Readers start with your 1 current parameter and current quiz answers and results. Started quizzes keep their older x = 2, y = 5.');
+    expect(shareValuesSummary(1, true, false, ['x = 2'])).not.toContain('x = 2');
+  });
 });

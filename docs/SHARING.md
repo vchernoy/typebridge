@@ -89,7 +89,7 @@ Every control in the dialog is reachable with Tab; Escape or Close returns to th
 
 ## Short links (#425)
 
-When the short-link API is configured (`VITE_SHORT_LINK_API` at build time), the Share dialog offers **Short link** next to Full link. Choosing it shows the short-link privacy text ("Uploads an encrypted copy of this document, kept on the TypeBridge server until the link expires…"), **Expires in** and **Create and copy**, and sends nothing until Create and copy is pressed. That one action uploads, shows the link in its own field (on a phone, on its own row so it can be read whole) and copies it; where the browser refuses the clipboard, the link is selected and the status says so. **Copy** copies it again. The long link stays the default and keeps working offline and without any server. Until the API is deployed (see [SHORT-LINKS-DEPLOY.md](SHORT-LINKS-DEPLOY.md)), production builds leave the variable empty and show no short-link UI.
+When the short-link API is configured (`VITE_SHORT_LINK_API` at build time), the Share dialog offers **Short link** next to Full link. Choosing it shows the short-link privacy text ("Uploads an encrypted copy of this document, kept on the TypeBridge server until it expires or you delete it…"), **Expires in** and **Create and copy**, and sends nothing until Create and copy is pressed. That one action uploads, shows the link in its own field (on a phone, on its own row so it can be read whole) and copies it; where the browser refuses the clipboard, the link is selected and the status says so. **Copy** copies it again. The long link stays the default and keeps working offline and without any server. Until the API is deployed (see [SHORT-LINKS-DEPLOY.md](SHORT-LINKS-DEPLOY.md)), production builds leave the variable empty and show no short-link UI.
 
 - **Link.** `https://typebridge.net/s/#<id>.<key>`, about 59 characters whatever the document size.
   - `id` is 10 random base62 characters chosen by the server.
@@ -399,7 +399,9 @@ answer key and does not grade; Retake and a seeded variant's new draw remain Act
 - **Sharing.** With **Include current parameters** checked, editor and reading-page Share also put
   the current attempts in the link as a `quiz` field next to `inputs` (versions `2.` and `3.`; never
   in a link without inputs, so source-only links are unchanged). The dialog says when quiz answers
-  and results are included. The field is optional and older builds ignore it, so the link stays
+  and results are included. A started attempt keeps its own copy of the inputs it read at Start and is
+  graded with them, so when an input was changed afterwards the link holds both values; the dialog then
+  names the older ones ("Started quizzes keep their older x = 2.", #598). The field is optional and older builds ignore it, so the link stays
   readable there without the attempts. A malformed, unknown-version or oversized `quiz` field is
   dropped and the link opens with its inputs; ActiveMD then drops any group that does not fit the
   document. Anyone with the link can see the answers in the attempt, as they can see the source.

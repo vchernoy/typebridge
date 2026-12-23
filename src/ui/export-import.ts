@@ -1,29 +1,55 @@
 import { documentFormat, type DocumentFormat } from '../editor/document-fields';
 import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
-import { storedQuizState, type StoredQuizState } from '../editor/quiz-state';
+import { olderQuizValuesText, quizStartValues, storedQuizState, type StoredQuizState } from '../editor/quiz-state';
 import { DATA_SLOT, exportStandalone, supportsInputs } from '../standalone/document';
 import { askConfirmChoice } from './confirm-dialog';
 
 const STANDALONE_TEMPLATE_URL = '/standalone-template.html';
+/** The same file under an address the service worker has not cached, so it is asked from the network. */
+const FRESH_TEMPLATE_URL = STANDALONE_TEMPLATE_URL + '?fresh';
 
 /** A response that is not the viewer (a fallback page, say) must not stay in the offline cache. */
-async function forgetCachedTemplate(): Promise<void> {
+async function forgetCachedTemplate(url: string): Promise<void> {
   try {
     for (const name of await caches.keys()) {
-      if (name.startsWith('typebridge-')) await (await caches.open(name)).delete(STANDALONE_TEMPLATE_URL, { ignoreVary: true });
+      if (name.startsWith('typebridge-')) await (await caches.open(name)).delete(url, { ignoreVary: true });
     }
   } catch { /* No Cache Storage here; nothing was cached. */ }
 }
 
-/** The published viewer template, or nothing when it cannot be loaded. */
-async function fetchTemplate(cache: RequestCache = 'default'): Promise<string | undefined> {
+/**
+ * The published viewer in place of an older cached one (#598). The older one stays cached until its
+ * replacement has arrived, so exporting the author's values keeps working offline. An installed service
+ * worker answers a cached address whatever the request's cache mode, hence the second address.
+ */
+async function refreshTemplate(): Promise<string | undefined> {
+  // Left by a page closed halfway: it may be old by now.
+  await forgetCachedTemplate(FRESH_TEMPLATE_URL);
+  const template = await fetchTemplate(FRESH_TEMPLATE_URL, 'reload');
+  if (!template) return;
   try {
-    const response = await fetch(STANDALONE_TEMPLATE_URL, { cache });
+    for (const name of await caches.keys()) {
+      if (!name.startsWith('typebridge-')) continue;
+      const cache = await caches.open(name);
+      const fresh = await cache.match(FRESH_TEMPLATE_URL, { ignoreVary: true });
+      if (!fresh) continue;
+      // Cache.put replaces the matching entry atomically; a failed write must leave the old viewer.
+      await cache.put(STANDALONE_TEMPLATE_URL, fresh);
+    }
+  } catch { /* The next export with current values fetches it again. */ }
+  await forgetCachedTemplate(FRESH_TEMPLATE_URL);
+  return template;
+}
+
+/** The published viewer template, or nothing when it cannot be loaded. */
+async function fetchTemplate(url = STANDALONE_TEMPLATE_URL, cache: RequestCache = 'default'): Promise<string | undefined> {
+  try {
+    const response = await fetch(url, { cache });
     if (!response.ok) return;
     const template = await response.text();
     // Exactly one data slot: anything else is not the viewer, whatever the HTTP status said.
     if (template.split(DATA_SLOT).length === 2) return template;
-    await forgetCachedTemplate();
+    await forgetCachedTemplate(url);
   } catch { /* Reported by the caller, like any other response that is not the viewer. */ }
 }
 
@@ -81,11 +107,38 @@ function downloadText(filename: string, content: string, mime: string): void {
 
 /** Values accepted in Preview for the exact document shown, as Share captures them (#349, #372). */
 export type CurrentValues = { inputs?: InputSnapshot; quiz?: StoredQuizState };
+/** `previewOpen` tells values not loaded yet from values Preview could not give. */
+type CapturedValues = CurrentValues & { previewOpen?: boolean };
 
-/** Does this source declare calc inputs or quiz questions? Decides only whether export asks. */
+/** Block quote markers, list markers and indentation before a line's own text. */
+const CONTAINERS = /^(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*/;
+
+/**
+ * Does this source declare calc inputs or quiz questions? Decides only whether export asks, so a scan of
+ * the lines is enough; what stands inside another code fence is an example, not a declaration.
+ */
 export function declaresInputs(text: string): boolean {
-  return /^[ \t>]*(?:`{3,}|~{3,})[ \t]*calc\b.*\n(?:(?![ \t>]*(?:`{3,}|~{3,})).*\n)*?[ \t>]*input[ \t]/m.test(text)
-    || /^[ \t>]*:{3,}question\b/m.test(text);
+  let fence: { marker: string; calc: boolean; ended: (line: string) => boolean } | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    if (fence?.ended(line)) fence = undefined;
+    if (fence) {
+      const content = line.replace(/^[ \t>]*/, '').trimEnd();
+      if (content.startsWith(fence.marker) && content === fence.marker[0]!.repeat(content.length)) fence = undefined;
+      else if (fence.calc && /^input[ \t]/.test(content)) return true;
+      continue;
+    }
+    const container = CONTAINERS.exec(line)![0];
+    const content = line.slice(container.length);
+    const opening = /^(`{3,}(?=[^`]*$)|~{3,})[ \t]*(\S*)/.exec(content);
+    if (opening) {
+      // An unclosed fence ends with its block quote or list item.
+      const ended = container.includes('>') ? (next: string) => !/^[ \t]*>/.test(next)
+        : container.trim() ? (next: string) => !!next.trim() && next.search(/\S/) < container.length
+        : () => false;
+      fence = { marker: opening[1]!, calc: opening[2] === 'calc', ended };
+    } else if (/^:{3,}question\b/.test(content)) return true;
+  }
+  return false;
 }
 
 /** What the chosen file holds, in words; nothing when the document has no values to choose. */
@@ -97,15 +150,25 @@ export function exportValuesSummary(values: CurrentValues, current: boolean): st
   ].join(' and ');
   if (!yours) return '';
   if (!current) return `The file contains the document’s title and text. It starts with the author’s values${values.quiz ? ' and fresh quizzes' : ''}, without your ${yours}.`;
-  return `The file contains the document’s title and text, and your ${yours}. Anyone with the file can read them. Reset inputs in the file returns to the author’s values.`
+  return `The file contains the document’s title and text, and your ${yours}.${olderQuizValuesText(quizStartValues(values.quiz, values.inputs?.values ?? []).older)} Anyone with the file can read them. Reset inputs in the file returns to the author’s values.`
     + (values.inputs?.version === 3 ? ' Included parameters share text fields with everyone who has the file.' : '');
+}
+
+/** Every value the file holds when the current ones are chosen, one per line, a started quiz's own ones included (#598). */
+export function includedValues(values: CurrentValues): string[] {
+  const { older, drawn } = quizStartValues(values.quiz, values.inputs?.values ?? []);
+  return [
+    ...(values.inputs?.values ?? []).map(([name, value]) => `${name} = ${JSON.stringify(value)}`),
+    ...older.map(entry => `${entry} (older value, kept by a started quiz)`),
+    ...drawn.map(entry => `${entry} (drawn for a started quiz)`),
+  ];
 }
 
 /**
  * Ask which values the interactive HTML file starts with: the author's (the default) or, on request,
  * the current ones. Nothing to choose means no question. `undefined` when cancelled.
  */
-async function chooseExportValues(source: { text: string; format?: DocumentFormat }, captured: CurrentValues, returnFocus: HTMLElement): Promise<CurrentValues | undefined> {
+async function chooseExportValues(source: { text: string; format?: DocumentFormat }, captured: CapturedValues, returnFocus: HTMLElement): Promise<CurrentValues | undefined> {
   const checked = captured.inputs && inspectInputSnapshot(captured.inputs);
   const inputs = checked && checked.ok ? checked.snapshot : undefined;
   const values: CurrentValues = inputs ? { inputs, quiz: storedQuizState(captured.quiz) } : {};
@@ -145,12 +208,14 @@ async function chooseExportValues(source: { text: string; format?: DocumentForma
   listTitle.textContent = 'Included parameters';
   const listText = document.createElement('div');
   listText.className = 'share-preview';
-  listText.textContent = (inputs?.values ?? []).map(([name, value]) => `${name} = ${JSON.stringify(value)}`).join('\n');
+  const included = includedValues(values);
+  listText.textContent = included.join('\n');
   list.append(listTitle, listText);
   const show = (): void => {
     summary.textContent = available ? exportValuesSummary(values, current.checked)
-      : 'The file contains the document’s title and text. It starts with the author’s values. Current values are unavailable: open Preview to load them before exporting.';
-    list.hidden = !current.checked || !inputs?.values.length;
+      : 'The file contains the document’s title and text. It starts with the author’s values. Current values are unavailable: '
+        + (captured.previewOpen ? 'Preview is still loading or could not read them.' : 'open Preview to load them before exporting.');
+    list.hidden = !current.checked || !included.length;
   };
   author.addEventListener('change', show);
   current.addEventListener('change', show);
@@ -165,7 +230,7 @@ export type ExportImportDeps = {
   /** Title (or the Untitled default) and text currently shown. */
   exportSurface: () => { title: string; text: string; format?: DocumentFormat };
   /** Current reader values of the same surface; asked for only by the interactive HTML export. */
-  currentValues: () => CurrentValues;
+  currentValues: () => CapturedValues;
   announce: (text: string, options?: { keepConflict?: boolean }) => void;
   isViewMode: () => boolean;
   /** Ask before importing; resolves false to cancel. */
@@ -205,8 +270,7 @@ export function setupExportImport(deps: ExportImportDeps): void {
       let template = await fetchTemplate();
       if (template && values.inputs && !supportsInputs(template)) {
         // Cached by an earlier version: that viewer would open the file without the chosen values.
-        await forgetCachedTemplate();
-        template = await fetchTemplate('reload');
+        template = await refreshTemplate();
         if (template && !supportsInputs(template)) {
           deps.announce('Could not export current values: the viewer is out of date. Reload TypeBridge and try again, or export with the author’s values.');
           return;

@@ -87,7 +87,7 @@ test('a short link uploads only ciphertext and opens on another page', async ({ 
   await expect(page.locator('#share-short-create')).toBeHidden();
   await dialog(page).getByLabel('Short link', { exact: true }).check();
   await expect(page.locator('#share-privacy')).toContainText('Uploads an encrypted copy of this document');
-  await expect(page.locator('#share-privacy')).toContainText('until the link expires');
+  await expect(page.locator('#share-privacy')).toContainText('until it expires or you delete it');
   await expect(page.locator('#share-privacy')).toContainText('Opening needs the internet');
   await expect(page.locator('#share-url')).toBeHidden();
   expect(api.seen).toEqual([]);

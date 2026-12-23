@@ -52,3 +52,23 @@ export function storedQuizState(value: unknown): StoredQuizState | undefined {
 export function sameQuizState(a: StoredQuizState | undefined, b: StoredQuizState | undefined): boolean {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
+
+/**
+ * Values that travel only inside started quizzes (#598): a group keeps its own copy of every input it
+ * read at Start, so sharing an attempt shares them too, and grading needs them. `older` ones differ from
+ * the current value of the same input; `drawn` ones have no current value (a seed drawn at Start).
+ */
+export function quizStartValues(quiz: StoredQuizState | undefined, current: readonly (readonly [string, unknown])[]): { older: string[]; drawn: string[] } {
+  const now = new Map(current);
+  const older = new Set<string>(), drawn = new Set<string>();
+  for (const group of quiz?.groups ?? []) for (const [name, value] of group.inputs) {
+    if (!now.has(name)) drawn.add(`${name} = ${value}`);
+    else if (now.get(name) !== value) older.add(`${name} = ${value}`);
+  }
+  return { older: [...older], drawn: [...drawn] };
+}
+
+/** The sentence Share and HTML export add when started quizzes bring older values; empty otherwise. */
+export function olderQuizValuesText(older: readonly string[]): string {
+  return older.length ? ` Started quizzes keep their older ${older.join(', ')}.` : '';
+}

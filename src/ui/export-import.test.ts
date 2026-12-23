@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { declaresInputs, exportJson, exportValuesSummary, parseImportFile, safeFilename } from './export-import';
+import { declaresInputs, exportJson, exportValuesSummary, includedValues, parseImportFile, safeFilename } from './export-import';
 
 describe('export/import formats', () => {
   it('makes file-system-safe names and keeps Cyrillic', () => {
@@ -71,5 +71,33 @@ describe('values in an interactive HTML export', () => {
     expect(declaresInputs('input your name here')).toBe(false);
     expect(declaresInputs('```calc\ny = 3\n```\n\ninput your name here')).toBe(false);
     expect(declaresInputs('```text\ninput x = 2\n```')).toBe(false);
+  });
+
+  it('finds a calc fence that starts on a list item line (#598)', () => {
+    expect(declaresInputs('- ```calc\n  input x = 2\n  ```')).toBe(true);
+    expect(declaresInputs('> 1. ~~~calc\n>    input x = 2\n>    ~~~')).toBe(true);
+    expect(declaresInputs('- ```calc\r\n  y = 2\r\n  ```\r\n- input x = 2')).toBe(false);
+  });
+
+  it('skips examples inside other code fences (#598)', () => {
+    expect(declaresInputs('````markdown\n```calc\ninput x = 2\n```\n````')).toBe(false);
+    expect(declaresInputs('~~~\n:::question{type=number}\n:::\n~~~')).toBe(false);
+    expect(declaresInputs('```calc-example\ninput x = 2\n```')).toBe(false);
+    expect(declaresInputs('```text\nexample\n```\n\n```calc\ninput x = 2\n```')).toBe(true);
+    // An unclosed fence ends with its container, so what follows still counts.
+    expect(declaresInputs('> ```text\n> example\n\n:::question{type=number}\n:::')).toBe(true);
+    expect(declaresInputs('- ```text\n  example\n\n:::question{type=number}\n:::')).toBe(true);
+    expect(declaresInputs('```inline``` input x\n\n```calc\ninput x = 2\n```')).toBe(true);
+  });
+
+  it('names the values a started quiz keeps beside the current ones (#598)', () => {
+    const started = { version: 1 as const, groups: [
+      { group: 'a', fingerprint: 'f', status: 'started' as const, inputs: [['x', 2], ['y', 2], ['seed', 40]] as [string, number][], responses: [] },
+    ] };
+    const values = { inputs: numbers, quiz: started };
+    expect(exportValuesSummary(values, true)).toContain('quiz answers and results. Started quizzes keep their older x = 2. Anyone with the file');
+    expect(exportValuesSummary(values, false)).not.toContain('older');
+    expect(includedValues(values)).toEqual(['x = 7', 'y = 2', 'x = 2 (older value, kept by a started quiz)', 'seed = 40 (drawn for a started quiz)']);
+    expect(includedValues({ inputs: numbers })).toEqual(['x = 7', 'y = 2']);
   });
 });
