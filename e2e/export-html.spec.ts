@@ -201,7 +201,9 @@ test('a quiz started with an older value names it in Share and in the export (#5
 
   await documentAction(page, '#export-html');
   const dialog = exportDialog(page);
-  await expect(dialog).not.toContainText('older');
+  // The closed list of included parameters names it already, so only the visible summary is checked.
+  await expect(dialog.locator('#export-values-summary')).not.toContainText('older');
+  await expect(dialog.getByText('x = 2 (older value, kept by a started quiz)')).toBeHidden();
   await dialog.getByLabel('Current values').check();
   await expect(dialog).toContainText('Started quizzes keep their older x = 2.');
   await dialog.getByText('Included parameters').click();
