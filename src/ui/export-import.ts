@@ -33,7 +33,7 @@ async function refreshTemplate(): Promise<string | undefined> {
       const cache = await caches.open(name);
       const fresh = await cache.match(FRESH_TEMPLATE_URL, { ignoreVary: true });
       if (!fresh) continue;
-      await cache.delete(STANDALONE_TEMPLATE_URL, { ignoreVary: true });
+      // Cache.put replaces the matching entry atomically; a failed write must leave the old viewer.
       await cache.put(STANDALONE_TEMPLATE_URL, fresh);
     }
   } catch { /* The next export with current values fetches it again. */ }

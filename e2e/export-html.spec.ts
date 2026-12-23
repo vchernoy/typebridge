@@ -256,6 +256,23 @@ test('an older cached viewer stays until its replacement has arrived (#598)', as
   expect(payload(await confirmExport(page, testInfo.outputPath('offline.html')))).not.toHaveProperty('inputs');
 
   await page.evaluate(() => window.dispatchEvent(new Event('test-online')));
+  // The download can succeed while replacing the canonical cache entry fails.
+  await page.evaluate(() => {
+    const put = Cache.prototype.put;
+    Cache.prototype.put = function (request, response) {
+      if (request === '/standalone-template.html') return Promise.reject(new DOMException('Cache full', 'QuotaExceededError'));
+      return put.call(this, request, response);
+    };
+    window.addEventListener('test-cache-writable', () => { Cache.prototype.put = put; }, { once: true });
+  });
+  await documentAction(page, '#export-html');
+  await exportDialog(page).getByLabel('Current values').check();
+  expect(payload(await confirmExport(page, testInfo.outputPath('cache-write-failed.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
+  expect(await cached()).toEqual([['/standalone-template.html', false]]);
+  await documentAction(page, '#export-html');
+  expect(payload(await confirmExport(page, testInfo.outputPath('fallback.html')))).not.toHaveProperty('inputs');
+
+  await page.evaluate(() => window.dispatchEvent(new Event('test-cache-writable')));
   await documentAction(page, '#export-html');
   await exportDialog(page).getByLabel('Current values').check();
   expect(payload(await confirmExport(page, testInfo.outputPath('refreshed.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
