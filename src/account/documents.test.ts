@@ -98,6 +98,78 @@ describe('account documents (#435)', () => {
     expect(await docs.save('local-1', doc('second'))).toEqual({ ok: true, revision: 2 });
   });
 
+  it('deletes an account document and asks before a later save puts it back (#593)', async () => {
+    const server = accountTestServer({ now: NOW });
+    const { docs } = await device(server);
+    expect(await docs.save('local-1', doc('first'))).toEqual({ ok: true, revision: 1 });
+    expect(await docs.save('local-2', doc('second'))).toEqual({ ok: true, revision: 1 });
+    const listed = await docs.list();
+    if (!listed.ok) throw new Error('not listed');
+    expect(await docs.delete('local-1', 1, listed.keyId)).toEqual({ ok: true });
+    const after = await docs.list();
+    expect(after.ok && after.docs.map((entry) => entry.id)).toEqual(['local-2']);
+    expect(after.ok && after.usedBytes).toBeLessThan(listed.usedBytes);
+
+    // The local document keeps its link; only a deliberate save makes the account copy again.
+    expect(docs.linked('local-1')).toEqual({ accountId: 'local-1', revision: 1 });
+    const asks = { ok: false, reason: 'conflict', current: null, deletedRevision: 1, keyId: listed.keyId };
+    expect(await docs.save('local-1', doc('again'))).toEqual(asks);
+    expect(await docs.save('local-1', doc('again'))).toEqual(asks);
+    expect(await docs.save('local-1', doc('again'), { revision: 1, keyId: listed.keyId })).toEqual({ ok: true, revision: 2 });
+    expect(await docs.save('local-1', doc('and again'))).toEqual({ ok: true, revision: 3 });
+    expect(await docs.save('local-2', doc('second again'))).toEqual({ ok: true, revision: 2 });
+  });
+
+  it('asks the server again when another device made the deleted document anew', async () => {
+    const server = accountTestServer({ now: NOW });
+    const laptop = await device(server);
+    const phone = await device(server, laptop.recoveryCode);
+    const keyId = laptop.account.unlocked!.keyId;
+    await laptop.docs.save('local-1', doc('first'));
+    phone.docs.link('phone-copy', 'local-1', 1, keyId);
+    expect(await laptop.docs.delete('local-1', 1, keyId)).toEqual({ ok: true });
+    expect(await phone.docs.save('phone-copy', doc('from the phone'), { revision: 1, keyId })).toEqual({ ok: true, revision: 2 });
+    expect(await laptop.docs.save('local-1', doc('again'), { revision: 1, keyId })).toEqual({ ok: false, reason: 'conflict', current: 2, keyId });
+    // Now it asks about the phone's copy, not about a deleted one.
+    expect(await laptop.docs.save('local-1', doc('again'))).toEqual({ ok: false, reason: 'conflict', current: 2, keyId });
+  });
+
+  it('refuses to delete a newer copy, tells a deleted one apart, and says why a delete failed', async () => {
+    let allowed = true;
+    let answer: 'server' | 'lost' | 'offline' = 'server';
+    const server = accountTestServer({ now: NOW, limiter: { allow: async () => allowed } });
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (answer === 'offline') throw new TypeError('Failed to fetch');
+      const response = await server.fetch(input, init);
+      if (answer === 'lost') throw new TypeError('Failed to fetch');
+      return response;
+    }) as typeof server.fetch;
+    const { account, docs } = await device({ ...server, fetch });
+    const keyId = account.unlocked!.keyId;
+    await docs.save('local-1', doc('first'));
+    await docs.save('local-1', doc('second'));
+    expect(await docs.delete('local-1', 1, keyId)).toEqual({ ok: false, reason: 'conflict' });
+    expect(await docs.delete('never-there', 1, keyId)).toEqual({ ok: false, reason: 'missing' });
+    // The list was read from an account this page is no longer on.
+    expect(await docs.delete('local-1', 2, 'mk_other')).toEqual({ ok: false, reason: 'locked' });
+    allowed = false;
+    expect(await docs.delete('local-1', 2, keyId)).toEqual({ ok: false, reason: 'rate_limited' });
+    allowed = true;
+    answer = 'offline';
+    expect(await docs.delete('local-1', 2, keyId)).toEqual({ ok: false, reason: 'failed' });
+    answer = 'server';
+    expect(await docs.save('local-1', doc('third'))).toEqual({ ok: true, revision: 3 });
+
+    // The delete lands but its answer is lost: trying again finds it deleted, and a save still asks.
+    answer = 'lost';
+    expect(await docs.delete('local-1', 3, keyId)).toEqual({ ok: false, reason: 'failed' });
+    answer = 'server';
+    expect(await docs.delete('local-1', 3, keyId)).toEqual({ ok: false, reason: 'missing' });
+    expect(await docs.save('local-1', doc('fourth'))).toMatchObject({ reason: 'conflict', current: null });
+    account.lock();
+    expect(await docs.delete('local-1', 3, keyId)).toEqual({ ok: false, reason: 'locked' });
+  });
+
   it('keeps links on this page when storage cannot be written', async () => {
     const server = accountTestServer({ now: NOW });
     const laptop = await device(server);
@@ -110,6 +182,9 @@ describe('account documents (#435)', () => {
     expect(await phone.docs.save('phone-copy', doc('edited'))).toEqual({ ok: true, revision: 2 });
     const listed = await phone.docs.list();
     expect(listed.ok && listed.docs.map((entry) => entry.id)).toEqual(['local-1']);
+    // So is the mark that this browser deleted it.
+    expect(await phone.docs.delete('local-1', 2, phone.account.unlocked!.keyId)).toEqual({ ok: true });
+    expect(await phone.docs.save('phone-copy', doc('edited'))).toMatchObject({ reason: 'conflict', current: null, deletedRevision: 2 });
   });
 
   it('records a save that completes after the page switched accounts under the account that made it', async () => {
