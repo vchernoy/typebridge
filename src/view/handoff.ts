@@ -16,6 +16,8 @@ export const HANDOFF_CHANNEL = 'typebridge-handoff.v1';
 export const HANDOFF_YIELD_TIMEOUT_MS = 2_000;
 /** How long a parked owner waits for takeover confirmation before recovering its text. */
 export const HANDOFF_CONFIRM_TIMEOUT_MS = 5_000;
+/** How long an owner lets a running save finish before refusing; well inside the requester's wait (#501). */
+export const HANDOFF_SAVING_WAIT_MS = 1_000;
 
 export type HandoffSnapshot = Pick<import('../editor/indexeddb').StoredDraft, 'format' | 'find' | 'replace' | 'titleHistory' | 'findHistory' | 'replaceHistory'> & {
   text: string;
