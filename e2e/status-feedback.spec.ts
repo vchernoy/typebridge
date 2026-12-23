@@ -454,36 +454,44 @@ test('a blocked database upgrade stays visible after action feedback', async ({ 
   await expect(status(page)).toHaveText('Text exported. Changes are unsaved. ' + blocked);
 });
 
+/** Hold every open of the app's database as Firefox can during an upgrade (#441): no event at all. */
+async function holdDatabaseOpens(page: Page): Promise<{ reached: () => Promise<void>; release: () => Promise<void> }> {
+  await page.addInitScript(() => {
+    const w = window as unknown as { heldOpens: (() => void)[]; releaseOpens: () => void };
+    const realOpen = IDBFactory.prototype.open;
+    let released = false;
+    w.heldOpens = [];
+    w.releaseOpens = () => { released = true; for (const start of w.heldOpens) start(); };
+    IDBFactory.prototype.open = function (name: string, version?: number) {
+      if (released || name !== 'typebridge') return realOpen.call(this, name, version);
+      const request = {} as Record<string, unknown>;
+      w.heldOpens.push(() => {
+        const real = realOpen.call(this, name, version);
+        for (const key of ['result', 'error', 'transaction'] as const) Object.defineProperty(request, key, { get: () => real[key] });
+        for (const type of ['upgradeneeded', 'success', 'error', 'blocked']) {
+          real.addEventListener(type, event => { (request['on' + type] as ((event: Event) => void) | undefined)?.(event); });
+        }
+      });
+      return request as unknown as IDBOpenDBRequest;
+    };
+  });
+  return {
+    reached: () => expect.poll(() => page.evaluate(() => (window as unknown as { heldOpens: unknown[] }).heldOpens.length)).toBeGreaterThan(0),
+    release: () => page.evaluate(() => { (window as unknown as { releaseOpens: () => void }).releaseOpens(); }),
+  };
+}
+
 for (const comparison of [false, true]) {
   test(`storage that is slow to open says so and still opens (${comparison ? 'comparison window' : 'editor'})`, async ({ page }) => {
-    // Hold every open of the app's database as Firefox can during an upgrade (#441): no event at all.
-    await page.addInitScript(() => {
-      const w = window as unknown as { heldOpens: (() => void)[]; releaseOpens: () => void };
-      const realOpen = IDBFactory.prototype.open;
-      let released = false;
-      w.heldOpens = [];
-      w.releaseOpens = () => { released = true; for (const start of w.heldOpens) start(); };
-      IDBFactory.prototype.open = function (name: string, version?: number) {
-        if (released || name !== 'typebridge') return realOpen.call(this, name, version);
-        const request = {} as Record<string, unknown>;
-        w.heldOpens.push(() => {
-          const real = realOpen.call(this, name, version);
-          for (const key of ['result', 'error', 'transaction'] as const) Object.defineProperty(request, key, { get: () => real[key] });
-          for (const type of ['upgradeneeded', 'success', 'error', 'blocked']) {
-            real.addEventListener(type, event => { (request['on' + type] as ((event: Event) => void) | undefined)?.(event); });
-          }
-        });
-        return request as unknown as IDBOpenDBRequest;
-      };
-    });
+    const opens = await holdDatabaseOpens(page);
     await page.clock.install();
     await page.goto(comparison ? `/editor.html?mode=view&doc=${crypto.randomUUID()}` : '/editor.html');
-    await expect.poll(() => page.evaluate(() => (window as unknown as { heldOpens: unknown[] }).heldOpens.length)).toBeGreaterThan(0);
+    await opens.reached();
     await page.clock.runFor(5000);
     await expect(status(page)).toHaveText('Storage is taking long to open. If this stays, close other TypeBridge tabs.');
     await expect(page.locator('#editor')).toBeDisabled();
 
-    await page.evaluate(() => { (window as unknown as { releaseOpens: () => void }).releaseOpens(); });
+    await opens.release();
     await expect(page.locator('#editor')).toBeEnabled();
     await expect(status(page)).toHaveText('');
     if (comparison) {
@@ -496,6 +504,22 @@ for (const comparison of [false, true]) {
     expect(await storedTexts(page)).toEqual(['После ожидания']);
   });
 }
+
+test('Autosave turned off while storage is slow to open is still reported once it opens (#624)', async ({ page }) => {
+  const opens = await holdDatabaseOpens(page);
+  await page.clock.install();
+  await page.goto('/editor.html');
+  await opens.reached();
+  await page.locator('#autosave').uncheck();
+  await expect(status(page)).toHaveText(AUTOSAVE_OFF);
+  await page.clock.runFor(5000);
+  await expect(status(page)).toHaveText('Storage is taking long to open. If this stays, close other TypeBridge tabs.');
+
+  await opens.release();
+  await expect(page.locator('#editor')).toBeEnabled();
+  await expect(status(page)).toHaveText(AUTOSAVE_OFF);
+  await expect(page.locator('#autosave')).not.toBeChecked();
+});
 
 test('a database upgrade in another tab stays visible after action feedback and edits', async ({ page, context }) => {
   await page.goto('/editor.html');

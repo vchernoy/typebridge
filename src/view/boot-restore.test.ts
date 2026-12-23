@@ -28,7 +28,7 @@ it('recaches restored pending content after the dirty/revision bump, before pers
     applyEditAccess: () => {}, mayWrite: () => true, persist,
     field: {}, draftSelect: {}, draftTitle: {}, restoreFocusMode: () => {}, renderRecovery: async () => {}, finishInitialization: () => {},
   } as unknown as BootDeps;
-  await initializeDrafts(state, { setSaveStatus: () => {} } as unknown as StatusLine, deps);
+  await initializeDrafts(state, { setSaveStatus: () => {}, message: () => ({ primary: '' }) } as unknown as StatusLine, deps);
   expect(cached).toEqual([{ dirty: false, revision: 0 }, { dirty: true, revision: 1 }]);
   expect(persist).toHaveBeenCalledOnce();
 });

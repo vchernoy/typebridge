@@ -5,7 +5,7 @@
  */
 import { readActiveDraftId } from '../editor/drafts';
 import { getStoredDraft, listStoredDrafts, openDraftDatabase, type StoredDraft } from '../editor/indexeddb';
-import { STORAGE_SLOW, STORAGE_UNAVAILABLE } from '../editor/status';
+import { AUTOSAVE_OFF, STORAGE_SLOW, STORAGE_UNAVAILABLE } from '../editor/status';
 import type { StatusLine } from '../ui/status-line';
 import type { EditAccess } from './documents';
 import type { EditorState } from './editor-state';
@@ -100,14 +100,16 @@ export async function initializeDrafts(state: EditorState, status: StatusLine, d
   let shown = false;
   let bootAccess: EditAccess | undefined;
   try {
-    let slow = false;
+    /** The status the slow message replaced, such as Autosave turned off meanwhile (#624). */
+    let replaced: Parameters<StatusLine['updateStatus']> | undefined;
     bootDb = await openDraftDatabase(deps.onDatabaseUpgrade, () => {
       if (!storageCurrent()) return;
-      slow = true;
+      const { primary, risk } = status.message();
+      replaced = [{ primary, risk }, status.kind()];
       status.setSaveStatus(STORAGE_SLOW);
     });
     requireCurrentStorage();
-    if (slow && status.message().primary === STORAGE_SLOW) status.setSaveStatus('');
+    if (replaced && status.message().primary === STORAGE_SLOW) status.updateStatus(...replaced);
     state.db = bootDb;
     const drafts = await listStoredDrafts(bootDb);
     requireCurrentStorage();
@@ -162,6 +164,8 @@ export async function initializeDrafts(state: EditorState, status: StatusLine, d
     deps.rememberActive();
     deps.showDraft({ restorePosition: false });
     shown = true;
+    // Autosave turned off while storage opened belonged to the placeholder, not to a saved document opened instead.
+    if (status.message().primary === AUTOSAVE_OFF && deps.mayWrite()) status.setSaveStatus('');
     deps.writingPosition.prune([...state.drafts.map(draft => draft.id), state.active.id]);
     deps.installOwnership(bootAccess);
     bootAccess = undefined;
