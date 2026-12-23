@@ -4,6 +4,13 @@ import { UNTITLED_TITLE } from './drafts';
 /** Preview reads at most this much Markdown source, so a multi-megabyte document costs no more. */
 const PREVIEW_SOURCE_MAX = 20_000;
 
+/** A longer line is read by its two ends: patterns that repeat a group overflow the stack at millions of repeats. */
+const LINE_MAX = 100_000;
+
+function boundedLine(line: string): string {
+  return line.length <= LINE_MAX ? line : line.slice(0, LINE_MAX / 2) + line.slice(-LINE_MAX / 2);
+}
+
 /** Whitespace-separated words of `text` joined by one space; stops soon after `max` characters. */
 function flatText(text: string, max: number): string {
   let flat = '';
@@ -142,7 +149,7 @@ export function firstMarkdownHeading(text: string): string {
  * (setext underlines and rules), and drops leading `>` and list markers.
  */
 function* markdownTextLines(text: string): Generator<string> {
-  const lines = text.split(/\r\n|\r|\n/);
+  const lines = text.split(/\r\n|\r|\n/).map(boundedLine);
   let i = 0;
   if (/^---\s*$/.test(lines[0] ?? '')) {
     const end = lines.findIndex((line, n) => n > 0 && /^(---|\.\.\.)\s*$/.test(line));
