@@ -340,7 +340,7 @@ describe('a request that reaches the owner while it is saving (#501)', () => {
   }
 
   /** Makes `step` wait until the returned function is called, which then runs `during` first. */
-  function hold(step: ReturnType<typeof vi.fn<() => Promise<undefined>>>, during: () => void = () => undefined) {
+  function hold(step: { mockImplementation: (next: () => Promise<undefined>) => unknown }, during: () => void = () => undefined) {
     let release = () => undefined as void;
     step.mockImplementation(() => new Promise(resolve => { release = () => { during(); resolve(undefined); }; }));
     return async () => { release(); await vi.advanceTimersByTimeAsync(0); };
