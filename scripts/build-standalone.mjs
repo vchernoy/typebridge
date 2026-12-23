@@ -27,7 +27,12 @@ async function bundle(entry) {
   if (chunks.length !== 1 || chunks[0].imports.length || chunks[0].dynamicImports.some(file => file !== chunks[0].fileName) || /\bimport\s*\(/.test(chunks[0].code) || assets.some(item => !item.fileName.endsWith('.css'))) throw new Error('Standalone build emitted an external dependency: '+JSON.stringify(output.map(item=>({file:item.fileName,type:item.type,imports:item.imports,dynamic:item.dynamicImports}))));
   const css = assets.map(item => String(item.source)).join('\n');
   if (/url\(\s*["']?(?!data:|#)/i.test(css.replace(/url\(["']?data:[^)]+\)/gi, ''))) throw new Error('External CSS URL');
-  return { js: chunks[0].code.replace(/<\/script/gi, '<\\/script'), css: css.replace(/<\/style/gi, '<\\/style') };
+  // An HTML parser turns a raw NUL into U+FFFD, and a raw CR into LF, inside an inline script. Its text
+  // then no longer matches the CSP hash, and the exported file opens empty. Rolldown writes the NUL
+  // of '\0' strings raw in template literals.
+  const js = chunks[0].code.replaceAll('\0', '\\x00').replace(/<\/script/gi, '<\\/script');
+  if (js.includes('\r')) throw new Error('Standalone script contains a raw carriage return');
+  return { js, css: css.replace(/<\/style/gi, '<\\/style') };
 }
 const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 async function notices() {
