@@ -31,8 +31,11 @@ export interface Store {
   delete(id: string): Promise<void>;
   /** Returns false when the blob no longer exists (for example, cleanup removed it first). */
   setExpiry(id: string, expiresAt: number | null): Promise<boolean>;
-  /** Stores the link's public preview image (#514); deleted together with the link. */
-  putPreviewImage(id: string, png: Uint8Array): Promise<void>;
+  /**
+   * Stores the link's public preview image (#514); deleted together with the link. Returns false,
+   * and keeps no image, when the link no longer exists by the time the image is written.
+   */
+  putPreviewImage(id: string, png: Uint8Array, now: number): Promise<boolean>;
   getPreviewImage(id: string): Promise<Uint8Array | null>;
   /**
    * Deletes up to `limit` blobs that expired at or before `now`; returns how many. Each blob is
@@ -47,8 +50,10 @@ export class MemoryStore implements Store {
   readonly rows = new Map<string, { meta: BlobMeta; bytes: Uint8Array }>();
   readonly images = new Map<string, Uint8Array>();
 
-  async putPreviewImage(id: string, png: Uint8Array): Promise<void> {
+  async putPreviewImage(id: string, png: Uint8Array): Promise<boolean> {
+    if (!this.rows.has(id)) return false;
     this.images.set(id, png.slice());
+    return true;
   }
 
   async getPreviewImage(id: string): Promise<Uint8Array | null> {
@@ -149,8 +154,55 @@ export class CloudflareStore implements Store {
     return `p/${id}.png`;
   }
 
-  async putPreviewImage(id: string, png: Uint8Array): Promise<void> {
+  /**
+   * R2 and D1 have no common transaction, so a deletion can remove the image and the row while an
+   * upload is in flight. Deletion claims the row before it deletes the image, so an upload that
+   * lands after that delete finds the link gone when it looks again, and removes its own image.
+   * If the Worker dies before it can, the upload's entry in account_orphans remains, and
+   * sweepPreviewImages() finishes the job. Each upload has its own entry (`<image key>#<upload>`),
+   * so one upload finishing cannot drop the record of another that is still writing.
+   */
+  async putPreviewImage(id: string, png: Uint8Array, now: number): Promise<boolean> {
+    const claim = `${this.imageKey(id)}#${crypto.randomUUID()}`;
+    const claimed = await this.db
+      .prepare('INSERT INTO account_orphans (object_key, since) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM blobs WHERE id = ? AND deleting = 0) RETURNING object_key')
+      .bind(claim, now, id)
+      .first();
+    if (!claimed) return false;
     await this.blobs.put(this.imageKey(id), png);
+    const live = (await this.getMeta(id)) !== null;
+    // A deletion that starts after this look removes the image itself: it is already stored.
+    if (!live) await this.blobs.delete(this.imageKey(id));
+    await this.db.prepare('DELETE FROM account_orphans WHERE object_key = ?').bind(claim).run();
+    return live;
+  }
+
+  /**
+   * Settles image uploads that started at or before `now - minAgeMs` and never finished: the image
+   * of a link that is gone is deleted, a live link keeps its image. An entry is dropped only after
+   * R2 confirms the delete, so a failure is retried. Two D1 queries per call; returns how many
+   * entries were settled.
+   */
+  async sweepPreviewImages(now: number, minAgeMs: number, limit: number): Promise<number> {
+    try {
+      const { results } = await this.db
+        .prepare(
+          `SELECT object_key, EXISTS (SELECT 1 FROM blobs WHERE id = substr(object_key, 3, instr(object_key, '.png#') - 3) AND deleting = 0) AS live
+           FROM account_orphans WHERE object_key LIKE 'p/%' AND since <= ? LIMIT ?`,
+        )
+        .bind(now - minAgeMs, limit)
+        .all<{ object_key: string; live: number }>();
+      if (results.length === 0) return 0;
+      const gone = results.filter((row) => !row.live).map((row) => row.object_key.slice(0, row.object_key.indexOf('#')));
+      if (gone.length > 0) await this.blobs.delete([...new Set(gone)]);
+      await this.db
+        .prepare('DELETE FROM account_orphans WHERE object_key IN (SELECT value FROM json_each(?))')
+        .bind(JSON.stringify(results.map((row) => row.object_key)))
+        .run();
+      return results.length;
+    } catch {
+      return 0; // Left for the next run.
+    }
   }
 
   async getPreviewImage(id: string): Promise<Uint8Array | null> {

@@ -344,7 +344,9 @@ async function putPreviewImage(deps: Deps, request: Request, id: string): Promis
   const bytes = await readLimited(request, PREVIEW_IMAGE_MAX_BYTES);
   if (bytes === 'too-large') return fail(config, request, 413, 'too_large');
   if (!isPreviewPng(bytes)) return fail(config, request, 400, 'bad_image');
-  await deps.store.putPreviewImage(id, bytes);
+  // The link may have been deleted, or removed by cleanup, while its image was on the way: then it
+  // gets the same answer as any unknown id.
+  if (!(await deps.store.putPreviewImage(id, bytes, deps.now()))) return fail(config, request, 403, 'forbidden');
   return new Response(null, { status: 204, headers: corsHeaders(config, request) });
 }
 

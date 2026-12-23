@@ -192,6 +192,7 @@ export class AccountStore {
    * Removes claimed R2 objects that no row uses: those claimed before `now - minAgeMs`, which
    * leaves in-flight uploads alone. A row is dropped only after R2 confirms the delete, so a
    * failure is retried by the next sweep. Two D1 queries per call. Returns how many were removed.
+   * The table also records unfinished preview-image uploads (`p/…`); CloudflareStore settles those.
    */
   async sweep(now: number, minAgeMs: number, limit: number): Promise<number> {
     try {
@@ -199,7 +200,7 @@ export class AccountStore {
       // by a write, so nothing selected here can become a live document's object meanwhile.
       const { results } = await this.db
         .prepare(
-          'UPDATE account_orphans SET since = -1 WHERE object_key IN (SELECT object_key FROM account_orphans WHERE since <= ? AND object_key NOT IN (SELECT object_key FROM account_docs) LIMIT ?) RETURNING object_key',
+          `UPDATE account_orphans SET since = -1 WHERE object_key IN (SELECT object_key FROM account_orphans WHERE since <= ? AND object_key NOT LIKE 'p/%' AND object_key NOT IN (SELECT object_key FROM account_docs) LIMIT ?) RETURNING object_key`,
         )
         .bind(minAgeMs === 0 ? 0 : now - minAgeMs, limit)
         .all<{ object_key: string }>();

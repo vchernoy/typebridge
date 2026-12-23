@@ -38,9 +38,11 @@ function keysFor(issuer: string): KeySource {
 
 /** R2 deletes up to 1,000 keys per call. */
 export const CLEANUP_BATCH = 500;
+/** An upload still unfinished after this long was abandoned. */
+const ABANDONED_AFTER_MS = 3_600_000;
 /**
  * A Free-plan Worker invocation may make 50 D1 queries. Short-link cleanup takes 3 per round and
- * account cleanup 2, so 10 + 5 rounds stay within 40.
+ * account cleanup 2, so 10 + 5 rounds stay within 40; one round of unfinished preview images adds 2.
  */
 export const CLEANUP_ROUNDS = 10;
 export const ACCOUNT_CLEANUP_ROUNDS = 5;
@@ -77,10 +79,12 @@ export default {
     for (let round = 0; round < CLEANUP_ROUNDS; round++) {
       if ((await store.deleteExpired(Date.now(), CLEANUP_BATCH)) < CLEANUP_BATCH) break;
     }
+    // Preview images whose upload never finished (#514).
+    await store.sweepPreviewImages(Date.now(), ABANDONED_AFTER_MS, CLEANUP_BATCH);
     // Account objects whose delete failed, or uploads abandoned for over an hour (#435).
     const accounts = new AccountStore(env.DB, env.BLOBS, () => '');
     for (let round = 0; round < ACCOUNT_CLEANUP_ROUNDS; round++) {
-      if ((await accounts.sweep(Date.now(), 3_600_000, CLEANUP_BATCH)) < CLEANUP_BATCH) break;
+      if ((await accounts.sweep(Date.now(), ABANDONED_AFTER_MS, CLEANUP_BATCH)) < CLEANUP_BATCH) break;
     }
   },
 };
