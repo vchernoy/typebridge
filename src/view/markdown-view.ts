@@ -114,6 +114,8 @@ export function setupMarkdownView(deps: {
     if (pageActive && documentFormat(draft) === 'markdown' && acceptedSource?.id === draft.id && acceptedSource.text === deps.text()) return acceptedSource;
   }
   return { sync, edit,
+    /** Preview is the shown view, whether or not its values could be read yet. */
+    previewOpen: () => !root.hidden,
     /** Only share values accepted against this exact document and source. */
     captureInputs() {
       const source = currentSource();

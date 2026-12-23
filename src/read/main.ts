@@ -137,7 +137,9 @@ shareButton.addEventListener('click', () => {
   const generation = viewGeneration;
   const hash = location.hash;
   const shared = currentShared;
-  const accepted = live && captureInputs(live.session.allInputValues());
+  // As in the editor, a quiz seed travels only inside its attempt, never as a parameter.
+  const seeds = live?.quizSeeds;
+  const accepted = live && captureInputs(new Map([...live.session.allInputValues()].filter(([name]) => !seeds?.has(name))));
   const quiz = live && storedQuizState(live.quizState());
   void openShareDialog({ surface: () => ({ ...shared,
     inputs: accepted && accepted.ok ? accepted.snapshot : undefined, quiz }),

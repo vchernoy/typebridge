@@ -7,7 +7,7 @@ import { suppliesPageHeading } from '../read/view';
 import type { ShortLinkAccountApi } from '../view/embed-api';
 import { type ShareView, encodeSharePayload, shareLinkLength, shareUrl } from '../editor/share-link';
 import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
-import { storedQuizState, type StoredQuizState } from '../editor/quiz-state';
+import { olderQuizValuesText, quizStartValues, storedQuizState, type StoredQuizState } from '../editor/quiz-state';
 import { askConfirmChoice } from './confirm-dialog';
 import { shortLinksAvailable } from '../editor/short-link';
 import { createShortLinkSection, SHORT_LINK_PRIVACY_TEXT } from './short-link-section';
@@ -22,7 +22,7 @@ const PREVIEW_CHARS = 280;
 
 export type ShareDialogDeps = {
   /** Title (or the Untitled default) and text currently shown, like Export. */
-  surface: () => { title: string; text: string; format?: string; view?: ShareView; edit?: boolean; heading?: false; inputs?: InputSnapshot; quiz?: StoredQuizState };
+  surface: () => { title: string; text: string; format?: string; view?: ShareView; edit?: boolean; heading?: false; inputs?: InputSnapshot; quiz?: StoredQuizState; previewOpen?: boolean };
   /** The site root links point to. */
   base: () => string;
   /** The signed-in account's short-link allowance (#435), in builds with accounts. */
@@ -79,14 +79,17 @@ export function sharePreview(text: string): string {
   return trimmed.length > PREVIEW_CHARS ? trimmed.slice(0, PREVIEW_CHARS).replace(/\s+\S*$/, '') + '…' : trimmed;
 }
 
-/** Which values the reader sees first, for the current state of Include current parameters (#568). */
-export function shareValuesSummary(count: number, quiz: boolean, included: boolean): string {
+/**
+ * Which values the reader sees first, for the current state of Include current parameters (#568).
+ * `older` names the values a started quiz brings along that are no longer the current ones (#598).
+ */
+export function shareValuesSummary(count: number, quiz: boolean, included: boolean, older: readonly string[] = []): string {
   const yours = [
     ...(count ? [`${count} current parameter${count === 1 ? '' : 's'}`] : []),
     ...(quiz ? ['current quiz answers and results'] : []),
   ].join(' and ');
   if (!yours) return 'This document has no current parameters to include.';
-  return included ? `Readers start with your ${yours}.` : `Readers start with the author’s values${quiz ? ' and fresh quizzes' : ''}, not your ${yours}.`;
+  return included ? `Readers start with your ${yours}.${olderQuizValuesText(older)}` : `Readers start with the author’s values${quiz ? ' and fresh quizzes' : ''}, not your ${yours}.`;
 }
 
 export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
@@ -105,10 +108,11 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   include.setAttribute('aria-describedby', inputSummary.id);
   // Quiz attempts (#327) travel only with the parameters, under the same checkbox.
   const quiz = snapshot ? storedQuizState(surface.quiz) : undefined;
+  const { older } = quizStartValues(quiz, snapshot?.values ?? []);
   inputSummary.setAttribute('aria-live', 'polite');
   const describeValues = (): void => {
     if (!snapshot) return;
-    inputSummary.textContent = shareValuesSummary(snapshot.values.length, !!quiz, include.checked)
+    inputSummary.textContent = shareValuesSummary(snapshot.values.length, !!quiz, include.checked, older)
       + (snapshot.version === 3 ? ' Included parameters share text fields with everyone who has the link.' : '');
   };
   describeValues();
@@ -425,7 +429,9 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   // What the link contains comes first: parameters and reader options change it (#481).
   if (snapshot && (!deps.explainMissingInputs || snapshot.values.length || quiz)) content.append(inputLabel, inputSummary);
   else if (format === 'markdown' && deps.explainMissingInputs && !snapshot) {
-    inputSummary.textContent = 'Readers start with the author’s values. To include current ones, open Preview before sharing.';
+    inputSummary.textContent = 'Readers start with the author’s values. ' + (surface.previewOpen
+      ? 'Current ones are unavailable: Preview is still loading or could not read them.'
+      : 'To include current ones, open Preview before sharing.');
     content.append(inputSummary);
   }
   content.append(readerOptions);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { QUIZ_GROUP_LIMIT, QUIZ_STATE_BYTES, sameQuizState, storedQuizState } from './quiz-state';
+import { olderQuizValuesText, QUIZ_GROUP_LIMIT, QUIZ_STATE_BYTES, quizStartValues, sameQuizState, storedQuizState } from './quiz-state';
 import { inputRecord } from './reader-values';
 const checked = { group: 'q1', fingerprint: 'f1', status: 'checked', inputs: [['price', 40]], responses: [{ questionId: 'a', type: 'number', text: '120' }] };
 const started = { group: 'q2', fingerprint: 'f2', status: 'started', inputs: [['seed', 7]], responses: [{ questionId: 'b', type: 'single', choices: [] }] };
@@ -38,6 +38,18 @@ describe('stored quiz state envelope (#327)', () => {
     expect(sameQuizState(undefined, undefined)).toBe(true);
     expect(sameQuizState(storedQuizState({ version: 1, groups: [checked] }), storedQuizState({ version: 1, groups: [checked, idle] }))).toBe(true);
     expect(sameQuizState(storedQuizState({ version: 1, groups: [checked] }), undefined)).toBe(false);
+  });
+});
+describe('values kept by started quizzes (#598)', () => {
+  const quiz = storedQuizState({ version: 1, groups: [checked, started, { ...started, group: 'q4', inputs: [['price', 40], ['rate', -0]] }] });
+  it('separates values that differ from the current ones from numbers drawn at Start', () => {
+    expect(quizStartValues(quiz, [['price', 60], ['rate', 0], ['name', 'Ann']])).toEqual({ older: ['price = 40'], drawn: ['seed = 7'] });
+    expect(quizStartValues(quiz, [['price', 40], ['rate', 0]])).toEqual({ older: [], drawn: ['seed = 7'] });
+    expect(quizStartValues(undefined, [['price', 60]])).toEqual({ older: [], drawn: [] });
+  });
+  it('says nothing when a quiz has no older values', () => {
+    expect(olderQuizValuesText([])).toBe('');
+    expect(olderQuizValuesText(['price = 40', 'x = 1'])).toBe(' Started quizzes keep their older price = 40, x = 1.');
   });
 });
 describe('reader-state rows with quiz state', () => {

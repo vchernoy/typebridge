@@ -173,6 +173,15 @@ for (const privateSession of [false, true]) test(`shared page remembers an attem
   }
   await expect(page.locator('#reader-input-status')).toHaveText('Inputs saved on this device.');
   expect((await states(page, 'shared:'))[0].quiz?.groups[0]).toMatchObject({ status: 'checked' });
+  // The drawn seed is part of the attempt, not a parameter with an older value (#598).
+  await page.locator('#read-share').click();
+  const dialog = page.getByRole('dialog', { name: 'Share link', exact: true });
+  await dialog.getByLabel('Include current parameters').check();
+  await expect(dialog.locator('#share-inputs-summary')).toHaveText('Readers start with your 1 current parameter and current quiz answers and results.');
+  await expect(dialog.locator('#share-copy')).toBeEnabled();
+  const shared = await decodeSharePayload(sharePayloadFromHash(new URL(await dialog.locator('#share-url').inputValue()).hash), { inputSnapshots: true });
+  expect(shared).toMatchObject({ ok: true, document: { inputs: { values: [['price', 40]] }, quiz: { groups: [{ status: 'checked' }] } } });
+  await page.keyboard.press('Escape');
   await page.reload();
   await expect(root.locator('.active-quiz-status')).toHaveText('Score: 2 of 2');
   expect(await numbers(root)).toEqual(drawn);
