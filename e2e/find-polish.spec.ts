@@ -78,7 +78,9 @@ test('closed Find skips match enumeration and reopening refreshes totals (#137 U
     const state = { matchEnumerations: 0 };
     Object.assign(window, state);
     RegExp.prototype[Symbol.matchAll] = function (text) {
-      (window as unknown as typeof state).matchEnumerations++;
+      // Count only the Find query. The Documents list also uses matchAll, for its previews, and it
+      // refreshes after an autosave that can land at any point here.
+      if (this.source === 'text') (window as unknown as typeof state).matchEnumerations++;
       return original.call(this, text);
     };
   });

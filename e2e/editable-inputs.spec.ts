@@ -14,10 +14,14 @@ async function preview(page: Page) {
 }
 const input = (page: Page) => page.locator('#rendered-document input[data-active-input="x"]');
 const status = (page: Page) => page.locator('#editable-input-status');
+/**
+ * Hold the read that opens a document's saved inputs. It is the one that covers `readerStates` too:
+ * a document switch or crash recovery also reads the document and must not take the hold (#618).
+ */
 async function holdEditableRead(page: Page, id: string) {
   return page.evaluate(id=>{
     const get=IDBObjectStore.prototype.get; const view=window as unknown as {heldRemountRead:boolean;releaseRemountRead?:()=>void};
-    IDBObjectStore.prototype.get=function(key){const r=get.call(this,key);if(this.name==='documents' && key===id && !view.heldRemountRead) {
+    IDBObjectStore.prototype.get=function(key){const r=get.call(this,key);if(this.name==='documents' && key===id && this.transaction.objectStoreNames.contains('readerStates') && !view.heldRemountRead) {
       r.addEventListener('success',event=>{event.stopImmediatePropagation();view.heldRemountRead=true;view.releaseRemountRead=()=>{r.onsuccess?.call(r,new Event('success'));};},{once:true});
     }return r;};
   },id);
@@ -198,23 +202,22 @@ test('pending CAS baseline survives real owner handoff, repeated remounts and lo
 });
 for (const completion of ['release','timeout'] as const) test(`late public prepare cannot hide private preview controls: ${completion}`, async ({page}) => {
   const first = await makeDocument(page);
-  await documentAction(page,'#new-draft'); await page.locator('#editor').fill(source.replace('input x = 2','input x = 8'));
+  await documentAction(page,'#new-draft');
+  const secondSource = source.replace('input x = 2','input x = 8'); await page.locator('#editor').fill(secondSource);
   await page.locator('#doc-menu-open').click(); await page.locator('#document-format').selectOption('markdown'); await page.locator('#doc-menu-open').click();
   await expect(page.locator('#save-indicator')).toHaveText('Saved'); const second = await currentDocumentId(page);
   await setAutosave(page,false); await preview(page); await input(page).fill('6'); await page.locator('#document-view-edit').click();
-  await selectDocument(page,first);
-  await page.evaluate(id => {
-    const get=IDBObjectStore.prototype.get; const view=window as unknown as {heldInputsRead:boolean;releaseInputsRead?:()=>void};
-    IDBObjectStore.prototype.get=function(key){const r=get.call(this,key); if(this.name==='documents' && key===id && !view.heldInputsRead) {
-      r.addEventListener('success',event=>{event.stopImmediatePropagation();view.heldInputsRead=true;view.releaseInputsRead=()=>{r.onsuccess?.call(r,new Event('success'));};},{once:true});
-    } return r;};
-  },first);
+  // Menu closed is not document switched: a switch still running here would finish on release and show
+  // the first document over the second one (#618).
+  await selectDocument(page,first); await expect(page.locator('#editor')).toHaveValue(source);
+  await holdEditableRead(page,first);
   await page.clock.install({time:new Date('2026-11-17T05:00:00Z')}); await page.clock.pauseAt(new Date('2026-11-17T05:00:01Z'));
   await page.locator('#document-view-preview').click(); await page.clock.runFor(150);
-  await expect.poll(()=>page.evaluate(()=>(window as unknown as {heldInputsRead:boolean}).heldInputsRead)).toBe(true);
-  await selectDocument(page,second); await page.clock.runFor(150); await expect(input(page)).toHaveValue('6');
+  await expect.poll(()=>page.evaluate(()=>(window as unknown as {heldRemountRead:boolean}).heldRemountRead)).toBe(true);
+  await selectDocument(page,second); await expect(page.locator('#editor')).toHaveValue(secondSource);
+  await page.clock.runFor(150); await expect(input(page)).toHaveValue('6');
   await expect(page.locator('#editable-input-reset')).toBeVisible(); const before = await readStoredDocs(page,true), inputBefore = await states(page);
-  if(completion==='release') await page.evaluate(()=>(window as unknown as {releaseInputsRead:()=>void}).releaseInputsRead());
+  if(completion==='release') await page.evaluate(()=>(window as unknown as {releaseRemountRead:()=>void}).releaseRemountRead());
   await page.clock.runFor(2100);
   await expect(status(page)).toBeVisible(); await expect(page.locator('#editable-input-reset')).toBeVisible();
   await page.locator('#editable-input-reset').click(); await expect(input(page)).toHaveValue('8');

@@ -129,6 +129,12 @@ for (const surface of ['reader', 'editor'] as const) {
       return previous;
     });
     await assertStretch(root);
+    // assertStretch does not prove the app's correction ran: WebKit and Chromium stretch the fence to
+    // the taller fraction by themselves, while the correction waits for an animation frame. Reading the
+    // minimum before that frame records the short one, which the restored fraction then equals (#600).
+    await expect.poll(() => root.locator('math').first().evaluate(element =>
+      parseFloat(element.querySelector('mo')!.getAttribute('minsize')!) - element.querySelector('mfrac')!.getBoundingClientRect().height,
+    )).toBeGreaterThanOrEqual(0);
     const tallMinimum = await root.locator('math').first().locator('mo').first().getAttribute('minsize');
     await root.locator('math').first().evaluate((element, original) => { element.querySelector('mfrac')!.innerHTML = original; }, original);
     await assertStretch(root);
