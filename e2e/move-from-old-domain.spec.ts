@@ -12,6 +12,14 @@ const PREVIEW = 'http://127.0.0.1:4173';
 
 test.use({ serviceWorkers: 'block', storageState: { cookies: [], origins: [] } });
 
+// Requests can outlive the last assertion (the document renderer is several megabytes), and closing the
+// context rejects a pending route.fetch outside any test (#559). Pages, popups included, close first: a
+// request made after the routes are gone would reach the real site. Then the running handlers finish.
+test.afterEach(async ({ context }) => {
+  await Promise.all(context.pages().map(page => page.close()));
+  await context.unrouteAll({ behavior: 'wait' });
+});
+
 type Routes = { oldServesApp: boolean };
 
 async function routeOrigins(context: BrowserContext): Promise<Routes> {
