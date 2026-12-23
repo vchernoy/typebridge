@@ -8,6 +8,7 @@ import {
   draftTextPreview,
   firstMarkdownHeading,
   isPlaceholderTitle,
+  typeaheadIndex,
 } from '../src/editor/draft-list';
 
 describe('draftTextPreview', () => {
@@ -17,6 +18,83 @@ describe('draftTextPreview', () => {
     const long = draftTextPreview('a'.repeat(60));
     expect(long.endsWith('…')).toBe(true);
     expect(long.length).toBe(48);
+  });
+
+  test('plain text keeps characters that are Markdown markers', () => {
+    expect(draftTextPreview('# 1 *a* [b](c)')).toBe('# 1 *a* [b](c)');
+    expect(draftTextPreview('# 1 *a* [b](c)', 48, 'plain')).toBe('# 1 *a* [b](c)');
+  });
+});
+
+describe('Markdown preview without markers (#459)', () => {
+  const preview = (text: string) => draftTextPreview(text, 120, 'markdown');
+
+  test.each([
+    ['# ActivePress: **rules** #\n\nSee [the *docs*](https://a.example/c_(d)).', 'ActivePress: rules See the docs.'],
+    ['Title\n===\nBody\n\n---\n\nMore', 'Title Body More'],
+    ['***all*** **bold *it*** *a **b** c* ~~old~~ __b__ _курсив_', 'all bold it a b c old b курсив'],
+    ['*over two\nlines* and [a wrapped\nlink](https://a.example)', 'over two lines and a wrapped link'],
+    ['snake_case_name, 2 * 3 * 4, #tag, 10:30 [note]', 'snake_case_name, 2 * 3 * 4, #tag, 10:30 [note]'],
+    ['`a*b*` and \\*literal\\* and ``x`y``', 'a*b* and *literal* and x`y'],
+    ['[![logo](logo.png)](https://a.example) <b>Name</b> <https://b.example>', 'logo Name https://b.example'],
+    ['- [ ] task\n- item\n1. first\n> quoted', 'task item first quoted'],
+    ['| Plan | Price |\n|---|:-:|\n| Basic | **10** |', 'Plan Price Basic 10'],
+    ['---\ntitle: x\n---\n<!-- note -->\nText', 'Text'],
+    ['```calc\na = 1\n```\n\n$$\nx^2\n$$\n\n:::tip[Note]\nTotal: **:value[a]{format=fixed:2}** or {{a}}\n:::', 'Total: … or …'],
+    [`![photo](data:image/png;base64,${'A'.repeat(50_000)})\nafter`, 'photo'],
+  ])('reads %j', (text, shown) => {
+    expect(preview(text)).toBe(shown);
+  });
+
+  test('a document with nothing but code still shows something', () => {
+    expect(preview('```calc\na = 1\n```')).toBe('```calc a = 1 ```');
+    expect(preview('  \n')).toBe('');
+  });
+
+  test('a long document is truncated like plain text, and only its start is read', () => {
+    const start = 'word '.repeat(100);
+    const shown = preview(start);
+    expect(shown).toBe(draftTextPreview(start, 120));
+    expect(shown.endsWith('…')).toBe(true);
+    // Prose after a very long code block is not looked for.
+    expect(preview('```\n' + 'code\n'.repeat(10_000) + '```\nafter')).toMatch(/^``` code code .*…$/);
+  });
+
+  test('search still matches the raw text', () => {
+    const text = 'See [docs](https://a.example/guide)';
+    expect(preview(text)).toBe('See docs');
+    expect(draftMatchesQuery({ title: 'Notes', text, query: '](https://a.example/guide' })).toBe(true);
+  });
+});
+
+describe('typeahead in the Documents list (#459)', () => {
+  const names = ['Анна', 'Budget', 'аист', 'Арбуз', '2027  plan'];
+
+  test('one letter moves to the next name that starts with it, ignoring case, and wraps', () => {
+    expect(typeaheadIndex(names, 'а', 0)).toBe(2);
+    expect(typeaheadIndex(names, 'А', 2)).toBe(3);
+    expect(typeaheadIndex(names, 'а', 3)).toBe(0);
+    expect(typeaheadIndex(names, 'b', 1)).toBe(1);
+    expect(typeaheadIndex(names, '2', -1)).toBe(4);
+  });
+
+  test('more letters narrow from the current row and may keep it', () => {
+    expect(typeaheadIndex(names, 'ан', 0)).toBe(0);
+    expect(typeaheadIndex(names, 'ар', 0)).toBe(3);
+    expect(typeaheadIndex(names, '2027 p', 0)).toBe(4);
+  });
+
+  test('a repeated letter steps through its names unless a name starts that way', () => {
+    expect(typeaheadIndex(names, 'аа', 2)).toBe(3);
+    expect(typeaheadIndex(names, 'ааа', 3)).toBe(0);
+    expect(typeaheadIndex([...names, 'Аарон'], 'аа', 2)).toBe(5);
+  });
+
+  test('composed and decomposed letters match; nothing matches otherwise', () => {
+    expect(typeaheadIndex(['План', 'И\u0306од'], 'й', 0)).toBe(1);
+    expect(typeaheadIndex(names, 'x', 0)).toBe(-1);
+    expect(typeaheadIndex(names, 'анх', 0)).toBe(-1);
+    expect(typeaheadIndex([], 'a', -1)).toBe(-1);
   });
 });
 

@@ -4,9 +4,10 @@
  * two visual lines (title with badges; preview and edited time) and an accessible name
  * that carries all of it. The listbox keeps DOM focus and points at the active row
  * with aria-activedescendant: ↑/↓/Home/End move the highlight without opening,
- * Enter/Space or a click opens. Opening dispatches `change` on the listbox element.
+ * Enter/Space or a click opens. Typing letters highlights the next row whose name starts
+ * with them. Opening dispatches `change` on the listbox element.
  */
-import { draftRowAccessibleName } from '../editor/draft-list';
+import { draftRowAccessibleName, typeaheadIndex } from '../editor/draft-list';
 
 export type DocumentListRow = {
   id: string;
@@ -23,16 +24,22 @@ export type DocumentListRow = {
 
 export type PickSource = 'pointer' | 'keyboard';
 
+/** Typeahead forgets the letters after this pause, as native lists do. */
+const TYPEAHEAD_RESET_MS = 1000;
+
 let nextListId = 0;
 
 export class DocumentList {
   readonly element: HTMLElement;
   private rows: HTMLElement[] = [];
+  private names: string[] = [];
   private selected = '';
   private active = '';
   private isDisabled = false;
   private readonly prefix: string;
   private lastPick: PickSource = 'pointer';
+  private typed = '';
+  private typedAt = 0;
 
   constructor(element: HTMLElement) {
     this.element = element;
@@ -52,6 +59,7 @@ export class DocumentList {
       if (!this.active || !this.rowFor(this.active)) this.setActive(this.selectedOrFirst(), false);
       else this.scrollActiveIntoView();
     });
+    element.addEventListener('blur', () => { this.typed = ''; });
   }
 
   /** The selected (current) document id; '' when none. */
@@ -93,6 +101,7 @@ export class DocumentList {
   setRows(rows: readonly DocumentListRow[]): void {
     const keepActive = this.active;
     this.rows = rows.map((row, index) => this.renderRow(row, index));
+    this.names = rows.map(row => row.name);
     this.element.replaceChildren(...this.rows);
     this.active = '';
     this.element.removeAttribute('aria-activedescendant');
@@ -194,8 +203,10 @@ export class DocumentList {
   private onKeydown(event: KeyboardEvent): void {
     if (this.isDisabled || event.altKey || event.ctrlKey || event.metaKey) return;
     const index = this.rows.findIndex(row => row.dataset.value === this.active);
+    if (this.typeahead(event, index)) return;
     const move = (to: number): void => {
       event.preventDefault();
+      this.typed = '';
       const row = this.rows[Math.max(0, Math.min(this.rows.length - 1, to))];
       if (row) this.setActive(row.dataset.value ?? '');
     };
@@ -216,8 +227,23 @@ export class DocumentList {
     }
   }
 
+  /** Letters jump to a row by its shown name; Space is a letter only while a name is being typed. */
+  private typeahead(event: KeyboardEvent, index: number): boolean {
+    // Named keys (Enter, ArrowDown, Shift) are longer than one character.
+    if (event.isComposing || [...event.key].length !== 1) return false;
+    if (event.timeStamp - this.typedAt > TYPEAHEAD_RESET_MS) this.typed = '';
+    if (event.key === ' ' && !this.typed) return false;
+    event.preventDefault();
+    this.typed += event.key;
+    this.typedAt = event.timeStamp;
+    const id = this.rows[typeaheadIndex(this.names, this.typed, index)]?.dataset.value;
+    if (id) this.setActive(id);
+    return true;
+  }
+
   private pick(source: PickSource): void {
     if (!this.active) return;
+    this.typed = '';
     this.lastPick = source;
     this.value = this.active;
     this.element.dispatchEvent(new Event('change', { bubbles: true }));
