@@ -34,7 +34,7 @@ export type SaveResult =
   | { ok: false; reason: 'quota'; usedBytes: number | null; quotaBytes: number | null }
   | { ok: false; reason: 'too_large' }
   /** The account has as many documents as it may; those already in it can still be saved. */
-  | { ok: false; reason: 'document_limit'; documentLimit: number | null }
+  | { ok: false; reason: 'document_limit'; documentLimit: number | null; deletedIncluded?: true }
   | { ok: false; reason: 'rate_limited' }
   | { ok: false; reason: 'failed'; status: number | null };
 
@@ -180,7 +180,7 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
         if (error instanceof AccountError && error.code === 'too_large') return { ok: false, reason: 'too_large' };
         if (error instanceof AccountError && error.code === 'document_limit') {
           const limit = error.body.documentLimit;
-          return { ok: false, reason: 'document_limit', documentLimit: typeof limit === 'number' ? limit : null };
+          return { ok: false, reason: 'document_limit', documentLimit: typeof limit === 'number' ? limit : null, ...(error.body.deletedIncluded === true ? { deletedIncluded: true as const } : {}) };
         }
         if (error instanceof AccountError && error.status === 429) return { ok: false, reason: 'rate_limited' };
         if (error instanceof AccountError && (error.status === 401 || error.code === 'wrong_key')) return { ok: false, reason: 'locked' };

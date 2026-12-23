@@ -115,6 +115,14 @@ test('says plainly when the account is full of documents or gets too many reques
   await write(page, 'Second', 'Two');
   await documentAction(page, '#account-save');
   await expect(status(page)).toContainText('Not saved: your account cannot hold any more documents (the limit is 1). Documents already in it can still be saved. Delete one you no longer need in Open from account… to make room, or export this one as a file instead.');
+
+  // #607's total-id-limit response, even before its Worker changes are merged.
+  await context.route('**/account/docs/**', async (route) => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    return route.fulfill({ status: 403, headers: { 'Access-Control-Allow-Origin': ORIGIN }, json: { error: 'document_limit', documentLimit: 5, deletedIncluded: true } });
+  });
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Not saved: your account has reached its document history limit (the limit is 5), including deleted documents. Deleting a document will not make room for a new one. Documents already in the account can still be saved. Export this one as a file instead.');
 });
 
 test('deletes account documents from the list after a question and keeps the local ones', async ({ page, context }) => {

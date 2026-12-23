@@ -47,6 +47,7 @@ function saveProblem(result: Exclude<SaveResult, { ok: true }>): string {
     case 'too_large':
       return 'Not saved: this document is too large to keep in the account. Export it as a file instead.';
     case 'document_limit':
+      if (result.deletedIncluded) return `Not saved: your account has reached its document history limit${result.documentLimit !== null ? ` (the limit is ${result.documentLimit})` : ''}, including deleted documents. Deleting a document will not make room for a new one. Documents already in the account can still be saved. Export this one as a file instead.`;
       return `Not saved: your account cannot hold any more documents${result.documentLimit !== null ? ` (the limit is ${result.documentLimit})` : ''}. Documents already in it can still be saved. Delete one you no longer need in Open from account… to make room, or export this one as a file instead.`;
     case 'rate_limited':
       return `Not saved to your account. ${TOO_MANY_REQUESTS}`;
