@@ -127,11 +127,20 @@ function finished(tx: IDBTransaction): Promise<void> {
   });
 }
 
-export function openDraftDatabase(onVersionChange?: (cleared?: boolean) => void): Promise<IDBDatabase> {
+/** How long an open may take before `onSlow` is told. */
+export const SLOW_OPEN_MS = 5000;
+
+/**
+ * Opens (and upgrades) the database. `onSlow` runs once when nothing has happened for a while, and
+ * the open goes on: Firefox can leave out `blocked` while another tab holds an upgrade back (#441).
+ */
+export function openDraftDatabase(onVersionChange?: (cleared?: boolean) => void, onSlow?: () => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     let blocked = false;
     const open = indexedDB.open(DATABASE, DATABASE_VERSION);
+    const slow = onSlow && setTimeout(onSlow, SLOW_OPEN_MS);
     open.onupgradeneeded = event => {
+      clearTimeout(slow);
       const db = open.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
       if (!db.objectStoreNames.contains(OWNERSHIP)) db.createObjectStore(OWNERSHIP, { keyPath: 'documentId' });
@@ -142,13 +151,14 @@ export function openDraftDatabase(onVersionChange?: (cleared?: boolean) => void)
       if (db.objectStoreNames.contains(REMOVED_DISCARD_MARKERS)) db.deleteObjectStore(REMOVED_DISCARD_MARKERS);
     };
     open.onsuccess = () => {
+      clearTimeout(slow);
       const db = open.result;
       if (blocked) { db.close(); return; }
       db.onversionchange = event => { db.close(); onVersionChange?.(event.newVersion === null); };
       resolve(db);
     };
-    open.onerror = () => reject(open.error ?? new Error('Cannot open IndexedDB'));
-    open.onblocked = () => { blocked = true; reject(new Error('Database upgrade blocked. Close other TypeBridge tabs, then reload.')); };
+    open.onerror = () => { clearTimeout(slow); reject(open.error ?? new Error('Cannot open IndexedDB')); };
+    open.onblocked = () => { clearTimeout(slow); blocked = true; reject(new Error('Database upgrade blocked. Close other TypeBridge tabs, then reload.')); };
   });
 }
 

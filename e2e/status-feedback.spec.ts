@@ -454,6 +454,49 @@ test('a blocked database upgrade stays visible after action feedback', async ({ 
   await expect(status(page)).toHaveText('Text exported. Changes are unsaved. ' + blocked);
 });
 
+for (const comparison of [false, true]) {
+  test(`storage that is slow to open says so and still opens (${comparison ? 'comparison window' : 'editor'})`, async ({ page }) => {
+    // Hold every open of the app's database as Firefox can during an upgrade (#441): no event at all.
+    await page.addInitScript(() => {
+      const w = window as unknown as { heldOpens: (() => void)[]; releaseOpens: () => void };
+      const realOpen = IDBFactory.prototype.open;
+      let released = false;
+      w.heldOpens = [];
+      w.releaseOpens = () => { released = true; for (const start of w.heldOpens) start(); };
+      IDBFactory.prototype.open = function (name: string, version?: number) {
+        if (released || name !== 'typebridge') return realOpen.call(this, name, version);
+        const request = {} as Record<string, unknown>;
+        w.heldOpens.push(() => {
+          const real = realOpen.call(this, name, version);
+          for (const key of ['result', 'error', 'transaction'] as const) Object.defineProperty(request, key, { get: () => real[key] });
+          for (const type of ['upgradeneeded', 'success', 'error', 'blocked']) {
+            real.addEventListener(type, event => { (request['on' + type] as ((event: Event) => void) | undefined)?.(event); });
+          }
+        });
+        return request as unknown as IDBOpenDBRequest;
+      };
+    });
+    await page.clock.install();
+    await page.goto(comparison ? `/editor.html?mode=view&doc=${crypto.randomUUID()}` : '/editor.html');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { heldOpens: unknown[] }).heldOpens.length)).toBeGreaterThan(0);
+    await page.clock.runFor(5000);
+    await expect(status(page)).toHaveText('Storage is taking long to open. If this stays, close other TypeBridge tabs.');
+    await expect(page.locator('#editor')).toBeDisabled();
+
+    await page.evaluate(() => { (window as unknown as { releaseOpens: () => void }).releaseOpens(); });
+    await expect(page.locator('#editor')).toBeEnabled();
+    await expect(status(page)).toHaveText('');
+    if (comparison) {
+      await expect(page.locator('#viewer-notice')).toContainText('This saved document is no longer available');
+      return;
+    }
+    await page.locator('#editor').fill('После ожидания');
+    await page.clock.runFor(1000);
+    await expect(page.locator('#save-indicator')).toHaveText('Saved');
+    expect(await storedTexts(page)).toEqual(['После ожидания']);
+  });
+}
+
 test('a database upgrade in another tab stays visible after action feedback and edits', async ({ page, context }) => {
   await page.goto('/editor.html');
   const field = page.locator('#editor');
