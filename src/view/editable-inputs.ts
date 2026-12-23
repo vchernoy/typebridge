@@ -20,6 +20,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
   panel.append(status, reset, load); document.querySelector('#rendered-document')!.after(panel);
   let stop: (() => void) | undefined;
   let freezeCurrent: (() => void) | undefined;
+  let openAfterFirstSave: (() => void) | undefined;
   const freeze = () => { for (const entry of cache.values()) entry.frozen = true; freezeCurrent?.(); };
   window.addEventListener('storage', event => { if (event.key === null || event.key === AUTOSAVE_PREF_KEY) freeze(); });
   window.addEventListener(PREFS_EVENT, event => {
@@ -44,7 +45,11 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
       if (!memory?.ready || memory.acceptedEpoch !== (state.draft.inputEpoch ?? '')) return;
       return storedQuizState(memory.quiz);
     },
-    check() { if (!access().public) { const entry = cache.get(access().draft.id); if (entry) { entry.frozen = true; freezeCurrent?.(); } } },
+    /** Runs on every view sync, so also right after a save commits. */
+    check() {
+      if (!access().public) { const entry = cache.get(access().draft.id); if (entry) { entry.frozen = true; freezeCurrent?.(); } }
+      else openAfterFirstSave?.();
+    },
     async prepare(id: string, current: () => boolean) {
       stop?.(); panel.hidden = true; load.hidden = true;
       let active = true, dirty = false, writing = false;
@@ -74,7 +79,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
       // Cancellation retires this attachment, not the document's cached permission.
       function cancel() {
         active = false; endLoading(); clearTimer(); unsubscribe?.(); live?.onQuizState(undefined); store?.close(); store = undefined;
-        if (stop === cancel) { stop = undefined; freezeCurrent = undefined; panel.hidden = true; }
+        if (stop === cancel) { stop = undefined; freezeCurrent = undefined; openAfterFirstSave = undefined; panel.hidden = true; }
       }
       const temporary = () => {
         // A late cancelled read/timeout must not freeze a replacement that shares memory.
@@ -86,8 +91,10 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
         temporary(); memory.conflict = true;
         if (ownsPanel()) { load.hidden = false; status.textContent = 'Saved inputs changed. Load saved inputs to continue saving.'; }
       };
-      stop = cancel; freezeCurrent = temporary;
+      stop = cancel; freezeCurrent = temporary; openAfterFirstSave = undefined;
       const initial = access();
+      // A new document has no row to keep inputs beside until its first save commits (#590).
+      let unsaved = initial.draft.revision < 1;
       const initialEpoch = initial.draft.inputEpoch ?? '';
       if (valid() && initial.db && initial.draft.revision > 0) {
         const pending = openEditableInputs(initial.db, id, () => loading && valid(), () => valid() && access().canEditInputs);
@@ -101,7 +108,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
       // Falling back to an older UI epoch would make retired memory look current.
       // Retain authoritative storage evidence after a retired writer skips reopening.
       if (store && active && current() && stop === cancel) memory.observedEpoch = store.epoch;
-      const acceptedEpoch = memory.observedEpoch ?? initialEpoch;
+      let acceptedEpoch = memory.observedEpoch ?? initialEpoch;
       if (!valid()) { store?.close(); store = undefined; }
       // A privacy cycle or delete/recreate retires every cached input snapshot,
       // even when its numeric CAS revision did not change while this view was away.
@@ -130,6 +137,28 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
         } catch { if (ownsPanel()) temporary(); }
         finally { writing = false; if (dirty && valid() && store) timer = setTimeout(() => { void write(); }, 500); }
       };
+      const queue = () => { dirty = true; status.textContent = 'Saving inputs…'; clearTimer(); timer = setTimeout(() => { void write(); }, 500); };
+      /** Attach the store to the mounted document in place: a remount would drop focus and caret. */
+      const openStore = async () => {
+        const { db, draft } = access();
+        if (!unsaved || !db || draft.revision < 1 || !valid()) return;
+        unsaved = false;
+        const epoch = draft.inputEpoch ?? '';
+        try {
+          const opened = await openEditableInputs(db, id, () => loading && valid(), () => valid() && access().canEditInputs);
+          if (!opened) return;
+          if (!valid()) { opened.close(); return; }
+          store = opened; memory.observedEpoch = acceptedEpoch = opened.epoch;
+          // The row already went through a privacy cycle or was recreated since that first save.
+          if (opened.epoch !== epoch || (memory.epoch !== undefined && memory.epoch !== opened.epoch)) { temporary(); return; }
+          memory.epoch = opened.epoch;
+          if (memory.ready) memory.acceptedEpoch = opened.epoch;
+          // Another window may have saved inputs first; never replace the ones shown here silently.
+          if (memory.base !== opened.revision) showConflict();
+          else if (memory.pending && access().canEditInputs) queue();
+          else if (access().canEditInputs) status.textContent = 'Inputs are saved separately from source.';
+        } catch { temporary(); }
+      };
       return {
         initialInputs: memory.values,
         initialQuiz: memory.quiz,
@@ -157,7 +186,7 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
             if (!readerInputs([...values])) { memory.ready = false; temporary(); return; }
             memory.values = new Map(values); memory.pending = true; memory.reset = false; memory.version++;
             memory.ready = true; memory.acceptedEpoch = acceptedEpoch;
-            if (valid() && store && access().canEditInputs) { dirty = true; status.textContent = 'Saving inputs…'; clearTimer(); timer = setTimeout(() => { void write(); }, 500); }
+            if (valid() && store && access().canEditInputs) queue();
           });
           // Quiz attempts (#327) share the inputs' record, revision, privacy gates and debounce.
           value.onQuizState(state => {
@@ -165,9 +194,11 @@ export function createEditableInputs(access: () => EditableInputAccess, reload: 
             const quiz = storedQuizState(state);
             if (sameQuizState(quiz, memory.quiz)) return;
             memory.quiz = quiz; memory.pending = true; memory.reset = false; memory.version++;
-            if (valid() && store && access().canEditInputs) { dirty = true; status.textContent = 'Saving inputs…'; clearTimer(); timer = setTimeout(() => { void write(); }, 500); }
+            if (valid() && store && access().canEditInputs) queue();
           });
           if (memory.pending && valid() && store && access().canEditInputs) { dirty = true; timer = setTimeout(() => { void write(); }, 500); }
+          // The first save may already have committed while this document was being rendered.
+          openAfterFirstSave = () => { void openStore(); }; openAfterFirstSave();
           load.onclick = () => { if (ownsPanel() && !writing && access().public) { cache.delete(id); reload(); } };
           reset.onclick = () => {
             if (!ownsPanel() || writing) return;
