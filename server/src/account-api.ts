@@ -8,8 +8,11 @@
  *   GET    /api/v1/account/docs                    → 200 {docs, usedBytes, quotaBytes}
  *   GET    /api/v1/account/docs/<id>               → 200 {id, revision, wrappedKey, sealedTitle, content}
  *   PUT    /api/v1/account/docs/<id>?base=<rev>&key=<keyId>  {wrappedKey, sealedTitle, content}
- *                                                  → 200 {revision}; 409 {error: conflict, revision}
+ *                                                  → 200 {revision}; 409 {error: conflict, revision};
+ *                                                    413 quota_exceeded; 403 document_limit (a new id only)
  *   DELETE /api/v1/account/docs/<id>?revision=<rev>&key=<keyId> → 204; 409 {error: conflict, revision}
+ *
+ * Any route answers 429 {error: rate_limited} to a user who sends too many requests (api.ts).
  *
  * Document writes name the master key they were made with (`key`). It must be the account's:
  * otherwise 409 {error: wrong_key, keyId}. A browser that changed accounts while a write was
@@ -22,7 +25,9 @@ export interface AccountConfig {
   quotaBytes: number;
   /** Largest request body for one document. */
   maxDocBytes: number;
-  /** User ids without a storage quota (the owner). */
+  /** Document ids a user may have, live and deleted together, unless listed in unlimitedUsers. */
+  maxDocuments: number;
+  /** User ids without a storage quota, document limit or rate limit (the owner). */
   unlimitedUsers: string[];
 }
 
@@ -33,7 +38,7 @@ export function parseAccountConfig(env: Record<string, unknown>): AccountConfig 
     return value;
   };
   const list = typeof env.ACCOUNT_UNLIMITED_USERS === 'string' ? env.ACCOUNT_UNLIMITED_USERS.split(',').map((item) => item.trim()).filter(Boolean) : [];
-  return { quotaBytes: number('ACCOUNT_QUOTA_BYTES', 10 * 1024 * 1024), maxDocBytes: number('ACCOUNT_MAX_DOC_BYTES', 4 * 1024 * 1024), unlimitedUsers: list };
+  return { quotaBytes: number('ACCOUNT_QUOTA_BYTES', 10 * 1024 * 1024), maxDocBytes: number('ACCOUNT_MAX_DOC_BYTES', 4 * 1024 * 1024), maxDocuments: number('ACCOUNT_DOCUMENT_LIMIT', 2000), unlimitedUsers: list };
 }
 
 export interface AccountContext {
@@ -157,9 +162,11 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       const content = body && envelope(body.content, ctx.config.maxDocBytes);
       if (!wrappedKey || !sealedTitle || !content) return ctx.reply(400, { error: 'bad_document' });
       const bytes = new TextEncoder().encode(content);
-      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), unlimited ? null : ctx.config.quotaBytes);
+      const limits = unlimited ? { quotaBytes: null, maxDocuments: null } : { quotaBytes: ctx.config.quotaBytes, maxDocuments: ctx.config.maxDocuments };
+      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits);
       // The upload outlived its claim (over an hour) and was cleaned up: nothing was saved.
       if (!result.ok && result.expired) return ctx.reply(503, { error: 'try_again' });
+      if (!result.ok && result.documentLimit) return ctx.reply(403, { error: 'document_limit', documentLimit: ctx.config.maxDocuments });
       if (!result.ok && result.quotaExceeded) return ctx.reply(413, { error: 'quota_exceeded', usedBytes: result.usedBytes, quotaBytes: ctx.config.quotaBytes });
       return result.ok ? ctx.reply(200, { revision: result.revision }) : ctx.reply(409, { error: 'conflict', revision: result.revision, ...(result.deletedRevision ? { deletedRevision: result.deletedRevision } : {}) });
     }

@@ -125,9 +125,16 @@ With sign-in on, invited users can also keep encrypted documents under `/api/v1/
 
 - `ACCOUNT_QUOTA_BYTES`: the stored bytes allowed per user (default 10 MB).
 - `ACCOUNT_MAX_DOC_BYTES`: the largest single document (default 4 MB).
-- `ACCOUNT_UNLIMITED_USERS`: comma-separated user ids on the owner plan: no quota, and short links of any expiry while signed in. Usually only your own.
+- `ACCOUNT_DOCUMENT_LIMIT`: how many documents a user may have, deleted ones included (default 2,000). See below.
+- `ACCOUNT_UNLIMITED_USERS`: comma-separated user ids on the owner plan: no quota, document limit or account rate limit, and short links of any expiry while signed in. Usually only your own.
 
 The tables come from `server/migrations/0002_accounts.sql`; run the `d1 migrations apply` command from step 3 again after updating. Writes are compare-and-set on a revision number, so two devices never silently overwrite each other: a stale write gets `409 {error: "conflict", revision}`. A save always writes revision `base + 1`, the revision the browser sealed it for; a deleted document is created again from the revision it was deleted at, which a conflict names as `deletedRevision`. Wrapped master keys work the same way: each carries the browser's random id for the master key, every unlock method of a user must wrap the same key (so a replacement cannot switch keys), and replacing one is compare-and-set on its version, so two devices setting up an account at once cannot leave wrappers of different keys. The quota is checked in the same statement as the write, so two saves at once cannot pass it together. An R2 object a document no longer needs is recorded until R2 confirms its removal, and the hourly cleanup retries failed deletes.
+
+**Limits per user ([#448](https://github.com/vchernoy/typebridge/issues/448)).**
+
+- **Documents.** The server keeps the last revision of every deleted document, so a device that still holds the old one cannot overwrite a new one. Those records are never removed, so they count toward `ACCOUNT_DOCUMENT_LIMIT` together with the live documents, and deleting a document does not make room for a new one. At the limit a new document gets `403 {error: "document_limit", documentLimit}`. Documents already in the account can still be read, saved, deleted and created again, also when the limit is lowered below what someone already has. The check is part of the same statement as the write.
+- **Requests.** `ACCOUNT_LIMITER` in `wrangler.toml` allows 60 account requests a minute per signed-in user, counted by user id, not IP address; more get `429 {error: "rate_limited"}`. Cloudflare counts per location and approximately. `GET /api/v1/me` is not counted.
+- **Deploying them.** Run `npx wrangler@4 deploy` with the updated `wrangler.toml`; that also creates the rate-limit binding. There is no migration. Without the binding, account requests are not limited; without the variable, the document limit is the default. The Worker and the site can be updated in either order: an older site shows its general "could not be reached" message for the new errors.
 
 ## Privacy
 

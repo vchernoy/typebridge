@@ -1014,7 +1014,10 @@ test('a failed retry during a switch flush still announces the conflict', async 
   });
   await field.press('End');
   await field.pressSequentially(' — правка');
-  const switching = selectDocument(page, targetId);
+  // The menu's own close timer never fires while the clock is paused, so selectDocument closes it
+  // with ▾, which takes focus. Finish that first, or the key below can go to the button (#503).
+  // The switch itself stays in its flush: the conflict copy is held until the release below.
+  await selectDocument(page, targetId);
   await expect.poll(() => page.evaluate(() => (window as unknown as { conflictHeld: boolean }).conflictHeld)).toBe(true);
   // Keep dirty so persist retries after the conflict commit, then fails. Wait for the key to
   // land before releasing the save: pressSequentially can return first, and then the save
@@ -1022,7 +1025,6 @@ test('a failed retry during a switch flush still announces the conflict', async 
   await field.pressSequentially('!');
   await expect(field).toHaveValue('Исходный — правка!');
   await page.evaluate(() => { (window as unknown as { holdConflict: boolean }).holdConflict = false; });
-  await switching;
   await expect(field).toHaveValue('Исходный — правка!');
   await expect.poll(() => storedTexts(page)).toContain('Исходный — правка');
   // Early return must still write the notice; callers ignore switchDraft's result.
@@ -1135,13 +1137,13 @@ test('a failed switch after a conflict flush keeps the open-failure through a la
   }, targetId);
   await field.press('End');
   await field.pressSequentially(' — правка');
-  const switching = selectDocument(page, targetId);
+  // Close the menu before typing, while the copy is still held (see the test above, #503).
+  await selectDocument(page, targetId);
   await expect.poll(() => page.evaluate(() => (window as unknown as { conflictHeld: boolean }).conflictHeld)).toBe(true);
   await field.pressSequentially('!');
   // Let the key land before the save is released (see the test above).
   await expect(field).toHaveValue('Исходный — правка!');
   await page.evaluate(() => { (window as unknown as { holdConflict: boolean }).holdConflict = false; });
-  await switching;
   await expect(field).toHaveValue('Исходный — правка!');
   await expect(status(page)).toHaveText(CONFLICT_COPY + ' Could not open document — current text was kept');
   // The post-commit timer from the flush must not wipe the action while conflict remains.

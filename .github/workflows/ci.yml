@@ -58,7 +58,7 @@ jobs:
     # per-run `playwright install --with-deps` apt downloads that exhausted the job budget.
     # The tag must match the locked @playwright/test version; the next step enforces it.
     container:
-      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --user 1001
     strategy:
       fail-fast: false
@@ -76,8 +76,8 @@ jobs:
       - name: Check Playwright matches the container image
         run: |
           installed=$(node -p "require('@playwright/test/package.json').version")
-          if [ "$installed" != "1.64.1" ]; then
-            echo "::error::@playwright/test is $installed but the CI image is v1.64.1. Update the image tag in .github/workflows/ci.yml together with the dependency."
+          if [ "$installed" != "1.66.1" ]; then
+            echo "::error::@playwright/test is $installed but the CI image is v1.66.1. Update the image tag in .github/workflows/ci.yml together with the dependency."
             exit 1
           fi
       - name: Run Playwright tests
@@ -86,12 +86,16 @@ jobs:
         # the full three-browser matrix unchanged.
         timeout-minutes: 30
         run: npx playwright test --project=${{ matrix.browser }}
-      - name: Upload Playwright traces on failure
-        if: failure()
+      # Also on a green job: a test that passed only on retry keeps its failed attempt's trace (#591).
+      # Only failed attempts write these files, so a run without any uploads nothing.
+      - name: Upload Playwright traces of failed attempts
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: playwright-traces-${{ matrix.browser }}-${{ github.run_attempt }}
-          path: test-results/
+          path: |
+            test-results/**/trace.zip
+            test-results/**/error-context.md
           retention-days: 7
           if-no-files-found: ignore
   visual-evidence:
