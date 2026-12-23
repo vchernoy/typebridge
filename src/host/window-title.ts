@@ -246,14 +246,8 @@ export function createWindowTitle(deps: WindowTitleDeps) {
           return;
         }
       }
-      // Forward the transliteration mode shortcut into the iframe (listener is document-local there).
-      if (event.shiftKey && !event.altKey && !event.repeat
-        && ((event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey))
-        && (event.code === 'Space' || event.code === 'F7' || event.code === 'F8' || event.code === 'F9')) {
-        hooks?.__typebridgeToggleTransliteration?.();
-        event.preventDefault();
-        return;
-      }
+      // The typing-mode shortcut is the window's setting, and its own listener does not see this field.
+      if (hooks?.__typebridgeToggleOnShortcut?.(event)) event.preventDefault();
     } catch { /* Frame mid-navigation. */ }
   });
   // Route insert typing through the iframe title Editor (transliteration). Let

@@ -124,7 +124,7 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
     link: setLink,
 
     async save(localId, content, base) {
-      const unlocked = account.unlocked;
+      const unlocked = account.use();
       if (!unlocked || (base && base.keyId !== unlocked.keyId)) return { ok: false, reason: 'locked' };
       const key = unlocked.keyId;
       const link = getLink(localId);
@@ -155,7 +155,7 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
     },
 
     async list() {
-      const unlocked = account.unlocked;
+      const unlocked = account.use();
       if (!unlocked) return { ok: false, reason: 'locked' };
       try {
         const listed = await listDocuments(account.client, unlocked);
@@ -166,7 +166,7 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
     },
 
     async open(accountId) {
-      const unlocked = account.unlocked;
+      const unlocked = account.use();
       if (!unlocked) return { ok: false, reason: 'locked' };
       try {
         const stored = await openStoredDocument(account.client, unlocked, accountId);

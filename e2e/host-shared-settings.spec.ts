@@ -56,6 +56,34 @@ test('host Settings appearance and typing mode apply to every window', async ({ 
   await expect.poll(async () => second.locator('#draft-title').inputValue()).toBe('w');
 });
 
+test('the window title bar follows the chosen typing shortcut, also when it is disabled', async ({ page }) => {
+  const main = await openHost(page);
+  const title = page.locator('.host-window[data-window-id="main"] .host-window-title');
+  await expect(title).toBeEditable();
+  const mode = main.locator('#enabled');
+  const choose = async (value: string, label: string): Promise<void> => {
+    await openHostSettings(page);
+    await page.locator('#translit-shortcut').selectOption(value);
+    await expect(main.locator('#shortcut-label')).toHaveText(`(${label})`);
+  };
+  await title.press('Control+Shift+Space');
+  await expect(mode).not.toBeChecked();
+  await expect(page.locator('#host-enabled')).not.toBeChecked();
+
+  // The key switches the mode at once, so an unchanged mode right after it means it was ignored.
+  await choose('f7', 'Ctrl+Shift+F7');
+  await title.press('Control+Shift+Space');
+  await title.press('Control+Shift+F8');
+  expect(await mode.isChecked()).toBe(false);
+  await title.press('Control+Shift+F7');
+  await expect(mode).toBeChecked();
+
+  await choose('off', 'Shortcut disabled');
+  for (const key of ['Space', 'F7', 'F8', 'F9']) await title.press(`Control+Shift+${key}`);
+  expect(await mode.isChecked()).toBe(true);
+  await expect(title).toHaveValue('Untitled document');
+});
+
 test('host custom rules apply live in every window without reload', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.addInitScript(() => localStorage.setItem('typebridge.host.layoutMode.v1', 'free'));

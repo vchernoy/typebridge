@@ -194,6 +194,41 @@ describe('short links with a public preview (#514)', () => {
     expect(plain.ok && plain.url.startsWith(`${BASE}s/#`)).toBe(true);
   });
 
+  it('removes the preview and keeps the link', async () => {
+    const { removeShortLinkPreview } = await import('./short-link');
+    const { fetchImpl, store, requests } = await server();
+    const made = await createShortLink({ payload: await compactPayload('text'), base: BASE, expires: 1, api: API, ownerKey: OWNER_KEY, preview: { title: 'Public title', description: '' } }, fetchImpl);
+    if (!made.ok) throw new Error(made.reason);
+    const remove = (impl: typeof fetch = fetchImpl) => removeShortLinkPreview(made.id, made.deleteToken, { api: API }, impl);
+    expect(await remove()).toBe('deleted');
+    expect(requests.at(-1)!.url).toBe(`${API}/s/${made.id}/preview`);
+    expect(store.rows.get(made.id)!.meta.preview).toBeNull();
+    expect(await remove()).toBe('deleted'); // Safe to repeat.
+    // A server from before this feature has no such route: that is a failure, not a missing link.
+    expect(await remove((async () => new Response(JSON.stringify({ error: 'not_found' }), { status: 404 })) as typeof fetch)).toBe('failed');
+    expect(await remove((async () => { throw new TypeError('offline'); }) as typeof fetch)).toBe('failed');
+    expect(await deleteShortLink(made.id, made.deleteToken, { api: API }, fetchImpl)).toBe(true);
+    expect(await remove()).toBe('gone');
+  });
+
+  it('keeps the public title with the record until the preview is removed', async () => {
+    const { forgetShortLinkPreview } = await import('./short-link');
+    const map = new Map<string, string>();
+    const storage = { getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => void map.set(key, value) };
+    const link = { id: 'AbCdEfGhIj', deleteToken: 't', expiresAt: null, createdAt: 1, previewTitle: 'Public title' };
+    const other = { id: 'ZyXwVuTsRq', deleteToken: 'u', expiresAt: null, createdAt: 2, previewTitle: 'Another' };
+    rememberCreatedShortLink(link, storage);
+    rememberCreatedShortLink(other, storage);
+    expect(listCreatedShortLinks(3, storage)).toEqual([other, link]);
+    forgetShortLinkPreview(link.id, storage);
+    expect(listCreatedShortLinks(3, storage)).toEqual([other, { id: link.id, deleteToken: 't', expiresAt: null, createdAt: 1 }]);
+    expect(map.get(CREATED_SHORT_LINKS_STORAGE)).not.toContain('Public title');
+    // A link taken off the list meanwhile is not put back.
+    forgetCreatedShortLink(link.id, storage);
+    forgetShortLinkPreview(link.id, storage);
+    expect(listCreatedShortLinks(3, storage)).toEqual([other]);
+  });
+
   it('derives the preview base from the API origin', async () => {
     const { previewBaseFor } = await import('./short-link');
     expect(previewBaseFor('https://api.typebridge.net/api/v1')).toBe('https://api.typebridge.net/p/');

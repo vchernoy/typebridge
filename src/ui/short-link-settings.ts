@@ -1,10 +1,11 @@
 /**
- * Settings → Short links (#481): the short links made in this browser, with Delete, and the site
- * owner's key. They lived in the Share dialog until #481; Share keeps only making a link.
+ * Settings → Short links (#481): the short links made in this browser, with Delete and, for a link
+ * with a public preview, Remove preview (#514), and the site owner's key. They lived in the Share
+ * dialog until #481; Share keeps only making a link.
  * Shown only when the short-link API is configured.
  */
 import {
-  deleteCreatedShortLink, forgetCreatedShortLink, listCreatedShortLinks, readOwnerKey, shortLinksAvailable, writeOwnerKey,
+  deleteCreatedShortLink, forgetCreatedShortLink, forgetShortLinkPreview, listCreatedShortLinks, readOwnerKey, removeShortLinkPreview, shortLinksAvailable, writeOwnerKey,
   CREATED_SHORT_LINKS_STORAGE, OWNER_KEY_STORAGE,
 } from '../editor/short-link';
 
@@ -17,6 +18,9 @@ export function describeShortLinkExpiry(expiresAt: number | null): string {
 
 /** Said of a link whose longer expiry may or may not have been set (#521 review). */
 export const UNCONFIRMED_EXPIRY_TEXT = 'Expiry not confirmed: 1 day, or the longer expiry chosen.';
+
+/** The server no longer has the link, so it is only taken off the list. */
+const GONE_TEXT = 'This short link no longer exists (it expired or was deleted). Removed from the list.';
 
 export function setupShortLinkSettings(panel: HTMLElement | null = document.querySelector('#settings-panel')): void {
   if (!panel || !shortLinksAvailable()) return;
@@ -42,6 +46,15 @@ export function setupShortLinkSettings(panel: HTMLElement | null = document.quer
   status.id = 'settings-short-links-status';
   status.setAttribute('role', 'status');
 
+  const focusLost = (): boolean => document.activeElement === document.body || !document.activeElement;
+  /** Takes a link that no longer exists off the list. */
+  const takeOff = (id: string, message: string): void => {
+    forgetCreatedShortLink(id);
+    status.textContent = message;
+    render();
+    // The button is gone: keep focus in the group rather than on the page body.
+    if (focusLost()) (list.querySelector('button') ?? heading).focus({ preventScroll: true });
+  };
   const render = (): void => {
     const records = listCreatedShortLinks();
     empty.hidden = records.length > 0;
@@ -50,10 +63,12 @@ export function setupShortLinkSettings(panel: HTMLElement | null = document.quer
       const item = document.createElement('li');
       const label = document.createElement('span');
       const created = new Date(record.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-      label.textContent = `…/s/#${record.id} · made ${created} · ${record.expiryUnconfirmed ? UNCONFIRMED_EXPIRY_TEXT : describeShortLinkExpiry(record.expiresAt)}`;
+      const address = record.previewTitle === undefined ? `/s/#${record.id}` : `/p/${record.id}`;
+      label.textContent = `…${address} · made ${created} · ${record.expiryUnconfirmed ? UNCONFIRMED_EXPIRY_TEXT : describeShortLinkExpiry(record.expiresAt)}`;
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = 'Delete';
+      button.dataset.deleteLink = record.id;
       button.setAttribute('aria-label', `Delete short link ${record.id}`);
       button.addEventListener('click', () => {
         void (async () => {
@@ -61,15 +76,40 @@ export function setupShortLinkSettings(panel: HTMLElement | null = document.quer
           const outcome = await deleteCreatedShortLink(record.id, record.deleteToken);
           button.disabled = false;
           if (outcome === 'failed') { status.textContent = 'The short link could not be deleted right now. Try again.'; return; }
-          forgetCreatedShortLink(record.id);
-          // 'gone': it had already expired or been deleted, so it is only taken off this list.
-          status.textContent = outcome === 'deleted' ? 'Short link deleted. It no longer opens.' : 'This short link no longer exists (it expired or was deleted). Removed from the list.';
-          render();
-          // The button is gone: keep focus in the group rather than on the page body.
-          if (document.activeElement === document.body || !document.activeElement) (list.querySelector('button') ?? heading).focus({ preventScroll: true });
+          takeOff(record.id, outcome === 'deleted' ? 'Short link deleted. It no longer opens.' : GONE_TEXT);
         })();
       });
-      item.append(label, ' ', button);
+      item.append(label, ' ');
+      if (record.previewTitle !== undefined) {
+        // The title may run the other way than the text around it.
+        const title = document.createElement('bdi');
+        title.textContent = record.previewTitle;
+        label.append(' Public preview: “', title, '”.');
+        const removePreview = document.createElement('button');
+        removePreview.type = 'button';
+        removePreview.textContent = 'Remove preview';
+        removePreview.setAttribute('aria-label', `Remove preview of short link ${record.id}`);
+        removePreview.addEventListener('click', () => {
+          void (async () => {
+            removePreview.disabled = true;
+            const outcome = await removeShortLinkPreview(record.id, record.deleteToken);
+            removePreview.disabled = false;
+            if (outcome === 'failed') {
+              status.textContent = 'Could not remove the preview. Try again.';
+              // Some browsers drop focus from a disabled button.
+              if (focusLost()) removePreview.focus({ preventScroll: true });
+              return;
+            }
+            if (outcome === 'gone') { takeOff(record.id, GONE_TEXT); return; }
+            forgetShortLinkPreview(record.id);
+            status.textContent = 'Preview removed. The link still opens. Sites that already showed the preview may keep it for a while.';
+            render();
+            if (focusLost()) (list.querySelector<HTMLElement>(`[data-delete-link="${record.id}"]`) ?? heading).focus({ preventScroll: true });
+          })();
+        });
+        item.append(removePreview, ' ');
+      }
+      item.append(button);
       return item;
     }));
   };

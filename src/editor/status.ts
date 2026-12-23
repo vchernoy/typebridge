@@ -57,6 +57,8 @@ export type StatusKind = 'progress' | 'action' | 'conflict' | 'failure';
 export const SAVE_FAILED = 'Save failed — your text is unsaved. Copy or export it, then retry by editing.';
 export const SAVE_FAILED_NO_STORAGE = 'Save failed — browser storage is unavailable. Copy or export your text before closing.';
 export const STORAGE_UNAVAILABLE = 'Storage unavailable. Copy or export unsaved text before closing.';
+/** Shown while storage has not opened yet; not a failure, the window keeps waiting (#441). */
+export const STORAGE_SLOW = 'Storage is taking long to open. If this stays, close other TypeBridge tabs.';
 export const NOT_OWNER_UNSAVED = 'Changes here are not saved — another window is editing this document. Copy or export them.';
 export const READ_ONLY_HERE = 'Read-only here — another window is editing this document.';
 /** Handoff success text from focus-handoff.ts; shown quietly as the normal save state. */

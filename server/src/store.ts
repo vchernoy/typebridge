@@ -33,9 +33,14 @@ export interface Store {
   setExpiry(id: string, expiresAt: number | null): Promise<boolean>;
   /**
    * Stores the link's public preview image (#514); deleted together with the link. Returns false,
-   * and keeps no image, when the link no longer exists by the time the image is written.
+   * and keeps no image, when the link or its preview no longer exists by the time the image is written.
    */
   putPreviewImage(id: string, png: Uint8Array, now: number): Promise<boolean>;
+  /**
+   * Removes the link's public preview, text and image, and keeps the link (#514); does nothing more
+   * when there is none. Returns false when the link no longer exists.
+   */
+  removePreview(id: string, now: number): Promise<boolean>;
   getPreviewImage(id: string): Promise<Uint8Array | null>;
   /**
    * Deletes up to `limit` blobs that expired at or before `now`; returns how many. Each blob is
@@ -51,9 +56,16 @@ export class MemoryStore implements Store {
   readonly images = new Map<string, Uint8Array>();
 
   async putPreviewImage(id: string, png: Uint8Array): Promise<boolean> {
-    if (!this.rows.has(id)) return false;
+    if (!this.rows.get(id)?.meta.preview) return false;
     this.images.set(id, png.slice());
     return true;
+  }
+
+  async removePreview(id: string): Promise<boolean> {
+    const row = this.rows.get(id);
+    if (row) row.meta.preview = null;
+    this.images.delete(id);
+    return row !== undefined;
   }
 
   async getPreviewImage(id: string): Promise<Uint8Array | null> {
@@ -158,6 +170,7 @@ export class CloudflareStore implements Store {
    * R2 and D1 have no common transaction, so a deletion can remove the image and the row while an
    * upload is in flight. Deletion claims the row before it deletes the image, so an upload that
    * lands after that delete finds the link gone when it looks again, and removes its own image.
+   * Removing only the preview works the same way: its text is cleared before the image is deleted.
    * If the Worker dies before it can, the upload's entry in account_orphans remains, and
    * sweepPreviewImages() finishes the job. Each upload has its own entry (`<image key>#<upload>`),
    * so one upload finishing cannot drop the record of another that is still writing.
@@ -165,21 +178,43 @@ export class CloudflareStore implements Store {
   async putPreviewImage(id: string, png: Uint8Array, now: number): Promise<boolean> {
     const claim = `${this.imageKey(id)}#${crypto.randomUUID()}`;
     const claimed = await this.db
-      .prepare('INSERT INTO account_orphans (object_key, since) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM blobs WHERE id = ? AND deleting = 0) RETURNING object_key')
+      .prepare('INSERT INTO account_orphans (object_key, since) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM blobs WHERE id = ? AND deleting = 0 AND preview_title IS NOT NULL) RETURNING object_key')
       .bind(claim, now, id)
       .first();
     if (!claimed) return false;
     await this.blobs.put(this.imageKey(id), png);
-    const live = (await this.getMeta(id)) !== null;
-    // A deletion that starts after this look removes the image itself: it is already stored.
+    const live = !!(await this.getMeta(id))?.preview;
+    // A deletion or preview removal that starts after this look removes the image itself: it is
+    // already stored.
     if (!live) await this.blobs.delete(this.imageKey(id));
     await this.db.prepare('DELETE FROM account_orphans WHERE object_key = ?').bind(claim).run();
     return live;
   }
 
   /**
-   * Settles image uploads that started at or before `now - minAgeMs` and never finished: the image
-   * of a link that is gone is deleted, a live link keeps its image. An entry is dropped only after
+   * Clears the text first, which hides the image at once, then deletes the image. A failed delete
+   * leaves the entry made before it in account_orphans, and sweepPreviewImages() tries again.
+   */
+  async removePreview(id: string, now: number): Promise<boolean> {
+    const claim = `${this.imageKey(id)}#${crypto.randomUUID()}`;
+    await this.db.prepare('INSERT INTO account_orphans (object_key, since) VALUES (?, ?)').bind(claim, now).run();
+    const row = await this.db
+      .prepare('UPDATE blobs SET preview_title = NULL, preview_description = NULL WHERE id = ? AND deleting = 0 RETURNING id')
+      .bind(id)
+      .first<{ id: string }>();
+    try {
+      await this.blobs.delete(this.imageKey(id));
+      await this.db.prepare('DELETE FROM account_orphans WHERE object_key = ?').bind(claim).run();
+    } catch {
+      // Left for the scheduled cleanup; nothing serves the image any more.
+    }
+    return row !== null;
+  }
+
+  /**
+   * Settles image uploads and preview removals that started at or before `now - minAgeMs` and never
+   * finished: the image of a link that is gone or has no preview is deleted, a live link with a
+   * preview keeps its image. An entry is dropped only after
    * R2 confirms the delete, so a failure is retried. Two D1 queries per call; returns how many
    * entries were settled.
    */
@@ -187,7 +222,7 @@ export class CloudflareStore implements Store {
     try {
       const { results } = await this.db
         .prepare(
-          `SELECT object_key, EXISTS (SELECT 1 FROM blobs WHERE id = substr(object_key, 3, instr(object_key, '.png#') - 3) AND deleting = 0) AS live
+          `SELECT object_key, EXISTS (SELECT 1 FROM blobs WHERE id = substr(object_key, 3, instr(object_key, '.png#') - 3) AND deleting = 0 AND preview_title IS NOT NULL) AS live
            FROM account_orphans WHERE object_key LIKE 'p/%' AND since <= ? LIMIT ?`,
         )
         .bind(now - minAgeMs, limit)

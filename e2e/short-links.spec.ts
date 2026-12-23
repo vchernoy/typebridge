@@ -648,7 +648,7 @@ test('a Never preview link whose extension reply is lost stays listed with no ex
   await page.keyboard.press('Escape');
   await openShortLinkSettings(page);
   const item = page.locator('#settings-short-links-list li');
-  await expect(item).toContainText(`/s/#${row[0]}`);
+  await expect(item).toContainText(`/p/${row[0]}`);
   await expect(item).toContainText('Expiry not confirmed');
   // Had the extension not been applied, the link would have expired and been cleaned up: Delete
   // then takes it off the list instead of failing forever.
@@ -671,7 +671,7 @@ test('a Never preview link stays listed when keeping its final expiry fails (#52
   expect((await savedRecords(page)).map((item) => [item.id, item.expiresAt, item.expiryUnconfirmed])).toEqual([[row[0], null, true]]);
   await page.keyboard.press('Escape');
   await openShortLinkSettings(page);
-  await expect(page.locator('#settings-short-links-list li')).toContainText(`/s/#${row[0]}`);
+  await expect(page.locator('#settings-short-links-list li')).toContainText(`/p/${row[0]}`);
 });
 
 test('a Never preview link is not extended when the record kept before the extension cannot be written (#521 review)', async ({ page, context }) => {
@@ -684,6 +684,66 @@ test('a Never preview link is not extended when the record kept before the exten
   expect(row.meta.expiresAt! - row.meta.createdAt).toBe(DAY);
   const saved = await savedRecords(page);
   expect(saved.map((item) => [item.expiresAt, item.expiryUnconfirmed])).toEqual([[row.meta.expiresAt, undefined]]);
+});
+
+test('Settings shows a link’s public preview and removes it while the link keeps opening (#514)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
+  // Never: the record is rewritten while the expiry is set, and keeps the title.
+  await makeNeverPreviewLink(page);
+  const link = await page.locator('#share-short-url').inputValue();
+  const id = new URL(link).pathname.split('/').pop()!;
+  expect(api.store.images.size).toBe(1);
+  await page.reload();
+  await expect(page.locator('#editor')).toBeEnabled();
+  await openShortLinkSettings(page);
+  const item = page.locator('#settings-short-links-list li');
+  const status = page.locator('#settings-short-links-status');
+  await expect(item).toContainText(`/p/${id}`);
+  await expect(item).toContainText('Never expires. Public preview: “Короткая ссылка”.');
+
+  // A failure keeps the row, the button and the focus.
+  let online = false;
+  await context.route(`${API_HOST}/api/v1/s/*/preview`, async (route) => (online ? route.fallback() : route.abort('internetdisconnected')));
+  const remove = page.getByRole('button', { name: `Remove preview of short link ${id}` });
+  await remove.focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Could not remove the preview. Try again.');
+  await expect(remove).toBeFocused();
+  await expect(item).toContainText('Public preview');
+
+  online = true;
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Preview removed. The link still opens. Sites that already showed the preview may keep it for a while.');
+  await expect(remove).toHaveCount(0);
+  await expect(page.getByRole('button', { name: `Delete short link ${id}` })).toBeFocused();
+  await expect(item).not.toContainText('Public preview');
+  await expect(item).toContainText(`/s/#${id}`);
+  expect(api.store.images.size).toBe(0);
+  expect(await page.evaluate(() => localStorage.getItem('typebridge.shortLinks.v1'))).not.toContain('Короткая ссылка');
+
+  // Crawlers get the generic card; the posted address still opens the document.
+  const reader = await context.newPage();
+  await reader.goto(link.split('#')[0]);
+  await expect(reader.locator('meta[property="og:title"]')).not.toHaveAttribute('content', /Короткая ссылка/);
+  await reader.goto('about:blank');
+  await reader.goto(link);
+  await expect(reader).toHaveURL(/\/read\.html#doc=3\./);
+  await expect(reader.locator('#read-text')).toContainText('text');
+});
+
+test('removing the preview of a link that is gone takes it off the list (#514)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
+  await makeNeverPreviewLink(page);
+  const [id] = [...api.store.rows.keys()];
+  await page.keyboard.press('Escape');
+  await openShortLinkSettings(page);
+  api.store.rows.delete(id);
+  await page.getByRole('button', { name: `Remove preview of short link ${id}` }).click();
+  await expect(page.locator('#settings-short-links-status')).toHaveText('This short link no longer exists (it expired or was deleted). Removed from the list.');
+  await expect(page.locator('#settings-short-links-empty')).toBeVisible();
+  expect(await savedLinks(page)).toBe(0);
 });
 
 test('encrypted short links carry only opted-in structured parameters', async ({ page, context }) => {

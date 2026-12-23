@@ -63,5 +63,5 @@ export async function unlockWithCode(page: Page, code: string): Promise<void> {
   await group(page).getByRole('button', { name: 'Unlock with recovery code…' }).click();
   await dialog(page, 'Unlock with recovery code').getByRole('textbox', { name: 'Recovery code' }).fill(code);
   await dialog(page, 'Unlock with recovery code').getByRole('button', { name: 'Unlock' }).click();
-  await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it or close the page.');
+  await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it, close the page, or do not use your account for an hour.');
 }

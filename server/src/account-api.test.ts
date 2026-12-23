@@ -96,6 +96,30 @@ describe('account API (#435)', () => {
     expect((await call('a', 'DELETE', 'keys/passkey-prf?version=1')).body).toEqual({ error: 'conflict', version: 2, keyId });
   });
 
+  it('stores only the known fields of an envelope (#448)', async () => {
+    const { call } = await setup();
+    const keyId = 'mk_aaaaaaaaaaaaaaaa';
+    const passphrase = { v: 1, method: 'passphrase', salt: 'c2FsdA', iterations: 600_000, iv: 'aXY', ct: 'Y3Q' };
+    const passkey = { v: 1, method: 'passkey-prf', salt: 'c2FsdA', iv: 'aXY', ct: 'Y3Q', credential: 'Y3JlZA', prfSalt: 'cHJm' };
+    expect((await call('a', 'PUT', 'keys/passphrase?base=0', { keyId, wrapped: { ...passphrase, note: 'extra', nested: { a: 1 } } })).status).toBe(200);
+    expect((await call('a', 'PUT', 'keys/passkey-prf?base=0', { keyId, wrapped: { ...passkey, name: 'My phone' } })).status).toBe(200);
+    expect((await call('a', 'GET', 'keys')).body).toEqual({
+      keys: [
+        { method: 'passkey-prf', keyId, version: 1, wrapped: passkey },
+        { method: 'passphrase', keyId, version: 1, wrapped: passphrase },
+      ],
+    });
+    // A known field of the wrong type is refused rather than dropped: without it nothing unlocks.
+    for (const bad of [{ salt: { a: 1 } }, { salt: 'not base64!' }, { iterations: '600000' }, { iterations: 1.5 }]) {
+      expect((await call('a', 'PUT', 'keys/passphrase?base=1', { keyId, wrapped: { ...passphrase, ...bad } })).body).toEqual({ error: 'bad_key' });
+    }
+    expect((await call('a', 'PUT', 'keys/passkey-prf?base=1', { keyId, wrapped: { ...passkey, credential: 7 } })).body).toEqual({ error: 'bad_key' });
+    // Documents have no unlock-method fields.
+    const extra = { ...sealed(1), title: 'plain text', salt: 'c2FsdA' };
+    expect((await call('a', 'PUT', `docs/doc-1?base=0&key=${keyId}`, { wrappedKey: extra, sealedTitle: extra, content: extra })).status).toBe(200);
+    expect((await call('a', 'GET', 'docs/doc-1')).body).toEqual({ id: 'doc-1', revision: 1, updatedAt: NOW, wrappedKey: sealed(1), sealedTitle: sealed(1), content: sealed(1) });
+  });
+
   it('lets only one device set up the master key', async () => {
     const { call } = await setup();
     const first = { keyId: 'mk_first_device_000', wrapped: { v: 1, method: 'recovery-code', iv: 'aXY', ct: 'Zmlyc3Q' } };
@@ -206,7 +230,7 @@ describe('account API (#435)', () => {
     expect((await call('owner', 'GET', 'docs')).body).toMatchObject({ quotaBytes: null });
   });
 
-  it('refuses only new documents at the document limit, deleted ones included', async () => {
+  it('refuses new documents at the document limit until one is deleted (#593)', async () => {
     const { call, r2 } = await setup({ ACCOUNT_QUOTA_BYTES: '100000', ACCOUNT_DOCUMENT_LIMIT: '2' });
     expect((await call('a', 'PUT', 'docs/one?base=0', docBody(1))).status).toBe(200);
     expect((await call('a', 'PUT', 'docs/two?base=0', docBody(1))).status).toBe(200);
@@ -217,25 +241,60 @@ describe('account API (#435)', () => {
     expect((await call('a', 'GET', 'docs/one')).status).toBe(200);
     expect((await call('a', 'PUT', 'docs/one?base=1', docBody(2))).body).toEqual({ revision: 2 });
     expect((await call('a', 'PUT', 'docs/one?base=0', docBody(3))).body).toEqual({ error: 'conflict', revision: 2 });
+    // Deleting one makes room for exactly one.
     expect((await call('a', 'DELETE', 'docs/one?revision=2')).status).toBe(204);
-    // The deleted id still counts, and can be created again.
-    expect(await call('a', 'PUT', 'docs/three?base=0', docBody(1))).toEqual(refused);
+    expect((await call('a', 'PUT', 'docs/three?base=0', docBody(1))).body).toEqual({ revision: 1 });
+    expect(await call('a', 'PUT', 'docs/four?base=0', docBody(1))).toEqual(refused);
+    // Creating the deleted one again needs room too; a stale create still names its revision.
     expect((await call('a', 'PUT', 'docs/one?base=0', docBody(3))).body).toEqual({ error: 'conflict', revision: null, deletedRevision: 2 });
+    expect(await call('a', 'PUT', 'docs/one?base=2', docBody(3))).toEqual(refused);
+    expect((await call('a', 'DELETE', 'docs/two?revision=1')).status).toBe(204);
     expect((await call('a', 'PUT', 'docs/one?base=2', docBody(3))).body).toEqual({ revision: 3 });
+    expect((await call('a', 'GET', 'docs')).body!.docs).toHaveLength(2);
     // Other users have their own count, and the owner plan has no limit.
     expect((await call('b', 'PUT', 'docs/three?base=0', docBody(1))).status).toBe(200);
     for (const id of ['one', 'two', 'three']) expect((await call('owner', 'PUT', `docs/${id}?base=0`, docBody(1))).status).toBe(200);
+  });
+
+  it('bounds live and deleted documents together at five times the limit', async () => {
+    const { call } = await setup({ ACCOUNT_QUOTA_BYTES: '100000', ACCOUNT_DOCUMENT_LIMIT: '1' });
+    for (const id of ['one', 'two', 'three', 'four', 'five']) {
+      expect((await call('a', 'PUT', `docs/${id}?base=0`, docBody(1))).status).toBe(200);
+      expect((await call('a', 'DELETE', `docs/${id}?revision=1`)).status).toBe(204);
+    }
+    expect(await call('a', 'PUT', 'docs/six?base=0', docBody(1))).toEqual({ status: 403, body: { error: 'document_limit', documentLimit: 5, deletedIncluded: true } });
+    // A deleted one can still be created again: that adds nothing to the total.
+    expect((await call('a', 'PUT', 'docs/one?base=1', docBody(2))).body).toEqual({ revision: 2 });
+    expect((await call('a', 'PUT', 'docs/two?base=1', docBody(2))).body).toEqual({ error: 'document_limit', documentLimit: 1 });
   });
 
   it('keeps an account that is already over a lowered limit usable', async () => {
     const { call, config } = await setup({ ACCOUNT_QUOTA_BYTES: '100000' });
     for (const id of ['one', 'two', 'three']) expect((await call('a', 'PUT', `docs/${id}?base=0`, docBody(1))).status).toBe(200);
     config.maxDocuments = 1;
-    expect((await call('a', 'PUT', 'docs/four?base=0', docBody(1))).body).toEqual({ error: 'document_limit', documentLimit: 1 });
+    const refused = { error: 'document_limit', documentLimit: 1 };
+    expect((await call('a', 'PUT', 'docs/four?base=0', docBody(1))).body).toEqual(refused);
     expect((await call('a', 'GET', 'docs/three')).status).toBe(200);
     expect((await call('a', 'PUT', 'docs/three?base=1', docBody(2))).body).toEqual({ revision: 2 });
+    // Deleting makes room only once the account is below the limit.
     expect((await call('a', 'DELETE', 'docs/three?revision=2')).status).toBe(204);
+    expect((await call('a', 'PUT', 'docs/three?base=2', docBody(3))).body).toEqual(refused);
+    for (const id of ['one', 'two']) expect((await call('a', 'DELETE', `docs/${id}?revision=1`)).status).toBe(204);
     expect((await call('a', 'PUT', 'docs/three?base=2', docBody(3))).body).toEqual({ revision: 3 });
+  });
+
+  it('asks to try again when another request made room after the limit refused a save', async () => {
+    const { call, r2 } = await setup({ ACCOUNT_QUOTA_BYTES: '100000', ACCOUNT_DOCUMENT_LIMIT: '1' });
+    expect((await call('a', 'PUT', 'docs/one?base=0', docBody(1))).status).toBe(200);
+    // The delete lands between the refusal and the look at why: when the refused object is released.
+    const remove = r2.delete.bind(r2);
+    r2.delete = async (keys: string | string[]) => {
+      r2.delete = remove;
+      await remove(keys);
+      expect((await call('a', 'DELETE', 'docs/one?revision=1')).status).toBe(204);
+    };
+    expect(await call('a', 'PUT', 'docs/two?base=0', docBody(2))).toEqual({ status: 503, body: { error: 'try_again' } });
+    expect((await call('a', 'PUT', 'docs/two?base=0', docBody(2))).body).toEqual({ revision: 1 });
   });
 
   it('reports the storage quota, not the document limit, while there is room for documents', async () => {

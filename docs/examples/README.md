@@ -1,8 +1,10 @@
 # Active Markdown examples
 
-Use TypeBridge with the ActiveMD packages pinned in [package.json](../../package.json). Copy a calculator into
-the editor, choose Documents → Format → Markdown, then open Preview. Share it as
-a rendered page to let recipients use the same controls.
+In TypeBridge, choose **Documents → From template or example…** and pick one of these: it opens as
+your own new Markdown document, ready to edit. Open Preview to use it, and share it as a rendered page
+to let recipients use the same controls. The app bundles these files, so an edit here changes what it
+offers; keep instructions for getting a document into the editor in this page, not in the examples.
+They use the ActiveMD packages pinned in [package.json](../../package.json).
 
 - [Delivery choices](delivery-choices.md): radio buttons, a dropdown and number
   field synchronized to one delivery input, with named constants and formatted option labels.

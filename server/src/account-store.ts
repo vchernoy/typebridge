@@ -27,14 +27,20 @@ export interface KeyRow {
 /** On a conflict: the method's current version (null if absent) and the account's key id. */
 export type KeyResult = { ok: true; version: number } | { ok: false; version: number | null; keyId: string | null };
 
-export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; documentLimit?: true; expired?: true };
+export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; documentLimit?: 'live' | 'total'; tryAgain?: true };
 
 /** What a user may store; null means unlimited (the owner plan). */
 export interface AccountLimits {
   quotaBytes: number | null;
-  /** Document ids, live and deleted together: a deleted one keeps its row in account_tombstones. */
+  /** Live documents. Deleted ones count only toward TOTAL_DOCUMENTS_FACTOR times this. */
   maxDocuments: number | null;
 }
+
+/**
+ * Live and deleted documents together may be this many times `maxDocuments`. A deleted one keeps
+ * its row in account_tombstones, so this bounds what creating and deleting in a loop can store.
+ */
+export const TOTAL_DOCUMENTS_FACTOR = 5;
 
 interface DocRow {
   id: string;
@@ -115,18 +121,16 @@ export class AccountStore {
     return results.map(toDoc);
   }
 
-  async usedBytes(userId: string): Promise<number> {
-    const row = await this.db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM account_docs WHERE owner_id = ?').bind(userId).first<{ used: number }>();
-    return row?.used ?? 0;
-  }
-
-  /** How many document ids the user has stored, deleted ones included. */
-  private async documentIds(userId: string): Promise<number> {
+  /** What the user stores now: documents, deletion records, all bytes and the bytes of documents other than `id`. */
+  private async usage(userId: string, id: string): Promise<{ live: number; deleted: number; bytes: number; otherBytes: number }> {
     const row = await this.db
-      .prepare('SELECT (SELECT COUNT(*) FROM account_docs WHERE owner_id = ?) + (SELECT COUNT(*) FROM account_tombstones WHERE owner_id = ?) AS ids')
-      .bind(userId, userId)
-      .first<{ ids: number }>();
-    return row?.ids ?? 0;
+      .prepare(
+        `SELECT COUNT(*) AS live, COALESCE(SUM(size), 0) AS bytes, COALESCE(SUM(CASE WHEN id <> ? THEN size END), 0) AS otherBytes,
+           (SELECT COUNT(*) FROM account_tombstones WHERE owner_id = ?) AS deleted FROM account_docs WHERE owner_id = ?`,
+      )
+      .bind(id, userId, userId)
+      .first<{ live: number; deleted: number; bytes: number; otherBytes: number }>();
+    return row ?? { live: 0, deleted: 0, bytes: 0, otherBytes: 0 };
   }
 
   async get(userId: string, id: string): Promise<{ doc: AccountDoc; content: Uint8Array } | null> {
@@ -143,9 +147,9 @@ export class AccountStore {
   /**
    * Writes revision `base + 1` only if the stored revision is still `base` and the user stays
    * within `limits`. All checks are part of the one statement that switches the row, so concurrent
-   * saves cannot pass them together. The document limit refuses only an id the user never stored:
-   * saving, deleting and recreating a known one leaves the number of ids as it is. The new
-   * content goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
+   * saves cannot pass them together. The document limits apply to a write that adds a live
+   * document, a new or a deleted one; saving a live one is never refused by them. The new content
+   * goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
    * The new revision is always `base + 1`: `base` 0 creates a document that never existed, and a
    * deleted one is created again from the revision it was deleted at (a conflict names it).
    */
@@ -169,13 +173,17 @@ export class AccountStore {
             .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota} RETURNING revision`)
             .bind(revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
             .first<{ revision: number }>();
-    // Only an id that is neither stored nor deleted adds one.
-    const idAllowed = '(? IS NULL OR EXISTS (SELECT 1 FROM account_tombstones WHERE owner_id = ? AND id = ?) OR (SELECT COUNT(*) FROM account_docs WHERE owner_id = ?) + (SELECT COUNT(*) FROM account_tombstones WHERE owner_id = ?) < ?)';
+    // The insert adds a live document. A deleted id gives up its deletion record for it, so only an
+    // id never stored before adds to the total.
+    const maxTotal = maxDocuments === null ? null : maxDocuments * TOTAL_DOCUMENTS_FACTOR;
+    const live = '(SELECT COUNT(*) FROM account_docs WHERE owner_id = ?)';
+    const hasRoom = `(? IS NULL OR (${live} < ? AND (EXISTS (SELECT 1 FROM account_tombstones WHERE owner_id = ? AND id = ?) OR ${live} + (SELECT COUNT(*) FROM account_tombstones WHERE owner_id = ?) < ?)))`;
+    const roomValues = [maxDocuments, userId, maxDocuments, userId, id, userId, userId, maxTotal];
     won ??= await this.db
       .prepare(
-        `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) = ? AND ${idAllowed} AND ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
+        `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) = ? AND ${hasRoom} AND ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
       )
-      .bind(userId, id, revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, maxDocuments, userId, id, userId, userId, maxDocuments, ...quotaValues)
+      .bind(userId, id, revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...roomValues, ...quotaValues)
       .first<{ revision: number }>();
     // Whatever happened, release what is no longer needed: the losing object, or the replaced one.
     await this.sweep(now, 0, 10);
@@ -183,11 +191,17 @@ export class AccountStore {
     const state = await this.docState(userId, id);
     const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ? AND since > 0').bind(objectKey).first();
     await this.release(objectKey);
-    if (!claimed) return { ok: false, ...state, expired: true };
-    // The number of ids never goes down, so a full account now was the reason for refusing a new id.
-    if (base === 0 && state.revision === null && state.deletedRevision === undefined && maxDocuments !== null && (await this.documentIds(userId)) >= maxDocuments) return { ok: false, ...state, documentLimit: true };
-    if ((state.revision ?? state.deletedRevision ?? 0) === base) return { ok: false, ...state, quotaExceeded: true, usedBytes: await this.usedBytes(userId) };
-    return { ok: false, ...state };
+    if (!claimed) return { ok: false, ...state, tryAgain: true };
+    if ((state.revision ?? state.deletedRevision ?? 0) !== base) return { ok: false, ...state };
+    // Not a conflict, so a limit refused it. Name the one that is reached.
+    const { live: liveNow, deleted, bytes, otherBytes } = await this.usage(userId, id);
+    if (state.revision === null && maxDocuments !== null && maxTotal !== null) {
+      if (liveNow >= maxDocuments) return { ok: false, ...state, documentLimit: 'live' };
+      if (state.deletedRevision === undefined && liveNow + deleted >= maxTotal) return { ok: false, ...state, documentLimit: 'total' };
+    }
+    if (quotaBytes !== null && otherBytes + size > quotaBytes) return { ok: false, ...state, quotaExceeded: true, usedBytes: bytes };
+    // Another request made room since: the same save would go through now.
+    return { ok: false, ...state, tryAgain: true };
   }
 
   /** Deletes the document only at `revision`, so a delete never discards a newer save. */
