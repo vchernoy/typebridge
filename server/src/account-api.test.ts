@@ -262,10 +262,16 @@ describe('account API (#435)', () => {
       expect((await call('a', 'PUT', `docs/${id}?base=0`, docBody(1))).status).toBe(200);
       expect((await call('a', 'DELETE', `docs/${id}?revision=1`)).status).toBe(204);
     }
-    expect(await call('a', 'PUT', 'docs/six?base=0', docBody(1))).toEqual({ status: 403, body: { error: 'document_limit', documentLimit: 5, deletedIncluded: true } });
+    const total = { status: 403, body: { error: 'document_limit', documentLimit: 5, deletedIncluded: true } };
+    expect(await call('a', 'PUT', 'docs/six?base=0', docBody(1))).toEqual(total);
     // A deleted one can still be created again: that adds nothing to the total.
     expect((await call('a', 'PUT', 'docs/one?base=1', docBody(2))).body).toEqual({ revision: 2 });
     expect((await call('a', 'PUT', 'docs/two?base=1', docBody(2))).body).toEqual({ error: 'document_limit', documentLimit: 1 });
+    // Now both limits are reached (one live, four deleted). A new document gets the one that
+    // deleting does not solve, and deleting indeed changes nothing (#623).
+    expect(await call('a', 'PUT', 'docs/six?base=0', docBody(1))).toEqual(total);
+    expect((await call('a', 'DELETE', 'docs/one?revision=2')).status).toBe(204);
+    expect(await call('a', 'PUT', 'docs/six?base=0', docBody(1))).toEqual(total);
   });
 
   it('keeps an account that is already over a lowered limit usable', async () => {
