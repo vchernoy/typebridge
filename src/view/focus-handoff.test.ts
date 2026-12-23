@@ -283,7 +283,7 @@ describe('a request that reaches the owner while it is saving (#501)', () => {
     const settled = new Promise<void>(resolve => { finishSave = resolve; });
     const owner = {
       saving: true, dirty: true, autosaveOn: true, composing: false, saveFailed: false, documentId: DOC,
-      beginParkFreeze: vi.fn(), finishParkRelease: vi.fn(async () => undefined),
+      beginParkFreeze: vi.fn(), finishParkRelease: vi.fn(async () => undefined), recoverParkedOwnership: vi.fn(async () => undefined),
       flushSave: vi.fn(async () => { owner.dirty = false; }),
       finishSave: async (result: { dirty?: boolean; saveFailed?: boolean } = {}) => {
         Object.assign(owner, { saving: false, dirty: false }, result);
@@ -313,12 +313,37 @@ describe('a request that reaches the owner while it is saving (#501)', () => {
       beginParkFreeze: owner.beginParkFreeze,
       finishParkRelease: owner.finishParkRelease,
       discardParkedText: async () => undefined,
-      recoverParkedOwnership: async () => undefined,
+      recoverParkedOwnership: owner.recoverParkedOwnership,
       takeOver: async () => false,
       announce: () => undefined,
       showEditHere: () => undefined,
     });
     return { owner, controller };
+  }
+
+  /** Another tab as seen from the owner: messages it receives, and a way to send it one. */
+  function otherTab() {
+    const sent: HandoffMessage[] = [];
+    let listener: (event: MessageEvent) => void = () => undefined;
+    const channel = {
+      postMessage: (message: HandoffMessage) => { sent.push(message); },
+      addEventListener: (_type: string, added: typeof listener) => { listener = added; },
+      removeEventListener: () => undefined,
+      close: () => undefined,
+    } as unknown as BroadcastChannel;
+    const send = (message: HandoffMessage) => { listener({ data: message } as MessageEvent); };
+    return {
+      channel, sent,
+      ask: () => { send({ v: 1, type: 'handoff-request', fromWindowId: '', at: 1, ...request }); },
+      cancel: () => { send({ v: 1, type: 'handoff-complete', documentId: DOC, requestId: 'req-1', ok: false, at: 2 }); },
+    };
+  }
+
+  /** Makes `step` wait until the returned function is called, which then runs `during` first. */
+  function hold(step: ReturnType<typeof vi.fn<() => Promise<undefined>>>, during: () => void = () => undefined) {
+    let release = () => undefined as void;
+    step.mockImplementation(() => new Promise(resolve => { release = () => { during(); resolve(undefined); }; }));
+    return async () => { release(); await vi.advanceTimersByTimeAsync(0); };
   }
 
   it('yields as soon as the save has finished', async () => {
@@ -384,23 +409,84 @@ describe('a request that reaches the owner while it is saving (#501)', () => {
 
   it('answers another tab after the save, unless that tab cancelled', async () => {
     for (const cancelled of [false, true]) {
-      const sent: HandoffMessage[] = [];
-      let receive!: (message: HandoffMessage) => void;
-      const { owner, controller } = savingOwner({
-        postMessage: (message: HandoffMessage) => { sent.push(message); },
-        addEventListener: (_type: string, listener: (event: MessageEvent) => void) => {
-          receive = message => { listener({ data: message } as MessageEvent); };
-        },
-        removeEventListener: () => undefined,
-        close: () => undefined,
-      } as unknown as BroadcastChannel);
-      receive({ v: 1, type: 'handoff-request', fromWindowId: '', at: 1, ...request });
-      if (cancelled) receive({ v: 1, type: 'handoff-complete', documentId: DOC, requestId: 'req-1', ok: false, at: 2 });
-      expect(sent).toEqual([]);
+      const tab = otherTab();
+      const { owner, controller } = savingOwner(tab.channel);
+      tab.ask();
+      if (cancelled) tab.cancel();
+      expect(tab.sent).toEqual([]);
       await owner.finishSave();
-      expect(sent.map(message => message.type)).toEqual([cancelled ? 'handoff-refused' : 'handoff-released']);
+      expect(tab.sent.map(message => message.type)).toEqual([cancelled ? 'handoff-refused' : 'handoff-released']);
       expect(owner.beginParkFreeze).toHaveBeenCalledTimes(cancelled ? 0 : 1);
       controller.dispose();
     }
+  });
+
+  // The last save before going private still waits for queued change records then, so nothing is saving.
+  it('refuses when Autosave went off during the save, before the last save has started', async () => {
+    const { owner, controller } = savingOwner();
+    const answer = controller.hooks.__typebridgeYieldForHandoff!(request);
+    owner.autosaveOn = false;
+    await owner.finishSave({ dirty: true });
+    await expect(answer).resolves.toEqual({ status: 'refused', reason: 'saving' });
+    expect(owner.beginParkFreeze).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it('refuses when Autosave went off while the owner saved for the request', async () => {
+    const { owner, controller } = savingOwner();
+    owner.saving = false;
+    const finishFlush = hold(owner.flushSave);
+    const answer = controller.hooks.__typebridgeYieldForHandoff!(request);
+    owner.autosaveOn = false;
+    await finishFlush();
+    await expect(answer).resolves.toEqual({ status: 'refused', reason: 'saving' });
+    expect(owner.beginParkFreeze).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it('keeps text typed after its last save instead of yielding to another tab', async () => {
+    const tab = otherTab();
+    const { owner, controller } = savingOwner(tab.channel);
+    owner.saving = false;
+    // The save committed, and an edit came before it returned.
+    const finishFlush = hold(owner.flushSave, () => { owner.dirty = true; });
+    tab.ask();
+    await finishFlush();
+    expect(tab.sent).toMatchObject([{ type: 'handoff-refused', reason: 'saving' }]);
+    expect(owner.beginParkFreeze).not.toHaveBeenCalled();
+
+    // The same edit still travels to a window in this tab.
+    const answer = controller.hooks.__typebridgeYieldForHandoff!(request);
+    await finishFlush();
+    await expect(answer).resolves.toMatchObject({ status: 'released', snapshot: { dirty: true } });
+    controller.dispose();
+  });
+
+  it('keeps editing when the requester gives up while the owner saves for the request (#603)', async () => {
+    const { owner, controller } = savingOwner();
+    owner.saving = false;
+    const finishFlush = hold(owner.flushSave, () => { owner.dirty = false; });
+    const answer = controller.hooks.__typebridgeYieldForHandoff!(request);
+    controller.hooks.__typebridgeHandoffComplete!('req-1', false);
+    await finishFlush();
+    await expect(answer).resolves.toMatchObject({ status: 'refused' });
+    expect(owner.beginParkFreeze).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it('takes editing back at once when the requester gives up during the release (#603)', async () => {
+    const tab = otherTab();
+    const { owner, controller } = savingOwner(tab.channel);
+    Object.assign(owner, { saving: false, dirty: false });
+    const finishRelease = hold(owner.finishParkRelease);
+    tab.ask();
+    tab.cancel();
+    expect(owner.beginParkFreeze).toHaveBeenCalledOnce();
+    expect(owner.recoverParkedOwnership).not.toHaveBeenCalled();
+    await finishRelease();
+    expect(owner.recoverParkedOwnership).toHaveBeenCalledExactlyOnceWith(DOC);
+    expect(tab.sent.map(message => message.type)).toEqual(['handoff-refused']);
+    expect(vi.getTimerCount()).toBe(0);
+    controller.dispose();
   });
 });
