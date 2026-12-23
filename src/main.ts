@@ -1223,6 +1223,7 @@ setupExportImport({
     title: draftTitle.value.trim() || UNTITLED_TITLE,
     text: field.value, format: state.active.format,
   }),
+  currentValues: () => ({ inputs: markdownView?.captureInputs(), quiz: markdownView?.captureQuiz() }),
   announce: announceAction,
   isViewMode: () => viewMode,
   confirmImport: () => askConfirmChoice({ title: 'Import document?', message: 'Import as a new document? Your current document will be kept.', confirmLabel: 'Import document', cancelLabel: 'Cancel import', returnFocus: document.querySelector<HTMLButtonElement>('#doc-menu-open')! }),
