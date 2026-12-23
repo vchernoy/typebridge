@@ -1084,6 +1084,7 @@ if (!viewMode) {
     isComposing: () => [editor, titleEditor, findEditor, replaceEditor].some(input => input.composing),
     isTransitioning: () => state.transitioning || state.deleting || state.transferFrozen || takeover.ownershipRetryPending(),
     isSaving: () => !!saver.inFlight(),
+    saveSettled: async () => { await saver.inFlight(); },
     saveFailed: () => state.saveFailed,
     isDirty: () => workspace.dirty(),
     autosaveOn: () => mayWrite(),

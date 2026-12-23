@@ -10,6 +10,7 @@
 import {
   HANDOFF_CHANNEL,
   HANDOFF_CONFIRM_TIMEOUT_MS,
+  HANDOFF_SAVING_WAIT_MS,
   HANDOFF_YIELD_TIMEOUT_MS,
   bufferInsertFromBeforeInput,
   bufferInsertFromKeyboard,
@@ -40,6 +41,8 @@ export type FocusHandoffDeps = {
   isComposing: () => boolean;
   isTransitioning: () => boolean;
   isSaving: () => boolean;
+  /** Resolves once the save that is running now, if any, has finished. */
+  saveSettled: () => Promise<void>;
   saveFailed: () => boolean;
   isDirty: () => boolean;
   autosaveOn: () => boolean;
@@ -177,6 +180,8 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
   let parkedRequestId = '';
   let parkedDocumentId = '';
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Owner-side requests waiting for a save here; the requester can still cancel them. */
+  const waitingForSave = new Set<string>();
 
   const ignoresHandoffRequests = (): boolean =>
     !!testKnob('__typebridgeIgnoreHandoffRequests');
@@ -215,7 +220,23 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     for (const item of items) replayBufferedInsert(deps.field, item);
   };
 
+  /**
+   * Let a running save finish instead of refusing the request, so one click is enough (#501).
+   * Returns false when the requester gave up meanwhile. The caller checks every gate again.
+   */
+  const waitForSave = async (requestId: string): Promise<boolean> => {
+    waitingForSave.add(requestId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      deps.saveSettled().catch(() => undefined),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, HANDOFF_SAVING_WAIT_MS); }),
+    ]);
+    clearTimeout(timer);
+    return waitingForSave.delete(requestId);
+  };
+
   const confirmParked = (requestId: string, ok: boolean): void => {
+    if (!ok) waitingForSave.delete(requestId);
     if (!parkedRequestId || parkedRequestId !== requestId) return;
     const documentId = parkedDocumentId;
     clearParked();
@@ -454,7 +475,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     },
     allowPrivateTransfer: boolean,
   ): Promise<SameOriginYieldResult> => {
-    const block = ownerYieldBlock({
+    const yieldBlock = (): HandoffRefuseReason | '' => ownerYieldBlock({
       isOwner: deps.isOwner() && deps.getDocumentId() === request.documentId,
       composing: deps.isComposing(),
       transitioning: deps.isTransitioning(),
@@ -464,20 +485,17 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       autosaveOn: deps.autosaveOn(),
       allowPrivateTransfer,
     });
+    let block = yieldBlock();
+    // With Autosave off the save is the last one before going private; that switch must finish first.
+    if (block === 'saving' && deps.autosaveOn()) {
+      if (!await waitForSave(request.requestId)) return { status: 'refused', reason: 'busy' };
+      block = yieldBlock();
+    }
     if (block) return { status: 'refused', reason: block };
 
     if (deps.autosaveOn() && deps.isDirty()) {
       await deps.flushSave();
-      const afterFlush = ownerYieldBlock({
-        isOwner: deps.isOwner() && deps.getDocumentId() === request.documentId,
-        composing: deps.isComposing(),
-        transitioning: deps.isTransitioning(),
-        saving: deps.isSaving(),
-        saveFailed: deps.saveFailed(),
-        dirty: deps.isDirty(),
-        autosaveOn: deps.autosaveOn(),
-        allowPrivateTransfer,
-      });
+      const afterFlush = yieldBlock();
       if (afterFlush) return { status: 'refused', reason: afterFlush };
     }
 
@@ -507,7 +525,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     if (!message) return;
 
     if (message.type === 'handoff-complete') {
-      if (message.documentId === parkedDocumentId) confirmParked(message.requestId, message.ok);
+      if (message.documentId === parkedDocumentId || !message.ok) confirmParked(message.requestId, message.ok);
       return;
     }
 

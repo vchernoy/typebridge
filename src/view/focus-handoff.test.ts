@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFocusHandoff } from './focus-handoff';
-import { HANDOFF_YIELD_TIMEOUT_MS, type HandoffSnapshot } from './handoff';
+import { HANDOFF_SAVING_WAIT_MS, HANDOFF_YIELD_TIMEOUT_MS, type HandoffMessage, type HandoffSnapshot } from './handoff';
 
 /** Minimal textarea stand-in — unit tests stay node-only (no happy-dom). */
 function makeField(initial = 'private text'): HTMLTextAreaElement {
@@ -77,6 +77,7 @@ describe('installFocusHandoff', () => {
       isComposing: () => false,
       isTransitioning: () => false,
       isSaving: () => false,
+      saveSettled: async () => undefined,
       saveFailed: () => false,
       isDirty: () => true,
       autosaveOn: () => false,
@@ -126,6 +127,7 @@ describe('installFocusHandoff', () => {
       isComposing: () => false,
       isTransitioning: () => false,
       isSaving: () => false,
+      saveSettled: async () => undefined,
       saveFailed: () => false,
       isDirty: () => true,
       autosaveOn: () => false,
@@ -169,6 +171,7 @@ describe('installFocusHandoff', () => {
       isComposing: () => false,
       isTransitioning: () => false,
       isSaving: () => false,
+      saveSettled: async () => undefined,
       saveFailed: () => false,
       isDirty: () => dirty,
       autosaveOn: () => false,
@@ -230,6 +233,7 @@ describe('installFocusHandoff', () => {
       isComposing: () => false,
       isTransitioning: () => false,
       isSaving: () => false,
+      saveSettled: async () => undefined,
       saveFailed: () => false,
       isDirty: () => false,
       autosaveOn: () => true,
@@ -265,5 +269,138 @@ describe('installFocusHandoff', () => {
     expect(takeOver).toHaveBeenCalled();
     expect(field.value).toBe('Shared handoff text!');
     controller.dispose();
+  });
+});
+
+describe('a request that reaches the owner while it is saving (#501)', () => {
+  const DOC = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
+  const request = { documentId: DOC, fromInstanceId: 'reader-1', requestId: 'req-1' };
+
+  /** An owner window whose save is running until `finishSave`. */
+  function savingOwner(channel: BroadcastChannel | null = null) {
+    vi.useFakeTimers();
+    let finishSave = () => undefined as void;
+    const settled = new Promise<void>(resolve => { finishSave = resolve; });
+    const owner = {
+      saving: true, dirty: true, autosaveOn: true, composing: false, saveFailed: false, documentId: DOC,
+      beginParkFreeze: vi.fn(), finishParkRelease: vi.fn(async () => undefined),
+      flushSave: vi.fn(async () => { owner.dirty = false; }),
+      finishSave: async (result: { dirty?: boolean; saveFailed?: boolean } = {}) => {
+        Object.assign(owner, { saving: false, dirty: false }, result);
+        finishSave();
+        await vi.advanceTimersByTimeAsync(0);
+      },
+    };
+    const controller = installFocusHandoff({
+      field: makeField(),
+      windowId: 'alpha',
+      instanceId: 'owner-1',
+      channel,
+      getDocumentId: () => owner.documentId,
+      isViewMode: () => false,
+      isOwner: () => true,
+      editBlock: () => '',
+      isComposing: () => owner.composing,
+      isTransitioning: () => false,
+      isSaving: () => owner.saving,
+      saveSettled: () => settled,
+      saveFailed: () => owner.saveFailed,
+      isDirty: () => owner.dirty,
+      autosaveOn: () => owner.autosaveOn,
+      confirmDiscardDirtyForHandoff: async () => true,
+      flushSave: owner.flushSave,
+      captureSnapshot: () => ({ text: 'x', title: 'y', dirty: true, private: false, revision: 1 }),
+      beginParkFreeze: owner.beginParkFreeze,
+      finishParkRelease: owner.finishParkRelease,
+      discardParkedText: async () => undefined,
+      recoverParkedOwnership: async () => undefined,
+      takeOver: async () => false,
+      announce: () => undefined,
+      showEditHere: () => undefined,
+    });
+    return { owner, controller };
+  }
+
+  it('yields as soon as the save has finished', async () => {
+    const { owner, controller } = savingOwner();
+    const answer = controller.hooks.__typebridgeYieldForHandoff!(request);
+    await vi.advanceTimersByTimeAsync(HANDOFF_SAVING_WAIT_MS / 2);
+    expect(owner.beginParkFreeze).not.toHaveBeenCalled();
+    await owner.finishSave();
+    await expect(answer).resolves.toEqual({ status: 'released', snapshot: undefined });
+    expect(owner.beginParkFreeze).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it('saves what was typed during that save before yielding', async () => {
+    const { owner, controller } = savingOwner();
+    const answer = controller.hooks.__typebridgeYieldForHandoff!(request);
+    await owner.finishSave({ dirty: true });
+    await expect(answer).resolves.toEqual({ status: 'released', snapshot: undefined });
+    expect(owner.flushSave).toHaveBeenCalledOnce();
+    expect(owner.flushSave.mock.invocationCallOrder[0]).toBeLessThan(owner.beginParkFreeze.mock.invocationCallOrder[0]!);
+    controller.dispose();
+  });
+
+  it('refuses a save that takes too long, and does not yield later', async () => {
+    const { owner, controller } = savingOwner();
+    const answer = controller.hooks.__typebridgeYieldForHandoff!(request);
+    await vi.advanceTimersByTimeAsync(HANDOFF_SAVING_WAIT_MS);
+    await expect(answer).resolves.toEqual({ status: 'refused', reason: 'saving' });
+    await owner.finishSave();
+    expect(owner.beginParkFreeze).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it('keeps editing when the requester gives up during the save', async () => {
+    const { owner, controller } = savingOwner();
+    const answer = controller.hooks.__typebridgeYieldForHandoff!(request);
+    controller.hooks.__typebridgeHandoffComplete!('req-1', false);
+    await owner.finishSave();
+    await expect(answer).resolves.toMatchObject({ status: 'refused' });
+    expect(owner.beginParkFreeze).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it.each([
+    ['a composition started', { composing: true }, 'ime'],
+    ['another document is open', { documentId: 'b1b2c3d4-e5f6-4789-a012-3456789abcde' }, 'busy'],
+  ] as const)('checks again after the save: %s', async (_name, change, reason) => {
+    const { owner, controller } = savingOwner();
+    const answer = controller.hooks.__typebridgeYieldForHandoff!(request);
+    Object.assign(owner, change);
+    await owner.finishSave();
+    await expect(answer).resolves.toEqual({ status: 'refused', reason });
+    expect(owner.beginParkFreeze).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it('still refuses at once while the last save before going private runs', async () => {
+    const { owner, controller } = savingOwner();
+    owner.autosaveOn = false;
+    await expect(controller.hooks.__typebridgeYieldForHandoff!(request)).resolves.toEqual({ status: 'refused', reason: 'saving' });
+    controller.dispose();
+  });
+
+  it('answers another tab after the save, unless that tab cancelled', async () => {
+    for (const cancelled of [false, true]) {
+      const sent: HandoffMessage[] = [];
+      let receive!: (message: HandoffMessage) => void;
+      const { owner, controller } = savingOwner({
+        postMessage: (message: HandoffMessage) => { sent.push(message); },
+        addEventListener: (_type: string, listener: (event: MessageEvent) => void) => {
+          receive = message => { listener({ data: message } as MessageEvent); };
+        },
+        removeEventListener: () => undefined,
+        close: () => undefined,
+      } as unknown as BroadcastChannel);
+      receive({ v: 1, type: 'handoff-request', fromWindowId: '', at: 1, ...request });
+      if (cancelled) receive({ v: 1, type: 'handoff-complete', documentId: DOC, requestId: 'req-1', ok: false, at: 2 });
+      expect(sent).toEqual([]);
+      await owner.finishSave();
+      expect(sent.map(message => message.type)).toEqual([cancelled ? 'handoff-refused' : 'handoff-released']);
+      expect(owner.beginParkFreeze).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+      controller.dispose();
+    }
   });
 });
