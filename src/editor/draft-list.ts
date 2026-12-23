@@ -243,7 +243,7 @@ function markdownName(text: string): string {
   // Lines without words are skipped, but only so far, so a crafted long text stays quick to list.
   let left = PREVIEW_SOURCE_MAX;
   for (const line of markdownTextLines(text)) {
-    const name = clean(line.slice(0, left));
+    const name = clean(line);
     if (name) return name;
     left -= line.length;
     if (left <= 0) break;
