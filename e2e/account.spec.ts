@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { dialog, group, serveAccount, setUp, signIn } from './account-helpers';
+import { dialog, group, ORIGIN, serveAccount, setUp, signIn, unlockWithCode } from './account-helpers';
 import { openSettings } from './settings-helpers';
 
 // Settings → Account (#435): sign in, set up encryption, lock and unlock.
@@ -47,6 +47,25 @@ test('sets up encryption, locks, and unlocks with the recovery code', async ({ p
   await page.reload();
   await openSettings(page);
   await expect(group(page).locator('#account-summary')).toHaveText('Not signed in.');
+});
+
+test('says that the account is already set up instead of showing another recovery code (#628)', async ({ page, context, browser }) => {
+  const { server } = await serveAccount(context);
+  await signIn(page);
+  await expect(group(page).getByRole('button', { name: 'Set up encryption…' })).toBeVisible();
+
+  // Another device sets the account up while this page still offers to.
+  const other = await browser.newContext({ serviceWorkers: 'block' });
+  await serveAccount(other, 'user_a', ORIGIN, server);
+  const otherPage = await other.newPage();
+  await signIn(otherPage, `${ORIGIN}/editor.html`);
+  const code = await setUp(otherPage);
+  await other.close();
+
+  await group(page).getByRole('button', { name: 'Set up encryption…' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText('This account is already set up. Unlock it with its recovery code.');
+  await expect(dialog(page, 'Set up encryption')).toHaveCount(0);
+  await unlockWithCode(page, code);
 });
 
 test('locks as soon as the page wakes after a sleep longer than an hour (#620)', async ({ page, context }) => {

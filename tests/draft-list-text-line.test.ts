@@ -61,4 +61,19 @@ describe('Markdown names without a # heading', () => {
     expect(name.length).toBe(60);
     expect(name.endsWith('…')).toBe(true);
   });
+
+  const name = (text: string) => draftListName({ title: 'Untitled document', text, format: 'markdown' });
+
+  it('finds closing marks anywhere in a very long line (#629)', () => {
+    const far = 'x '.repeat(60_000);
+    for (const line of [`<!-- ${far}--> ${far}`, `$$ ${far}$$ ${far}`]) expect(name(line + '\n\nAfter it')).not.toBe('Untitled document');
+    expect(name(`<!-- ${far}--> ${far}\n\nAfter it`)).toBe('After it');
+  });
+
+  it('reads a heading line with long runs of spaces quickly (#629)', () => {
+    const start = performance.now();
+    expect(name('# ' + 'words '.repeat(10_000) + ' '.repeat(60_000) + 'x')).toMatch(/^words words/);
+    expect(name('# ' + ' '.repeat(3000) + '\u2028x')).toBe('x');
+    expect(performance.now() - start).toBeLessThan(1500);
+  });
 });

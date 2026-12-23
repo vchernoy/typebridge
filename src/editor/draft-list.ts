@@ -157,7 +157,8 @@ function capName(text: string): string {
 /** First ATX heading of Markdown text, outside fenced code; '' when there is none. */
 export function firstMarkdownHeading(text: string): string {
   let fence = '';
-  for (const line of text.split(/\r\n|\r|\n/)) {
+  for (const whole of text.split(/\r\n|\r|\n/)) {
+    const line = whole.slice(0, PREVIEW_SOURCE_MAX);
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (marker) {
       if (!fence) fence = marker;
@@ -165,9 +166,13 @@ export function firstMarkdownHeading(text: string): string {
       continue;
     }
     if (fence) continue;
-    const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
-    if (!heading) continue;
-    const body = (heading[1] ?? '').replace(/(?:^|[ \t]+)#+$/, '').trim();
+    // By hand, not with one pattern, which would try every split of a long run of spaces (#629).
+    const start = /^ {0,3}#{1,6}(?=[ \t]|$)/.exec(line)?.[0].length;
+    if (start === undefined) continue;
+    let body = line.slice(start).trim();
+    let end = body.length;
+    while (body[end - 1] === '#') end--;
+    if (end === 0 || /[ \t]/.test(body[end - 1]!)) body = body.slice(0, end).trimEnd();
     if (body) return body;
   }
   return '';
@@ -187,7 +192,8 @@ const TABLE_RULE = /^(?=.*\|)\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/;
  * markers and the borders of table cells.
  */
 function* markdownTextLines(text: string): Generator<string> {
-  const lines = text.split(/\r\n|\r|\n/).map(boundedLine);
+  const whole = text.split(/\r\n|\r|\n/); // Closing marks are looked for in all of a long line (#629).
+  const lines = whole.map(boundedLine);
   let i = 0;
   if (/^---\s*$/.test(lines[0] ?? '')) {
     const end = lines.findIndex((line, n) => n > 0 && /^(---|\.\.\.)\s*$/.test(line));
@@ -201,7 +207,7 @@ function* markdownTextLines(text: string): Generator<string> {
     const line = lines[i]!;
     // Inside a comment, backticks are comment text; inside a code fence, `<!--` is code.
     if (!fence && (comment || /^\s*<!--/.test(line))) {
-      comment = !line.includes('-->');
+      comment = !whole[i]!.includes('-->');
       continue;
     }
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
@@ -216,7 +222,7 @@ function* markdownTextLines(text: string): Generator<string> {
       continue;
     }
     // `$$` alone or before TeX opens a block; `$$ x $$` is all of one; `$$x$$ text` is a line of text.
-    const opening = /^\s*\$\$(?!.*\$\$)/.test(line);
+    const opening = /^\s*\$\$/.test(line) && !whole[i]!.includes('$$', whole[i]!.indexOf('$$') + 2);
     if (opening || /^\s*\$\$.*\$\$\s*$/.test(line)) {
       math = opening;
       continue;

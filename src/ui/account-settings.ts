@@ -24,6 +24,8 @@ const RECOVERY_REPLACEMENT_TEXT =
 /** What replacing or removing an unlock method does not do (#447): the master key stays the same. */
 const NOT_REVOKED_TEXT =
   'Someone who kept the old one and a copy of your encrypted keys can still read your documents, including future saves. This does not revoke that access.';
+const SET_UP_TEXT = 'Encryption is set up and unlocked on this page.';
+const ALREADY_SET_UP_TEXT = 'This account is already set up. Unlock it with its recovery code.';
 const UNLOCKED_TEXT = 'Unlocked on this page until you lock it, close the page, or do not use your account for an hour.';
 const PASSPHRASE_MIN = 12;
 const METHOD_LABELS: Record<UnlockMethod, string> = {
@@ -113,6 +115,15 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
 
   const setUp = (opener: HTMLElement) =>
     run(opener, async () => {
+      // Look again first: a new recovery code saved over the real one would lock the person out (#628).
+      await account.refresh();
+      if (account.state.kind === 'unlocked') return SET_UP_TEXT;
+      if (account.state.kind === 'locked') return ALREADY_SET_UP_TEXT;
+      if (account.state.kind === 'signed-out') {
+        await account.signOut(); // Ends the sign-in service's session too, as `run` does on a 401.
+        return 'Your sign-in expired. Sign in again.';
+      }
+      if (account.state.kind !== 'needs-setup') return;
       const pending = await account.startSetUp();
       if (!(await showRecoveryCode(pending.recoveryCode, 'Set up encryption', opener))) return 'Encryption was not set up. Nothing was stored.';
       try {
@@ -120,11 +131,11 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
       } catch (error) {
         if (error instanceof AlreadySetUpError) {
           await account.refresh();
-          return 'This account was already set up on another device. Unlock it with its recovery code.';
+          return 'Another device set this account up meanwhile. The code you just saved does not open it; use the one saved there.';
         }
         throw error;
       }
-      return 'Encryption is set up and unlocked on this page.';
+      return SET_UP_TEXT;
     });
 
   const unlockWith = (opener: HTMLElement, method: 'recovery-code' | 'passphrase') =>
