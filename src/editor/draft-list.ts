@@ -24,17 +24,39 @@ export function draftTextPreview(text: string, max = 48, format?: string): strin
 }
 
 function markdownPreviewText(text: string, max: number): string {
+  const start = text.slice(0, PREVIEW_SOURCE_MAX);
   let source = '';
-  for (const line of markdownTextLines(text.slice(0, PREVIEW_SOURCE_MAX))) {
-    // Heading markers, a hard break's backslash, table cell borders and the table's rule line.
-    let body = line.replace(/\s+/g, ' ').replace(/\\$/, '');
-    if (/^#{1,6}( |$)/.test(body)) body = body.replace(/^#+ ?/, '').replace(/(?:^| )#+$/, '');
-    if (body.startsWith('|')) body = /^[\s|:-]*$/.test(body) ? '' : body.replace(/(^|[^\\])\|/g, '$1 ');
+  for (const line of markdownTextLines(start)) {
+    const body = withoutHeadingMarkers(line);
     if (body) source += source ? ` ${body}` : body;
     // Markers take room too: read well past what is shown.
     if (source.length > max * 8) break;
   }
-  return withoutInlineMarkdown(source);
+  return withoutInlineMarkdown(source, definedLabels(start));
+}
+
+/** One line without heading markers and a hard break's backslash. */
+function withoutHeadingMarkers(line: string): string {
+  const body = line.replace(/\s+/g, ' ').replace(/\\$/, '');
+  return /^#{1,6}( |$)/.test(body) ? body.replace(/^#+ ?/, '').replace(/(?:^| )#+$/, '') : body;
+}
+
+/** `[label]: address "title"` (a link's address) and `[^label]: text` (a footnote), each on its own line. */
+const DEFINITION = /^ {0,3}\[((?!\^)(?:[^[\]\\]|\\.)+)\]:\s*(?:<[^<>]*>|[^\s<]\S*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*$|^ {0,3}\[(\^[^[\]\s]+)\]:/;
+
+function labelKey(label: string): string {
+  return label.replace(/[`\\]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** Labels the text defines: only `[words][label]`, `[label]` and `[^label]` with one of them are links. */
+function definedLabels(text: string): ReadonlySet<string> {
+  const labels = new Set<string>();
+  if (!text.includes(']:')) return labels;
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    const found = DEFINITION.exec(line);
+    if (found) labels.add(labelKey(found[1] ?? found[2]!));
+  }
+  return labels;
 }
 
 /** Emphasis markers in the order they are removed; `_` inside a word (snake_case) stays. */
@@ -46,18 +68,21 @@ const EMPHASIS: readonly (readonly [RegExp, string])[] = [
   [/~~(?=[^\s~])(.*?[^\s~])~~/g, '$1'],
 ];
 
-/** Markdown text without its inline markers, links as their text: enough for a preview, not a parser. */
-function withoutInlineMarkdown(source: string): string {
-  // Code spans and escaped characters are literal: hold them in private-use characters meanwhile.
+/**
+ * Markdown text without its inline markers, links as their text: enough for a preview, not a parser.
+ * `labels` are the reference and footnote labels the document defines.
+ */
+function withoutInlineMarkdown(source: string, labels: ReadonlySet<string>): string {
+  // Escaped characters, code spans and `<address>` links are literal: hold them in private-use characters meanwhile.
   const literals: string[] = [];
-  let text = source.replace(/\\([!-/:-@[-`{-~])|(`+)([^`]|[^`].*?[^`])\2(?!`)|[\uE000-\uF8FF]/g, (match, escaped?: string, _ticks?: string, code?: string) => {
+  const held = (text: string): string => text.replace(/[\uE000-\uF8FF]/g, mark => literals[mark.charCodeAt(0) - 0xE000] ?? mark);
+  let text = source.replace(/\\([!-/:-@[-`{-~])|(`+)([^`]|[^`].*?[^`])\2(?!`)|<([a-z][a-z0-9+.-]{1,31}:[^<>\s]*|[^<>\s@:\\`]+@[a-z0-9.-]+)>|[\uE000-\uF8FF]/gi, (match, escaped?: string, _ticks?: string, code?: string, address?: string) => {
     if (literals.length > 0xF8FF - 0xE000) return match;
-    literals.push(escaped ?? code?.trim() ?? match);
+    literals.push(escaped ?? code?.trim() ?? address ?? match);
     return String.fromCharCode(0xE000 + literals.length - 1);
   });
   text = text
     .replace(/<!--.*?-->/g, '')
-    .replace(/<((?:https?|mailto):[^<>\s]*)>/gi, '$1')
     .replace(/<\/?[a-z][^<>]*>/gi, '')
     // An ActiveMD control or `{{value}}` shows a number in Preview, not the name written here.
     .replace(/(^|[^:\w]):[a-z][a-z-]*(?:\[(?:[^[\]]|\[[^[\]]*\])*\](?:\{[^{}]*\})?|\{[^{}]*\})/gi, '$1…')
@@ -65,13 +90,18 @@ function withoutInlineMarkdown(source: string): string {
     .replace(/…(?: …)+/g, '…')
     // Images first, so a linked image gives its alternative text. A long address may be cut off.
     .replace(/!\[([^[\]]*)\]\((?:[^()]*(?:\([^()]*\)[^()]*)*\)|[^\s()]*$)/g, '$1')
-    .replace(/\[([^[\]]*)\]\((?:[^()]*(?:\([^()]*\)[^()]*)*\)|[^\s()]*$)/g, '$1')
+    .replace(/\[([^[\]]*)\]\((?:[^()]*(?:\([^()]*\)[^()]*)*\)|[^\s()]*$)/g, '$1');
+  if (labels.size > 0) {
+    const isLabel = (label: string): boolean => labels.has(labelKey(held(label)));
+    text = text
+      .replace(/\[(\^[^[\]\s]+)\]/g, (match, label: string) => isLabel(label) ? '' : match)
+      .replace(/!?\[([^[\]]+)\](?:\[([^[\]]*)\])?/g, (match, words: string, label?: string) => isLabel(label || words) ? words : match);
+  }
+  text = text
     // The preview shows only the start; long text would make unpaired emphasis slow to rule out.
     .slice(0, 1000);
   for (const [marker, content] of EMPHASIS) text = text.replace(marker, content);
-  return text
-    .replace(/[\uE000-\uF8FF]/g, mark => literals[mark.charCodeAt(0) - 0xE000] ?? mark)
-    .replace(/\s+/g, ' ').trim();
+  return held(text).replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -136,10 +166,18 @@ export function firstMarkdownHeading(text: string): string {
   return '';
 }
 
+function withoutQuoteMarkers(line: string): string {
+  return line.replace(/^\s*(>\s*)*/, '').trim();
+}
+
+/** A table's rule line, such as `---|:-:`, without its `>` marker. */
+const TABLE_RULE = /^(?=.*\|)\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/;
+
 /**
  * Lines of Markdown text that read as text. Skips front matter, fenced code, `$$` math blocks,
- * HTML comments, `<tag>` lines, ActiveMD `::` directives and lines of only `=`, `-`, `*` or `_`
- * (setext underlines and rules), and drops leading `>` and list markers.
+ * HTML comments, `<tag>` lines, ActiveMD `::` directives, link and footnote definitions and lines
+ * of only `=`, `-`, `*` or `_` (setext underlines and rules), and drops leading `>` and list
+ * markers and the borders of table cells.
  */
 function* markdownTextLines(text: string): Generator<string> {
   const lines = text.split(/\r\n|\r|\n/);
@@ -151,6 +189,7 @@ function* markdownTextLines(text: string): Generator<string> {
   let fence = '';
   let comment = false;
   let math = false;
+  let table = false;
   for (; i < lines.length; i++) {
     const line = lines[i]!;
     // Inside a comment, backticks are comment text; inside a code fence, `<!--` is code.
@@ -176,32 +215,48 @@ function* markdownTextLines(text: string): Generator<string> {
       continue;
     }
     if (/^\s*(<\/?[A-Za-z][^>]*>\s*)+$/.test(line) || /^\s*::/.test(line)) continue;
-    if (/^\s*([=\-*_]\s*)+$/.test(line)) continue;
+    if (/^\s*([=\-*_]\s*)+$/.test(line) || DEFINITION.test(line)) continue;
     const body = line.replace(/^\s*(>\s*)*([-*+]\s+|\d{1,9}[.)]\s+)?(\[[ xX]\]\s+)?/, '').trim();
-    if (body) yield body;
+    // A table runs from the line above its rule line to a blank line. `\|` in a cell is a character.
+    table = !!body && (table || (body.includes('|') && TABLE_RULE.test(withoutQuoteMarkers(lines[i + 1] ?? ''))));
+    if (table && TABLE_RULE.test(body)) continue;
+    const text = table ? body.replace(/\\\||\|/g, mark => mark === '|' ? ' ' : '|').trim() : body;
+    if (text) yield text;
   }
 }
 
 /**
- * First line of Markdown text that reads as text, like a word processor naming an untitled
- * document. A setext heading (`Title` over `===`) gives its own text. '' when none.
+ * The first Markdown heading, or else the first line of text, without its markers (#597), like a
+ * word processor naming an untitled document. Skips one that has no words then, such as a logo
+ * without a description. '' when none.
  */
-export function firstMarkdownTextLine(text: string): string {
-  for (const line of markdownTextLines(text)) return line;
+function markdownName(text: string): string {
+  const labels = definedLabels(text.slice(0, PREVIEW_SOURCE_MAX));
+  const clean = (line: string): string => {
+    const name = withoutInlineMarkdown(withoutHeadingMarkers(line.slice(0, PREVIEW_SOURCE_MAX)), labels);
+    // Only live values ("…") say nothing about the document.
+    return /[^…\s]/.test(name) ? name : '';
+  };
+  const heading = clean(firstMarkdownHeading(text));
+  if (heading) return heading;
+  for (const line of markdownTextLines(text)) {
+    const name = clean(line);
+    if (name) return name;
+  }
   return '';
 }
 
 /**
  * Name shown in the Documents list (#459). A document still carrying a placeholder
- * name is shown under its first Markdown heading, or else its first line of text (Markdown),
- * or its first non-empty line (plain text), capped to a short length. Display only: the stored
- * title is unchanged.
+ * name is shown under its first Markdown heading, or else its first line of text (Markdown,
+ * both without markers), or its first non-empty line (plain text), capped to a short length.
+ * Display only: the stored title is unchanged.
  */
 export function draftListName(params: { title: string; text: string; format?: string }): string {
   const title = params.title.trim() || UNTITLED_TITLE;
   if (!isPlaceholderTitle(title)) return title;
   const derived = params.format === 'markdown'
-    ? firstMarkdownHeading(params.text) || firstMarkdownTextLine(params.text)
+    ? markdownName(params.text)
     : params.text.split(/\r\n|\r|\n/).find(line => line.trim()) ?? '';
   return capName(derived) || title;
 }

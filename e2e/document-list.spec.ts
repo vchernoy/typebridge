@@ -330,6 +330,61 @@ test('after a pause typeahead starts a new word, and Space opens again', async (
   await expect(page.locator('#doc-menu')).toBeHidden();
 });
 
+test('typeahead leaves modifier shortcuts and IME keys alone; Shift is part of a letter', async ({ page }) => {
+  const { first, second } = await twoDocuments(page);
+  await openDocuments(page);
+  const list = page.locator('#drafts');
+  await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
+  await expect(list).toBeFocused();
+  await expect(documentRow(page, second)).toHaveAttribute('data-active', 'true');
+  // Each would move to "Первый" as a plain letter. True when the list took the key.
+  const press = (init: { key: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean; isComposing?: boolean }): Promise<boolean> => list.evaluate((element, options) =>
+    !element.dispatchEvent(new KeyboardEvent('keydown', { ...options, bubbles: true, cancelable: true })), init);
+  for (const init of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { isComposing: true }]) {
+    expect(await press({ key: 'п', ...init }), JSON.stringify(init)).toBe(false);
+  }
+  expect(await press({ key: 'Process' })).toBe(false);
+  await expect(documentRow(page, second)).toHaveAttribute('data-active', 'true');
+  // None of them is remembered as the start of a word.
+  expect(await press({ key: 'П', shiftKey: true })).toBe(true);
+  await expect(documentRow(page, first)).toHaveAttribute('data-active', 'true');
+});
+
+test('a list refresh in the middle of a typed word keeps the word', async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  const ids: string[] = [];
+  for (const [i, name] of ['Notes', 'New York', 'Beta'].entries()) {
+    if (i > 0) {
+      await documentAction(page, '#new-draft');
+      await expect(page.locator('#editor')).toHaveValue('');
+    }
+    await page.locator('#draft-title').fill(name);
+    ids.push(await saveText(page, `text ${i}`));
+  }
+  await openDocuments(page);
+  const list = page.locator('#drafts');
+  await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
+  await expect(list).toBeFocused();
+  // One step in the page: "n", new rows for the same documents, "o" half a second later.
+  const replaced = await list.evaluate(element => {
+    const press = (key: string, at: number): void => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'timeStamp', { value: at });
+      element.dispatchEvent(event);
+    };
+    const before = element.firstElementChild;
+    press('n', 10_000);
+    document.querySelector('#doc-search')!.dispatchEvent(new Event('input', { bubbles: true }));
+    press('o', 10_500);
+    return before !== element.firstElementChild;
+  });
+  expect(replaced).toBe(true);
+  // "n" alone is New York; "no" is Notes. A new word "o" would have found nothing and stayed.
+  await expect(documentRow(page, ids[0]!)).toHaveAttribute('data-active', 'true');
+  await expect(list).toBeFocused();
+});
+
 test('a typed search highlights the first match for ↓ and Enter', async ({ page }) => {
   const { first } = await twoDocuments(page);
   await openDocuments(page);
@@ -447,4 +502,24 @@ test('an untitled Markdown document without a # heading is listed under its firs
   await openDocuments(page);
   await expect(documentRow(page, id).locator('.doc-row-title')).toHaveText('Queue recovery');
   await expect(page.locator('#draft-title')).toHaveValue('Untitled document');
+});
+
+test('a name from Markdown text has no markers, so typing its first letter finds the row', async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await openDocuments(page);
+  await page.locator('#document-format').selectOption('markdown');
+  const id = await saveText(page, '**Bold** start, mail <me@example.com>');
+  await documentAction(page, '#new-draft');
+  await expect(page.locator('#editor')).toHaveValue('');
+  await page.locator('#draft-title').fill('Alpha');
+  await saveText(page, 'alpha text');
+  await openDocuments(page);
+  const row = documentRow(page, id);
+  await expect(row.locator('.doc-row-title')).toHaveText('Bold start, mail me@example.com');
+  await expect(row.locator('.doc-row-preview')).toHaveText('Bold start, mail me@example.com');
+  await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
+  await expect(row).not.toHaveAttribute('data-active', 'true');
+  await page.keyboard.press('b');
+  await expect(row).toHaveAttribute('data-active', 'true');
 });

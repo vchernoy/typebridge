@@ -41,6 +41,14 @@ describe('Markdown preview without markers (#459)', () => {
     ['| Plan | Price |\n|---|:-:|\n| Basic | **10** |', 'Plan Price Basic 10'],
     ['---\ntitle: x\n---\n<!-- note -->\nText', 'Text'],
     ['```calc\na = 1\n```\n\n$$\nx^2\n$$\n\n:::tip[Note]\nTotal: **:value[a]{format=fixed:2}** or {{a}}\n:::', 'Total: … or …'],
+    ['Write to: <me@example.com>, <https://a.example/_x_>, <tel:+1-555>', 'Write to: me@example.com, https://a.example/_x_, tel:+1-555'],
+    ['a <b title="x@y">bold</b> 1 < 2 @ 3 > 2', 'a bold 1 < 2 @ 3 > 2'],
+    ['[The *docs*][Guide], [guide][], [`calc`] ![logo][l]\n\n[guide]: <https://a.example> "Title"\n[`calc`]: b.html\n[l]: l.png', 'The docs, guide, calc logo'],
+    ['a[i][j] and [note][x] [note]: two words', 'a[i][j] and [note][x] [note]: two words'],
+    ['Text[^1] and [^2].\n\n[^1]: The footnote.', 'Text and [^2].'],
+    ['Plan | Price\n:-- | --:\nBasic | **10**\n\nThis | that', 'Plan Price Basic 10 This | that'],
+    ['> A | B\n> ---|---\n> `x\\|y` | 2', 'A B x|y 2'],
+    ['|x| = 3', '|x| = 3'],
     [`![photo](data:image/png;base64,${'A'.repeat(50_000)})\nafter`, 'photo'],
   ])('reads %j', (text, shown) => {
     expect(preview(text)).toBe(shown);
