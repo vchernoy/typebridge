@@ -15,6 +15,8 @@ export interface Env {
   BLOBS: R2Like;
   UPLOAD_LIMITER?: RateLimitBinding;
   READ_LIMITER?: RateLimitBinding;
+  /** Account requests per signed-in user (#448); without it they are not limited. */
+  ACCOUNT_LIMITER?: RateLimitBinding;
   ALLOWED_ORIGIN?: string;
   FREE_EXPIRY_DAYS?: string;
   DEFAULT_EXPIRY_DAYS?: string;
@@ -52,7 +54,7 @@ const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(le
 function limiter(env: Env): Limiter {
   return {
     async allow(kind, key) {
-      const binding = kind === 'upload' ? env.UPLOAD_LIMITER : env.READ_LIMITER;
+      const binding = { upload: env.UPLOAD_LIMITER, read: env.READ_LIMITER, account: env.ACCOUNT_LIMITER }[kind];
       return binding ? (await binding.limit({ key })).success : true;
     },
   };

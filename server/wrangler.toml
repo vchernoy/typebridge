@@ -17,9 +17,11 @@ MAX_BLOB_BYTES = "36029"
 AUTH_ISSUER = "https://clerk.typebridge.net"
 AUTH_ALLOWED_USERS = "user_3NGtYnKwOB6LDgXemidvwcFuiFq"
 # Encrypted account storage (#435), on when sign-in is: the per-user quota, the largest document,
-# and the user ids on the owner plan (comma-separated): no quota, and short links that never expire.
+# how many documents a user may have (deleted ones included, #448), and the user ids on the owner
+# plan (comma-separated): none of these limits, and short links that never expire.
 ACCOUNT_QUOTA_BYTES = "10485760"
 ACCOUNT_MAX_DOC_BYTES = "4194304"
+ACCOUNT_DOCUMENT_LIMIT = "2000"
 ACCOUNT_UNLIMITED_USERS = "user_3NGtYnKwOB6LDgXemidvwcFuiFq"
 
 [[d1_databases]]
@@ -42,6 +44,12 @@ simple = { limit = 10, period = 60 }
 name = "READ_LIMITER"
 namespace_id = "4252"
 simple = { limit = 120, period = 60 }
+
+# Account requests, per signed-in user (#448).
+[[ratelimits]]
+name = "ACCOUNT_LIMITER"
+namespace_id = "4253"
+simple = { limit = 60, period = 60 }
 
 [triggers]
 # Hourly cleanup of expired blobs.

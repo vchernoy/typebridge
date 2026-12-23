@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { handle, parseConfig } from './api';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { handle, parseConfig, type Limiter } from './api';
 import { MemoryStore } from './store';
-import { accountTestServer, TEST_API, testToken } from './test-account-server';
+import { accountTestServer, TEST_API, TEST_ISSUER, TEST_JWKS, testToken } from './test-account-server';
+import { MemoryR2, SqliteD1 } from './test-helpers';
+import worker, { type Env } from './worker';
 import { generateKey, openDocument, sealDocument, unwrapDocumentKey, wrapDocumentKey } from '../../src/account/keys';
 
 const NOW = Date.UTC(2026, 11, 3, 12);
@@ -9,8 +11,8 @@ const NOW = Date.UTC(2026, 11, 3, 12);
 const sealed = (n = 1, ctLength = 40) => ({ v: 1, iv: 'A'.repeat(16), ct: String(n).repeat(ctLength) });
 const docBody = (n = 1, ctLength = 40) => ({ wrappedKey: sealed(n), sealedTitle: sealed(n), content: sealed(n, ctLength) });
 
-async function setup(env: Record<string, string> = {}) {
-  const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '600', ACCOUNT_UNLIMITED_USERS: 'user_owner', ...env } });
+async function setup(env: Record<string, string> = {}, limiter?: Limiter) {
+  const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '600', ACCOUNT_UNLIMITED_USERS: 'user_owner', ...env }, limiter });
   const tokens = { a: await testToken('user_a', NOW), b: await testToken('user_b', NOW), owner: await testToken('user_owner', NOW), stranger: await testToken('user_x', NOW) };
   const users = { a: 'user_a', b: 'user_b', owner: 'user_owner', stranger: 'user_x' };
   const call = async (who: keyof typeof tokens | null, method: string, path: string, body?: unknown) => {
@@ -33,8 +35,10 @@ async function setup(env: Record<string, string> = {}) {
     const text = await response.text();
     return { status: response.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined };
   };
-  return { call, r2: server.r2, store: server.store };
+  return { call, r2: server.r2, store: server.store, config: server.deps.account!.config };
 }
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('account API (#435)', () => {
   it('takes document writes only with the account\'s own key', async () => {
@@ -200,6 +204,90 @@ describe('account API (#435)', () => {
     expect((await call('owner', 'PUT', 'docs/one?base=0', docBody(1, 200))).status).toBe(200);
     expect((await call('owner', 'PUT', 'docs/two?base=0', docBody(2, 200))).status).toBe(200);
     expect((await call('owner', 'GET', 'docs')).body).toMatchObject({ quotaBytes: null });
+  });
+
+  it('refuses only new documents at the document limit, deleted ones included', async () => {
+    const { call, r2 } = await setup({ ACCOUNT_QUOTA_BYTES: '100000', ACCOUNT_DOCUMENT_LIMIT: '2' });
+    expect((await call('a', 'PUT', 'docs/one?base=0', docBody(1))).status).toBe(200);
+    expect((await call('a', 'PUT', 'docs/two?base=0', docBody(1))).status).toBe(200);
+    const refused = { status: 403, body: { error: 'document_limit', documentLimit: 2 } };
+    expect(await call('a', 'PUT', 'docs/three?base=0', docBody(1))).toEqual(refused);
+    expect(r2.objects.size).toBe(2); // The refused upload left nothing behind.
+    // Documents already there stay readable, savable and deletable, and a stale create is a conflict.
+    expect((await call('a', 'GET', 'docs/one')).status).toBe(200);
+    expect((await call('a', 'PUT', 'docs/one?base=1', docBody(2))).body).toEqual({ revision: 2 });
+    expect((await call('a', 'PUT', 'docs/one?base=0', docBody(3))).body).toEqual({ error: 'conflict', revision: 2 });
+    expect((await call('a', 'DELETE', 'docs/one?revision=2')).status).toBe(204);
+    // The deleted id still counts, and can be created again.
+    expect(await call('a', 'PUT', 'docs/three?base=0', docBody(1))).toEqual(refused);
+    expect((await call('a', 'PUT', 'docs/one?base=0', docBody(3))).body).toEqual({ error: 'conflict', revision: null, deletedRevision: 2 });
+    expect((await call('a', 'PUT', 'docs/one?base=2', docBody(3))).body).toEqual({ revision: 3 });
+    // Other users have their own count, and the owner plan has no limit.
+    expect((await call('b', 'PUT', 'docs/three?base=0', docBody(1))).status).toBe(200);
+    for (const id of ['one', 'two', 'three']) expect((await call('owner', 'PUT', `docs/${id}?base=0`, docBody(1))).status).toBe(200);
+  });
+
+  it('keeps an account that is already over a lowered limit usable', async () => {
+    const { call, config } = await setup({ ACCOUNT_QUOTA_BYTES: '100000' });
+    for (const id of ['one', 'two', 'three']) expect((await call('a', 'PUT', `docs/${id}?base=0`, docBody(1))).status).toBe(200);
+    config.maxDocuments = 1;
+    expect((await call('a', 'PUT', 'docs/four?base=0', docBody(1))).body).toEqual({ error: 'document_limit', documentLimit: 1 });
+    expect((await call('a', 'GET', 'docs/three')).status).toBe(200);
+    expect((await call('a', 'PUT', 'docs/three?base=1', docBody(2))).body).toEqual({ revision: 2 });
+    expect((await call('a', 'DELETE', 'docs/three?revision=2')).status).toBe(204);
+    expect((await call('a', 'PUT', 'docs/three?base=2', docBody(3))).body).toEqual({ revision: 3 });
+  });
+
+  it('reports the storage quota, not the document limit, while there is room for documents', async () => {
+    const { call } = await setup({ ACCOUNT_DOCUMENT_LIMIT: '2' });
+    expect((await call('a', 'PUT', 'docs/one?base=0', docBody(1, 200))).status).toBe(200);
+    expect((await call('a', 'PUT', 'docs/two?base=0', docBody(2, 200))).body).toMatchObject({ error: 'quota_exceeded' });
+  });
+
+  it('keeps the document limit when two new documents race', async () => {
+    const { call, r2 } = await setup({ ACCOUNT_QUOTA_BYTES: '100000', ACCOUNT_DOCUMENT_LIMIT: '1' });
+    // Both uploads are in R2 before either one's row is written.
+    const put = r2.put.bind(r2);
+    let release: () => void = () => {};
+    const both = new Promise<void>((resolve) => (release = resolve));
+    let uploads = 0;
+    r2.put = async (key: string, value: Uint8Array) => {
+      await put(key, value);
+      if (++uploads === 2) release();
+      await both;
+    };
+    const results = await Promise.all([call('a', 'PUT', 'docs/one?base=0', docBody(1)), call('a', 'PUT', 'docs/two?base=0', docBody(2))]);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 403]);
+    expect((await call('a', 'GET', 'docs')).body!.docs).toHaveLength(1);
+  });
+
+  it('limits requests per user, not per address, and never the owner', async () => {
+    const asked: string[] = [];
+    const { call } = await setup({}, { allow: async (kind, key) => (asked.push(`${kind} ${key}`), key !== 'user_a') });
+    for (const [method, path] of [['GET', 'keys'], ['GET', 'docs'], ['GET', 'docs/one'], ['PUT', 'docs/one?base=0'], ['DELETE', 'docs/one?revision=1']] as const) {
+      expect(await call('a', method, path, method === 'PUT' ? docBody(1) : undefined)).toEqual({ status: 429, body: { error: 'rate_limited' } });
+    }
+    expect((await call('b', 'GET', 'docs')).status).toBe(200);
+    expect(new Set(asked)).toEqual(new Set(['account user_a', 'account user_b']));
+    asked.length = 0;
+    expect((await call('owner', 'GET', 'docs')).status).toBe(200);
+    // Nobody is counted before their token is checked.
+    expect((await call(null, 'GET', 'docs')).status).toBe(401);
+    expect((await call('stranger', 'GET', 'docs')).status).toBe(403);
+    expect(asked).toEqual([]);
+  });
+
+  it('asks the Worker\'s ACCOUNT_LIMITER binding, and works without it', async () => {
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(TEST_JWKS)));
+    const env: Env = { DB: new SqliteD1(), BLOBS: new MemoryR2(), AUTH_ISSUER: TEST_ISSUER, AUTH_ALLOWED_USERS: 'user_a' };
+    const token = await testToken('user_a', Date.now());
+    const list = async (extra: Partial<Env>) => (await worker.fetch(new Request(`${TEST_API}/account/docs`, { headers: { Authorization: `Bearer ${token}` } }), { ...env, ...extra })).status;
+    expect(await list({})).toBe(200);
+    const asked: string[] = [];
+    const limiter = (success: boolean) => ({ limit: async ({ key }: { key: string }) => (asked.push(key), { success }) });
+    expect(await list({ ACCOUNT_LIMITER: limiter(true) })).toBe(200);
+    expect(await list({ ACCOUNT_LIMITER: limiter(false) })).toBe(429);
+    expect(asked).toEqual(['user_a', 'user_a']);
   });
 
   it('reads a document that is saved again mid-read', async () => {

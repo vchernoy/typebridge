@@ -31,15 +31,18 @@ export type SaveResult =
   | { ok: false; reason: 'conflict'; current: number | null; deletedRevision?: number; keyId: string }
   | { ok: false; reason: 'quota'; usedBytes: number | null; quotaBytes: number | null }
   | { ok: false; reason: 'too_large' }
+  /** The account has as many documents as it may; those already in it can still be saved. */
+  | { ok: false; reason: 'document_limit'; documentLimit: number | null }
+  | { ok: false; reason: 'rate_limited' }
   | { ok: false; reason: 'failed'; status: number | null };
 
 export type ListResult =
   | { ok: true; docs: { id: string; title: string; revision: number; updatedAt: number; size: number }[]; usedBytes: number; quotaBytes: number | null }
-  | { ok: false; reason: 'locked' | 'failed' };
+  | { ok: false; reason: 'locked' | 'rate_limited' | 'failed' };
 
 /** `keyId` names the account the document came from; pass it back to `link`. */
 export type OpenResult =
-  | { ok: true; id: string; revision: number; keyId: string; content: AccountDocumentContent } | { ok: false; reason: 'locked' | 'missing' | 'unreadable' | 'failed' };
+  | { ok: true; id: string; revision: number; keyId: string; content: AccountDocumentContent } | { ok: false; reason: 'locked' | 'missing' | 'unreadable' | 'rate_limited' | 'failed' };
 
 /** What editor windows call. Every method resolves; none throws. */
 export interface AccountDocumentsApi {
@@ -56,6 +59,12 @@ export interface AccountDocumentsApi {
   open(accountId: string): Promise<OpenResult>;
   /** Remembers that `localId` is a local copy of `accountId` at `revision`, in the account `keyId`. */
   link(localId: string, accountId: string, revision: number, keyId: string): void;
+}
+
+/** Why a request that needs only sign-in failed. */
+function requestProblem(error: unknown): 'locked' | 'rate_limited' | 'failed' {
+  if (error instanceof AccountError && error.status === 401) return 'locked';
+  return error instanceof AccountError && error.status === 429 ? 'rate_limited' : 'failed';
 }
 
 type Links = Record<string, { accountId: string; revision: number }>;
@@ -135,6 +144,11 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
           return { ok: false, reason: 'quota', usedBytes: typeof used === 'number' ? used : null, quotaBytes: typeof quota === 'number' ? quota : null };
         }
         if (error instanceof AccountError && error.code === 'too_large') return { ok: false, reason: 'too_large' };
+        if (error instanceof AccountError && error.code === 'document_limit') {
+          const limit = error.body.documentLimit;
+          return { ok: false, reason: 'document_limit', documentLimit: typeof limit === 'number' ? limit : null };
+        }
+        if (error instanceof AccountError && error.status === 429) return { ok: false, reason: 'rate_limited' };
         if (error instanceof AccountError && (error.status === 401 || error.code === 'wrong_key')) return { ok: false, reason: 'locked' };
         return { ok: false, reason: 'failed', status: error instanceof AccountError ? error.status : null };
       }
@@ -147,7 +161,7 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
         const listed = await listDocuments(account.client, unlocked);
         return { ok: true, ...listed, docs: listed.docs.map(({ id, title, revision, updatedAt, size }) => ({ id, title, revision, updatedAt, size })) };
       } catch (error) {
-        return { ok: false, reason: error instanceof AccountError && error.status === 401 ? 'locked' : 'failed' };
+        return { ok: false, reason: requestProblem(error) };
       }
     },
 
@@ -160,7 +174,7 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
         if (typeof stored.title !== 'string' || !isContent(stored.content)) return { ok: false, reason: 'unreadable' };
         return { ok: true, id: accountId, revision: stored.revision, keyId: unlocked.keyId, content: { title: stored.title, text: stored.content.text, format: stored.content.format } };
       } catch (error) {
-        if (error instanceof AccountError) return { ok: false, reason: error.status === 401 ? 'locked' : 'failed' };
+        if (error instanceof AccountError) return { ok: false, reason: requestProblem(error) };
         // Opening failed in the browser: a key or envelope that does not decrypt.
         return { ok: false, reason: 'unreadable' };
       }

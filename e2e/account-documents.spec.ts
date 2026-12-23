@@ -85,6 +85,38 @@ test('keeping unsaved private text says the account copy was only saved in Docum
   await expect(page.locator('#editor')).toHaveValue('Private unsaved text');
 });
 
+test('says plainly when the account is full of documents or gets too many requests', async ({ page, context }) => {
+  let allowed = true;
+  const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, env: { ACCOUNT_DOCUMENT_LIMIT: '1' }, limiter: { allow: async () => allowed } });
+  await serveAccount(context, 'user_a', ORIGIN, server);
+  await signIn(page);
+  await setUp(page);
+  await closeSettings(page);
+  await write(page, 'First', 'One');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+
+  allowed = false;
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Not saved to your account. Too many account requests in a short time. Wait a minute and try again.');
+  await documentAction(page, '#account-open');
+  await expect(status(page)).not.toContainText('Not saved');
+  await expect(status(page)).toContainText('Too many account requests in a short time. Wait a minute and try again.');
+
+  // The copy opened from the account is another local document, but the same account one.
+  allowed = true;
+  await documentAction(page, '#account-open');
+  await dialog(page, 'Open from account').getByRole('button', { name: /First/ }).click();
+  await expect(status(page)).toContainText('Opened a copy of “First” from your account.');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+
+  await documentAction(page, '#new-draft');
+  await write(page, 'Second', 'Two');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Not saved: your account cannot hold any more documents (the limit is 1). Documents already in it can still be saved.');
+});
+
 test('asks to sign in and unlock first', async ({ page, context }) => {
   const { requests } = await serveAccount(context);
   await page.goto('/editor.html');

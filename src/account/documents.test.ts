@@ -75,6 +75,29 @@ describe('account documents (#435)', () => {
     expect(docs.linked('local-1')).toBeNull();
   });
 
+  it('reports the document limit for a new document and still saves those already there', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_DOCUMENT_LIMIT: '1' } });
+    const { docs } = await device(server);
+    expect(await docs.save('local-1', doc('first'))).toEqual({ ok: true, revision: 1 });
+    expect(await docs.save('local-2', doc('second'))).toEqual({ ok: false, reason: 'document_limit', documentLimit: 1 });
+    expect(docs.linked('local-2')).toBeNull();
+    expect(await docs.save('local-1', doc('first again'))).toEqual({ ok: true, revision: 2 });
+  });
+
+  it('tells being rate-limited apart from a service that cannot be reached', async () => {
+    let allowed = true;
+    const server = accountTestServer({ now: NOW, limiter: { allow: async () => allowed } });
+    const { docs } = await device(server);
+    expect(await docs.save('local-1', doc('first'))).toEqual({ ok: true, revision: 1 });
+    allowed = false;
+    expect(await docs.save('local-1', doc('second'))).toEqual({ ok: false, reason: 'rate_limited' });
+    expect(await docs.list()).toEqual({ ok: false, reason: 'rate_limited' });
+    expect(await docs.open('local-1')).toEqual({ ok: false, reason: 'rate_limited' });
+    // Nothing was lost: the save goes through once requests are allowed again.
+    allowed = true;
+    expect(await docs.save('local-1', doc('second'))).toEqual({ ok: true, revision: 2 });
+  });
+
   it('keeps links on this page when storage cannot be written', async () => {
     const server = accountTestServer({ now: NOW });
     const laptop = await device(server);
