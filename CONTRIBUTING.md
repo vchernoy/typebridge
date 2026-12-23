@@ -33,7 +33,9 @@ A pull request is ready when all of these hold:
 3. An independent review on the current changes reports no open P0 or P1 findings.
 4. It has no merge conflict.
 
-**Only the maintainer merges**, or an agent the maintainer has explicitly asked to merge that specific PR. Reviews and bots never merge on their own. Merge with **squash**, keeping the PR number in the commit title.
+**Then merge it.** The maintainer or an agent working for the maintainer merges as soon as all four hold; no separate approval for each PR is needed. Resolve a conflict first (see below) and wait for green checks on the new head. If a check or a repository rule refuses the merge, do not work around it: fix the cause, or tell the maintainer exactly what was refused. Merge with **squash**, keeping the PR number in the commit title.
+
+Merging to `main` publishes the site. The account and short-link Worker in `server/` is deployed separately, by the maintainer; say in the PR when it is needed.
 
 ## Findings that remain after merging
 
