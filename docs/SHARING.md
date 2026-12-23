@@ -7,10 +7,10 @@ Status: #39 v1 is built: the **link format** (`src/editor/share-link.ts`), the *
 ```mermaid
 flowchart TD
   doc["Document in<br/>your browser"]
-  doc -->|Full link| full(["<b>In the link</b><br/>whole document,<br/>not encrypted"])
   doc -->|Short link| enc["Encrypted in<br/>your browser"]
-  enc --> key(["<b>In the link</b><br/>document id<br/>and key"])
+  doc -->|Full link| full(["<b>In the link</b><br/>document,<br/>not encrypted"])
   enc --> copy[("<b>On the server</b><br/>encrypted copy,<br/>no key")]
+  enc --> key(["<b>In the link</b><br/>document id<br/>and key"])
   copy -.-|"If you add a<br/>title preview"| card[("<b>On the server</b><br/>title, description,<br/>image: public")]
 ```
 
