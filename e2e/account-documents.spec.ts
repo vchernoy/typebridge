@@ -148,3 +148,33 @@ test('editor windows on the host page use the host account', async ({ page, cont
   await expect(frame.locator('#status-line')).toContainText('Opened a copy of “Untitled document” from your account.');
   await expect(frame.locator('#editor')).toHaveValue('Из окна');
 });
+
+test('locks after an hour without account use, keeps the text, and the next save asks to unlock', async ({ page, context }) => {
+  await page.clock.install();
+  await serveAccount(context);
+  await signIn(page);
+  const code = await setUp(page);
+  await closeSettings(page);
+  await write(page, 'Kept', 'First');
+  // A save half an hour in starts the hour again; typing does not.
+  await page.clock.fastForward('30:00');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+  await page.clock.fastForward('45:00');
+  await openSettings(page);
+  await expect(page.locator('#account-summary')).toHaveText('Unlocked on this page. Unlock methods: Recovery code.');
+  await closeSettings(page);
+  await page.locator('#editor').fill('Second');
+  await page.clock.fastForward('15:00');
+
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Sign in and unlock your account in Settings → Account first.');
+  await expect(page.locator('#account-status')).toHaveText('Locked after an hour without account use.');
+  await expect(page.locator('#account-summary')).toHaveText('Signed in. Encryption is locked on this page.');
+  await expect(page.locator('#editor')).toHaveValue('Second');
+  await unlockWithCode(page, code);
+  await closeSettings(page);
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+  await expect(page.locator('#editor')).toHaveValue('Second');
+});

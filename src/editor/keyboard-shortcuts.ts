@@ -43,6 +43,15 @@ export function transliterationBinding(choice: TransliterationShortcut, apple: b
   return { key: choice === 'default' ? 'Space' : choice.toUpperCase(), shift: true,
     control: choice === 'default' || !apple, command: choice !== 'default' && apple };
 }
+/** True for a key press of the chosen shortcut; never while composing with an IME or repeating. */
+export function isTransliterationShortcut(
+  event: Pick<KeyboardEvent, 'code' | 'keyCode' | 'isComposing' | 'repeat' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'>,
+  choice: TransliterationShortcut, apple: boolean,
+): boolean {
+  const binding = transliterationBinding(choice, apple);
+  if (!binding || event.isComposing || event.keyCode === 229 || event.repeat || event.altKey || !event.shiftKey) return false;
+  return event.code === binding.key && event.ctrlKey === !!binding.control && event.metaKey === !!binding.command;
+}
 export function transliterationShortcutLabel(choice: TransliterationShortcut, apple: boolean): string {
   const binding = transliterationBinding(choice, apple);
   return binding ? formatShortcut(binding, apple) : 'Shortcut disabled';

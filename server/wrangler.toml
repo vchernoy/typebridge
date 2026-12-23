@@ -17,7 +17,7 @@ MAX_BLOB_BYTES = "36029"
 AUTH_ISSUER = "https://clerk.typebridge.net"
 AUTH_ALLOWED_USERS = "user_3NGtYnKwOB6LDgXemidvwcFuiFq"
 # Encrypted account storage (#435), on when sign-in is: the per-user quota, the largest document,
-# how many documents a user may have (deleted ones included, #448), and the user ids on the owner
+# how many documents a user may have (deleted ones do not count, #593), and the user ids on the owner
 # plan (comma-separated): none of these limits, and short links that never expire.
 ACCOUNT_QUOTA_BYTES = "10485760"
 ACCOUNT_MAX_DOC_BYTES = "4194304"

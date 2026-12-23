@@ -312,7 +312,7 @@
 .welcome-actions button {
   min-height: 44px;
 }
-/* Documents → New from template… (#390). */
+/* Documents → From template or example… (#390, #568). */
 .template-dialog {
   width: min(100% - 32px, 480px);
   max-height: calc(100dvh - 32px);
@@ -330,6 +330,14 @@
 .template-dialog h2 {
   margin: 0 0 12px;
   font-size: 1.15rem;
+}
+.template-dialog h3 {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.template-list + h3 {
+  margin-top: 16px;
 }
 .template-list {
   display: grid;

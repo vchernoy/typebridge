@@ -71,6 +71,46 @@ test('a damaged or cut link explains itself', async ({ page }) => {
   await expect(page.locator('#read-notice')).toBeHidden();
 });
 
+for (const width of [320, 1280]) {
+  test(`Edit does not move when rendering finishes and Share appears (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    let finishRendering = (): void => {};
+    const held = new Promise<void>(resolve => { finishRendering = resolve; });
+    await page.route('**/assets/active-renderer-*.js', async route => { await held; await route.continue(); });
+    // Longer than the page, so a scrollbar appears with it.
+    const text = 'A paragraph of the shared document.\n\n'.repeat(60);
+    await page.goto(await linkFor(shared({ title: 'Report', text, format: 'markdown', view: 'rendered' })));
+    await expect(page.locator('#read-text')).toHaveText('Rendering…');
+    const edit = page.getByRole('link', { name: 'Edit', exact: true });
+    const share = page.getByRole('button', { name: 'Share', exact: true });
+    await expect(edit).toBeVisible();
+    // Until then Share is neither shown, announced nor a focus stop.
+    await expect(share).toHaveCount(0);
+    expect(await page.locator('#read-share').evaluate(button => { button.focus(); return document.activeElement === button; })).toBe(false);
+    await edit.focus();
+    const [editBefore, titleBefore] = [await edit.boundingBox(), await page.locator('#read-title').boundingBox()];
+
+    finishRendering();
+    await expect(share).toBeVisible();
+    await expect(page.locator('#read-text .active-doc')).toBeVisible();
+    expect(await edit.boundingBox()).toEqual(editBefore);
+    expect(await page.locator('#read-title').boundingBox()).toEqual(titleBefore);
+    const shareBox = (await share.boundingBox())!;
+    expect(shareBox.x).toBeGreaterThanOrEqual(editBefore!.x + editBefore!.width);
+    expect(shareBox.x + shareBox.width).toBeLessThanOrEqual(width);
+    // Share follows Edit in the keyboard order, and the focus was kept.
+    await expect(edit).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(share).toBeFocused();
+  });
+}
+
+test('a link that cannot be opened keeps no place for page actions', async ({ page }) => {
+  await page.goto('/read.html#doc=9.abc');
+  await expect(page.locator('#read-title')).toHaveText('This shared document cannot be opened');
+  await expect(page.locator('.read-actions')).toBeHidden();
+});
+
 test('Edit a copy saves a new document and opens it in an editor window', async ({ page }) => {
   // An existing document must stay untouched.
   await page.goto('/editor.html');

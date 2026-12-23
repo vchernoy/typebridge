@@ -338,7 +338,8 @@ export function createShortLinkSection(deps: {
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
     const createdAt = Date.now();
-    const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, createdAt });
+    const listed = { createdAt, ...(linkPreview ? { previewTitle: linkPreview.title } : {}) };
+    const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, ...listed });
     if (current !== generation) {
       if (outcome.ok && !kept) void discardUnkept(outcome.id, outcome.deleteToken);
       return;
@@ -356,7 +357,7 @@ export function createShortLinkSection(deps: {
     let expiryNote = '';
     if (staged) {
       status.textContent = 'Setting the expiry…';
-      const record = { id: outcome.id, deleteToken: outcome.deleteToken, createdAt };
+      const record = { id: outcome.id, deleteToken: outcome.deleteToken, ...listed };
       const bearer = ownerKey ?? (await Promise.resolve(deps.account?.()?.token()).then((value) => value ?? undefined, () => undefined));
       // Before the extension is asked for, the kept record already treats the link as one that may
       // never expire, and is checked: whatever becomes of the request, Settings → Short links keeps

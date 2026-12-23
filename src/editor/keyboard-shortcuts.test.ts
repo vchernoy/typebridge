@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SHORTCUTS, formatShortcut, isApplePlatform, transliterationOptionLabel, transliterationShortcutLabel } from './keyboard-shortcuts';
+import { SHORTCUTS, formatShortcut, isApplePlatform, isTransliterationShortcut, transliterationOptionLabel, transliterationShortcutLabel } from './keyboard-shortcuts';
 
 describe('effective shortcut labels', () => {
   it('keeps Control as the typing default on Apple while primary commands use Command', () => {
@@ -11,6 +11,31 @@ describe('effective shortcut labels', () => {
     expect(transliterationShortcutLabel('f8', true)).toBe('⇧⌘F8');
     expect(transliterationShortcutLabel('f8', false)).toBe('Ctrl+Shift+F8');
     expect(transliterationShortcutLabel('off', true)).toBe('Shortcut disabled');
+  });
+});
+
+describe('the typing-mode shortcut', () => {
+  const press = (code: string, keys: Partial<KeyboardEvent> = {}) =>
+    ({ code, keyCode: 0, isComposing: false, repeat: false, shiftKey: true, ctrlKey: false, metaKey: false, altKey: false, ...keys });
+  const ctrl = { ctrlKey: true };
+  const command = { metaKey: true };
+  it('is only the chosen key', () => {
+    expect(isTransliterationShortcut(press('Space', ctrl), 'default', false)).toBe(true);
+    expect(isTransliterationShortcut(press('F7', ctrl), 'default', false)).toBe(false);
+    expect(isTransliterationShortcut(press('F7', ctrl), 'f7', false)).toBe(true);
+    expect(isTransliterationShortcut(press('Space', ctrl), 'f7', false)).toBe(false);
+    for (const code of ['Space', 'F7', 'F8', 'F9']) expect(isTransliterationShortcut(press(code, ctrl), 'off', false)).toBe(false);
+  });
+  it('uses Control for Space everywhere and Command for F-keys on Apple', () => {
+    expect(isTransliterationShortcut(press('Space', ctrl), 'default', true)).toBe(true);
+    expect(isTransliterationShortcut(press('Space', command), 'default', true)).toBe(false);
+    expect(isTransliterationShortcut(press('F8', command), 'f8', true)).toBe(true);
+    expect(isTransliterationShortcut(press('F8', ctrl), 'f8', true)).toBe(false);
+  });
+  it('ignores other modifiers, repeats and IME keys', () => {
+    for (const keys of [{ shiftKey: false }, { altKey: true }, { metaKey: true }, { repeat: true }, { isComposing: true }, { keyCode: 229 }]) {
+      expect(isTransliterationShortcut(press('Space', { ...ctrl, ...keys }), 'default', false)).toBe(false);
+    }
   });
 });
 

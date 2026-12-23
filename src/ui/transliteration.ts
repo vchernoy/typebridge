@@ -1,4 +1,4 @@
-import { TRANSLITERATION_SHORTCUTS, isApplePlatform, transliterationOptionLabel, transliterationShortcutLabel, transliterationBinding, type TransliterationShortcut } from '../editor/keyboard-shortcuts';
+import { TRANSLITERATION_SHORTCUTS, isApplePlatform, isTransliterationShortcut, transliterationOptionLabel, transliterationShortcutLabel, type TransliterationShortcut } from '../editor/keyboard-shortcuts';
 import type { Editor } from '../editor/editor';
 import { notifyPrefsChanged, onPrefsChanged } from '../view/prefs-sync';
 
@@ -14,7 +14,12 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
   extraEditors?: () => Editor[];
   /** #175 step 7: skip echoing the writer's own prefs event. */
   prefsOrigin?: string;
-}): { reset: () => boolean; applyFromStorage: () => void } {
+}): {
+  reset: () => boolean;
+  applyFromStorage: () => void;
+  /** Switches the mode when the key is the chosen shortcut, and says whether it was. */
+  toggleOnShortcut: (event: KeyboardEvent) => boolean;
+} {
   const { syncSearchEditors, preferenceSaved, extraEditors, prefsOrigin = 'editor' } = deps;
   function syncEditorModes(): void {
     editor.setEnabled(enabled.checked);
@@ -76,16 +81,16 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
     const saved = saveShortcut('default');
     preferenceSaved('shortcut', saved);
   });
-  document.addEventListener('keydown', event => {
-    if (event.isComposing || event.keyCode === 229 || event.repeat || event.altKey || !event.shiftKey || shortcut === 'off') return;
-    const usesCommand = shortcut !== 'default' && isApplePlatform();
-    if (usesCommand ? (!event.metaKey || event.ctrlKey) : (!event.ctrlKey || event.metaKey)) return;
-    if (event.code !== transliterationBinding(shortcut, usesCommand)?.key) return;
-    if (!(event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement)) return;
-    if (!['editor', 'find-text', 'replace-text', 'draft-title'].includes(event.target.id)) return;
-    event.preventDefault();
+  function toggleOnShortcut(event: KeyboardEvent): boolean {
+    if (!isTransliterationShortcut(event, shortcut, isApplePlatform())) return false;
     enabled.checked = !enabled.checked;
     enabled.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  document.addEventListener('keydown', event => {
+    if (!(event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement)) return;
+    if (!['editor', 'find-text', 'replace-text', 'draft-title'].includes(event.target.id)) return;
+    if (toggleOnShortcut(event)) event.preventDefault();
   });
   // The words beside the switch choose a side rather than toggling: "Latin" turns
   // transliteration off and "Кириллица" turns it on (#123, step 5).
@@ -146,6 +151,7 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
 
   return {
     applyFromStorage,
+    toggleOnShortcut,
     reset: () => {
       enabled.checked = true;
       enabled.dispatchEvent(new Event('change', { bubbles: true }));
