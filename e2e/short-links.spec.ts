@@ -236,6 +236,9 @@ test('Never appears only with an owner key, and changing options voids a made li
   const item = page.locator('#settings-short-links-list li');
   await expect(item).toContainText(`/s/#${made}`);
   await expect(item).toContainText('Never expires.');
+  // A link made without a preview says nothing about one (#622).
+  await expect(item).not.toContainText('public preview');
+  await expect(item.getByRole('button')).toHaveText(['Delete']);
   await page.getByRole('button', { name: `Delete short link ${made}` }).click();
   await expect(page.locator('#settings-short-links-status')).toHaveText('Short link deleted. It no longer opens.');
   expect(api.store.rows.size).toBe(0);
@@ -730,6 +733,30 @@ test('Settings shows a link’s public preview and removes it while the link kee
   await reader.goto(link);
   await expect(reader).toHaveURL(/\/read\.html#doc=3\./);
   await expect(reader.locator('#read-text')).toContainText('text');
+});
+
+test('Settings offers Remove preview for an older link whose record does not mention one (#622)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
+  await makeNeverPreviewLink(page);
+  const [id] = [...api.store.rows.keys()];
+  await page.keyboard.press('Escape');
+  // As kept before the title was recorded.
+  await page.evaluate(() => {
+    const key = 'typebridge.shortLinks.v1';
+    const records = JSON.parse(localStorage.getItem(key)!) as { previewTitle?: string }[];
+    localStorage.setItem(key, JSON.stringify(records.map((record) => ({ ...record, previewTitle: undefined }))));
+  });
+  await openShortLinkSettings(page);
+  const item = page.locator('#settings-short-links-list li');
+  await expect(item).toContainText('Never expires. May have a public preview.');
+  expect(api.store.rows.get(id)!.meta.preview).not.toBeNull();
+  await page.getByRole('button', { name: `Remove preview of short link ${id}` }).click();
+  await expect(page.locator('#settings-short-links-status')).toHaveText('The link has no public preview now and still opens. Sites that already showed one may keep it for a while.');
+  expect(api.store.rows.get(id)!.meta.preview).toBeNull();
+  await expect(item).not.toContainText('public preview');
+  await expect(item.getByRole('button')).toHaveText(['Delete']);
+  await expect(page.getByRole('button', { name: `Delete short link ${id}` })).toBeFocused();
 });
 
 test('removing the preview of a link that is gone takes it off the list (#514)', async ({ page, context }) => {

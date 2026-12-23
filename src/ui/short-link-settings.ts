@@ -1,6 +1,6 @@
 /**
  * Settings → Short links (#481): the short links made in this browser, with Delete and, for a link
- * with a public preview, Remove preview (#514), and the site owner's key. They lived in the Share
+ * that has or may have a public preview, Remove preview (#514, #622), and the site owner's key. They lived in the Share
  * dialog until #481; Share keeps only making a link.
  * Shown only when the short-link API is configured.
  */
@@ -80,11 +80,14 @@ export function setupShortLinkSettings(panel: HTMLElement | null = document.quer
         })();
       });
       item.append(label, ' ');
-      if (record.previewTitle !== undefined) {
-        // The title may run the other way than the text around it.
-        const title = document.createElement('bdi');
-        title.textContent = record.previewTitle;
-        label.append(' Public preview: “', title, '”.');
+      if (!record.noPreview) {
+        if (record.previewTitle === undefined) label.append(' May have a public preview.');
+        else {
+          // The title may run the other way than the text around it.
+          const title = document.createElement('bdi');
+          title.textContent = record.previewTitle;
+          label.append(' Public preview: “', title, '”.');
+        }
         const removePreview = document.createElement('button');
         removePreview.type = 'button';
         removePreview.textContent = 'Remove preview';
@@ -102,7 +105,10 @@ export function setupShortLinkSettings(panel: HTMLElement | null = document.quer
             }
             if (outcome === 'gone') { takeOff(record.id, GONE_TEXT); return; }
             forgetShortLinkPreview(record.id);
-            status.textContent = 'Preview removed. The link still opens. Sites that already showed the preview may keep it for a while.';
+            // The server gives the same answer when there was no preview to remove.
+            status.textContent = record.previewTitle === undefined
+              ? 'The link has no public preview now and still opens. Sites that already showed one may keep it for a while.'
+              : 'Preview removed. The link still opens. Sites that already showed the preview may keep it for a while.';
             render();
             if (focusLost()) (list.querySelector<HTMLElement>(`[data-delete-link="${record.id}"]`) ?? heading).focus({ preventScroll: true });
           })();

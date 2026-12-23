@@ -453,10 +453,10 @@ export function writeOwnerKey(value: string, storage?: Pick<Storage, 'setItem' |
  * `expiryUnconfirmed`: the link's expiry was being extended and the outcome is not known (#521
  * review). Such a record keeps `expiresAt: null`, so it stays listed and is never pruned while the
  * link might still exist.
- * `previewTitle`: the title of its public preview (#514); absent without one, and for links made
- * before this was recorded.
+ * `previewTitle`: the title of its public preview (#514). `noPreview`: it has none. A record with
+ * neither was made before these were kept, so the link may have a preview (#622).
  */
-export type CreatedShortLink = { id: string; deleteToken: string; expiresAt: number | null; createdAt: number; expiryUnconfirmed?: true; previewTitle?: string };
+export type CreatedShortLink = { id: string; deleteToken: string; expiresAt: number | null; createdAt: number; expiryUnconfirmed?: true; previewTitle?: string; noPreview?: true };
 
 function isRecord(item: unknown): item is CreatedShortLink {
   if (!item || typeof item !== 'object') return false;
@@ -464,7 +464,8 @@ function isRecord(item: unknown): item is CreatedShortLink {
   return typeof record.id === 'string' && /^[0-9A-Za-z]{10}$/.test(record.id) && typeof record.deleteToken === 'string'
     && (record.expiresAt === null || typeof record.expiresAt === 'number') && typeof record.createdAt === 'number'
     && (record.expiryUnconfirmed === undefined || record.expiryUnconfirmed === true)
-    && (record.previewTitle === undefined || typeof record.previewTitle === 'string');
+    && (record.previewTitle === undefined || typeof record.previewTitle === 'string')
+    && (record.noPreview === undefined || record.noPreview === true);
 }
 
 /** Short links made in this browser that have not expired by `now`, newest first. No key is stored, and no text but a public preview's title. */
@@ -497,7 +498,7 @@ export function forgetCreatedShortLink(id: string, storage?: Pick<Storage, 'getI
 
 /** Notes that a listed link has no public preview any more; the link stays listed. */
 export function forgetShortLinkPreview(id: string, storage?: Pick<Storage, 'getItem' | 'setItem'>): void {
-  rewriteCreatedShortLink(id, (record) => [{ ...record, previewTitle: undefined }], storage);
+  rewriteCreatedShortLink(id, (record) => [{ ...record, previewTitle: undefined, noPreview: true }], storage);
 }
 
 function rewriteCreatedShortLink(id: string, change: (record: CreatedShortLink) => CreatedShortLink[], storage?: Pick<Storage, 'getItem' | 'setItem'>): void {
