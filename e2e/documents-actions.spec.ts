@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { currentDocumentId, exportAction, openDocuments } from './settings-helpers';
+import { currentDocumentId, documentAction, exportAction, openDocuments } from './settings-helpers';
 
 // Documents panel actions (#459 PR B): grouped rows, one Export… menu, the danger zone last,
 // Share only in the top bar, editing tools in the toolbar and a disabled Delete… that says why.
@@ -24,7 +24,6 @@ test('actions are grouped under headings with the danger zone last', async ({ pa
   const groups = [
     ['This document', ['#rename-draft', '#document-format', '#open-comparison', '#account-save']],
     ['New from…', ['#new-from-template', '#import-draft']],
-    ['Export', ['#export-open']],
     ['Account & shared', ['#account-open', '#shared-library']],
     ['Danger zone', ['#clear-document-data', '#delete-draft']],
   ] as const;
@@ -38,6 +37,10 @@ test('actions are grouped under headings with the danger zone last', async ({ pa
     expect(groupTop).toBeGreaterThan(previous);
     previous = groupTop;
   }
+  // One Export… row needs no heading of its own; it sits between New from… and the shared group.
+  await expect(panel.getByRole('heading', { name: 'Export' })).toHaveCount(0);
+  expect(await top(page, '#export-open')).toBeGreaterThan(await top(page, '#import-draft'));
+  expect(await top(page, '#export-open')).toBeLessThan(await top(page, '#doc-group-shared'));
   // Shared with me sits above the danger zone, not at the very bottom.
   expect(await top(page, '#shared-library')).toBeLessThan(await top(page, '#doc-group-danger'));
   await expect(page.locator('#doc-group-danger')).toHaveClass(/doc-danger/);
@@ -203,6 +206,20 @@ test('a disabled Delete… explains Preview and the read-only comparison window'
   await expect(viewerDelete).toBeDisabled();
   await expect(viewerDelete).toHaveAccessibleDescription('Read-only view. Delete it from the window that edits it.');
   await expect(viewer.locator('#delete-draft-reason')).toBeVisible();
+});
+
+test('Delete… asks to wait while editing moves to a new document', async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => { (window as Window & { __typebridgeDelayAcquireMs?: number }).__typebridgeDelayAcquireMs = 2_000; });
+  await documentAction(page, '#new-draft');
+  await openDocuments(page);
+  const remove = page.getByRole('button', { name: 'Delete…', exact: true });
+  await expect(remove).toBeDisabled();
+  await expect(remove).toHaveAccessibleDescription('Wait a moment: this window is getting ready to edit.');
+  await expect(page.locator('#delete-draft-reason')).toBeVisible();
+  await expect(remove).toBeEnabled();
+  await expect(page.locator('#delete-draft-reason')).toBeHidden();
+  await expect(remove).not.toHaveAttribute('aria-describedby');
 });
 
 test('a browser without Web Locks says why Delete… is disabled', async ({ page }) => {

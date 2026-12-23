@@ -10,15 +10,15 @@ export interface DeleteAccess {
   /** Markdown Preview is shown in this window. */
   rendered: boolean;
   editBlock: EditBlock;
-  /** Editing is moving between windows for a moment; no lasting reason to show. */
+  /** Editing is moving to this window or to another document for a moment. */
   transferFrozen: boolean;
 }
 
-/** Why Delete… is disabled, or '' when there is nothing lasting to explain. */
+/** Why Delete… is disabled, or '' when this window edits the document. */
 export function deleteDisabledReason(access: DeleteAccess): string {
   if (access.viewMode) return 'Read-only view. Delete it from the window that edits it.';
   if (access.rendered) return 'Switch to Edit to delete this document.';
-  if (access.transferFrozen) return '';
+  if (access.transferFrozen) return 'Wait a moment: this window is getting ready to edit.';
   switch (access.editBlock) {
     case 'busy':
     case 'lost':

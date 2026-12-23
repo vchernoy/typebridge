@@ -659,11 +659,12 @@ function renderDrafts(): void {
     const isCurrent = draft.id === state.active.id;
     const unsaved = isCurrent && workspace.dirty();
     const text = isCurrent ? field.value : draft.text;
+    const format = documentFormat(isCurrent ? state.active : draft);
     const updatedAt = unsaved ? now : draft.updatedAt;
     return {
       id: draft.id,
-      name: draftListName({ title: isCurrent ? displayTitle : draft.title, text, format: documentFormat(isCurrent ? state.active : draft) }),
-      preview: draftTextPreview(text, 120),
+      name: draftListName({ title: isCurrent ? displayTitle : draft.title, text, format }),
+      preview: draftTextPreview(text, 120, format),
       edited: draftEditedLabel(updatedAt, now),
       editedTitle: Number.isFinite(updatedAt) && updatedAt > 0 ? new Date(updatedAt).toLocaleString() : '',
       current: isCurrent,
