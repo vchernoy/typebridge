@@ -49,6 +49,21 @@ test('sets up encryption, locks, and unlocks with the recovery code', async ({ p
   await expect(group(page).locator('#account-summary')).toHaveText('Not signed in.');
 });
 
+test('locks as soon as the page wakes after a sleep longer than an hour (#620)', async ({ page, context }) => {
+  await page.clock.install();
+  await serveAccount(context);
+  await signIn(page);
+  await setUp(page);
+  const wake = () => page.evaluate(() => void window.dispatchEvent(new Event('pageshow')));
+  await wake();
+  await expect(group(page).locator('#account-summary')).toHaveText('Unlocked on this page. Unlock methods: Recovery code.');
+  // The clock moves on but no timer fires, as while a device sleeps.
+  await page.clock.setSystemTime(Date.now() + 9 * 60 * 60 * 1000);
+  await wake();
+  await expect(group(page).locator('#account-status')).toHaveText('Locked after an hour without account use.');
+  await expect(group(page).locator('#account-summary')).toHaveText('Signed in. Encryption is locked on this page.');
+});
+
 test('adds, uses and removes a passphrase, and replaces the recovery code', async ({ page, context }) => {
   await serveAccount(context);
   await signIn(page);
