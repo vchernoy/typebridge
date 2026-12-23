@@ -27,7 +27,9 @@ let sharing = false;
 const shareButton = document.querySelector<HTMLButtonElement>('#read-share')!;
 let focusInputReset: string | undefined;
 const shortLinkAccount = readerShortLinkAccount();
-function stopLive(): void { readyToShare = false; shareButton.hidden = true; document.querySelector('#reader-input-state')?.setAttribute('hidden', ''); viewGeneration++; inputs?.destroy(); inputs = undefined; live?.destroy(); live = undefined; }
+/** Until the document is ready, Share keeps its place unseen, so Edit does not move under a click (#601). */
+function setReadyToShare(ready: boolean): void { readyToShare = ready; shareButton.hidden = false; shareButton.toggleAttribute('data-pending', !ready); }
+function stopLive(): void { setReadyToShare(false); document.querySelector('#reader-input-state')?.setAttribute('hidden', ''); viewGeneration++; inputs?.destroy(); inputs = undefined; live?.destroy(); live = undefined; }
 
 const title = document.querySelector<HTMLElement>('#read-title')!;
 const notice = document.querySelector<HTMLElement>('#read-notice')!;
@@ -60,6 +62,7 @@ function showFailure(reason: DecodeFailure): void {
   notice.hidden = true;
   notice.textContent = '';
   editCopy.hidden = true;
+  shareButton.hidden = true;
 }
 
 function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Promise<void>): void {
@@ -76,7 +79,7 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
     const rendered = view === 'rendered';
     body.className = rendered ? 'active-reading' : 'read-text';
     document.querySelector<HTMLElement>('#reader-input-state')!.hidden = true;
-    if (!rendered) { body.textContent = shared.text; readyToShare = true; shareButton.hidden = false; return; }
+    if (!rendered) { body.textContent = shared.text; setReadyToShare(true); return; }
     body.textContent = 'Rendering…';
     try {
       const { renderDocument } = await import('../view/active-renderer');
@@ -97,7 +100,7 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
       attachment.bind(mounted);
       title.hidden = suppliesPageHeading(stage.querySelector(':scope > .active-doc > :first-child'));
       stage.style.removeProperty('visibility');
-      readyToShare = true; shareButton.hidden = false;
+      setReadyToShare(true);
       if (focusInputReset === location.hash && document.activeElement === document.body) document.querySelector<HTMLButtonElement>('#reader-input-reset')!.focus({ preventScroll: true });
       focusInputReset = undefined;
     } catch {
@@ -107,7 +110,7 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
         body.className = 'read-text';
         title.hidden = false;
         body.textContent = shared.text;
-        readyToShare = true; shareButton.hidden = false;
+        setReadyToShare(true);
         notice.textContent = 'Could not render this document. Showing its text as written.';
         notice.hidden = false;
       }

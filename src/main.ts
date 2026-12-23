@@ -1363,10 +1363,7 @@ if (embedded) {
     setFocusMode: applyFocusModeOnly,
     getTitle: () => draftTitle.value.trim() || UNTITLED_TITLE,
     setTitle, commitTitle, applyTitleEdit, openFind,
-    toggleTransliteration: () => {
-      enabled.checked = !enabled.checked;
-      enabled.dispatchEvent(new Event('change', { bubbles: true }));
-    },
+    toggleOnShortcut: typingSettings.toggleOnShortcut,
   });
   // Catch prefs the host broadcast before this iframe finished booting.
   syncAutosaveCheckboxFromStorage();
