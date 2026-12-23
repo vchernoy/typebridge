@@ -6,6 +6,7 @@
  *   DELETE /api/v1/s/<id>   X-Delete-Token: <token>          → 204
  *   PATCH  /api/v1/s/<id>?expires=<days>|never  owner only   → 200 {expiresAt}
  *   PUT    /api/v1/s/<id>/preview-image   X-Delete-Token     body: 1200×630 PNG → 204   (#514)
+ *   DELETE /api/v1/s/<id>/preview   X-Delete-Token           → 204, the link itself stays   (#514)
  *   GET    /p/<id>                                           → 200 HTML link-preview page (#514)
  *   GET    /p/<id>/og.png                                    → 200 the preview image, or 302 the generic one
  *   GET    /api/v1/me      Authorization: Bearer <session JWT>
@@ -319,14 +320,29 @@ async function read(deps: Deps, request: Request, id: string): Promise<Response>
   return new Response(found.bytes.slice(), { status: 200, headers });
 }
 
-async function remove(deps: Deps, request: Request, id: string): Promise<Response> {
-  const { config } = deps;
+/** Whether the request may delete the link or its preview: with its delete token or the owner key. */
+async function mayDelete(deps: Deps, request: Request, id: string): Promise<boolean> {
   const meta = await deps.store.getMeta(id);
   const token = request.headers.get('X-Delete-Token') ?? '';
-  const allowed = meta !== null && ((token !== '' && sameText(await sha256Hex(token), meta.deleteTokenHash)) || (await isOwnerKey(config, request)));
+  return meta !== null && ((token !== '' && sameText(await sha256Hex(token), meta.deleteTokenHash)) || (await isOwnerKey(deps.config, request)));
+}
+
+async function remove(deps: Deps, request: Request, id: string): Promise<Response> {
+  const { config } = deps;
   // An unknown id and a wrong token look the same, so ids cannot be probed with DELETE.
-  if (!meta || !allowed) return fail(config, request, 403, 'forbidden');
+  if (!(await mayDelete(deps, request, id))) return fail(config, request, 403, 'forbidden');
   await deps.store.delete(id);
+  return new Response(null, { status: 204, headers: corsHeaders(config, request) });
+}
+
+/**
+ * Removes a link's public preview and keeps the link (#514): /p/<id> then shows the generic card
+ * and still opens the document. A link without a preview gets 204 too, so a retry is safe.
+ */
+async function removePreview(deps: Deps, request: Request, id: string): Promise<Response> {
+  const { config } = deps;
+  // The link may also be deleted between the check and the removal; then it is unknown as well.
+  if (!(await mayDelete(deps, request, id)) || !(await deps.store.removePreview(id, deps.now()))) return fail(config, request, 403, 'forbidden');
   return new Response(null, { status: 204, headers: corsHeaders(config, request) });
 }
 
@@ -346,8 +362,8 @@ async function putPreviewImage(deps: Deps, request: Request, id: string): Promis
   const bytes = await readLimited(request, PREVIEW_IMAGE_MAX_BYTES);
   if (bytes === 'too-large') return fail(config, request, 413, 'too_large');
   if (!isPreviewPng(bytes)) return fail(config, request, 400, 'bad_image');
-  // The link may have been deleted, or removed by cleanup, while its image was on the way: then it
-  // gets the same answer as any unknown id.
+  // The link or its preview may have been removed while the image was on the way: then it gets the
+  // same answer as any unknown id.
   if (!(await deps.store.putPreviewImage(id, bytes, deps.now()))) return fail(config, request, 403, 'forbidden');
   return new Response(null, { status: 204, headers: corsHeaders(config, request) });
 }
@@ -448,6 +464,11 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
   if (imageUpload) {
     if (!ID_PATTERN.test(imageUpload[1])) return fail(config, request, 404, 'not_found');
     return request.method === 'PUT' ? putPreviewImage(deps, request, imageUpload[1]) : fail(config, request, 405, 'method_not_allowed');
+  }
+  const previewRemoval = /^\/api\/v1\/s\/([^/]+)\/preview$/.exec(url.pathname);
+  if (previewRemoval) {
+    if (!ID_PATTERN.test(previewRemoval[1])) return fail(config, request, 404, 'not_found');
+    return request.method === 'DELETE' ? removePreview(deps, request, previewRemoval[1]) : fail(config, request, 405, 'method_not_allowed');
   }
   const match = /^\/api\/v1\/s\/([^/]+)$/.exec(url.pathname);
   if (match) {

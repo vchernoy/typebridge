@@ -11,6 +11,7 @@ The Cloudflare free plan is enough: Workers, D1 (the metadata table), R2 (the en
 | `POST /api/v1/s?expires=<days>\|never`, body: the encrypted blob | anyone; `never` and other day counts only for the owner (owner key, or a signed-in user on the owner plan) | `201 {id, deleteToken, expiresAt}` |
 | `GET /api/v1/s/<id>` | anyone with the id | `200` with the blob; `404` unknown; `410` expired |
 | `DELETE /api/v1/s/<id>` with `X-Delete-Token` | the creator, or the owner key | `204`; `403` otherwise |
+| `DELETE /api/v1/s/<id>/preview` with `X-Delete-Token` | the creator, or the owner key | `204`, also when there is no preview; the link keeps working; `403` otherwise |
 | `PATCH /api/v1/s/<id>?expires=<days>\|never` | the owner only (owner key, or a signed-in user on the owner plan) | `200 {expiresAt}` |
 
 - **Expiry.** Each blob gets a fixed expiry when it is created, and changing the settings later never changes existing blobs.
@@ -80,6 +81,8 @@ Once the API answers, the app's Short link action is enabled by building with `V
 - **Link previews (#514).** Apply `server/migrations/0003_link_previews.sql` with the `d1 migrations apply` command from step 3, then `npx wrangler@4 deploy`, **before** the site build that offers *Show title in link previews* goes live. Links without a preview work either way; one with a preview fails to upload until the columns exist. The Worker then also answers `GET https://api.typebridge.net/p/<id>` with the preview page.
 - **Link preview cards (#514 step 2).** No migration: the card image goes to R2 as `p/<id>.png`. Deploy the Worker (`npx wrangler@4 deploy`) before the site build that uploads cards. Until then the upload fails quietly and sites show the generic image.
 - **Preview cards of deleted links (#514).** Deploy the Worker (`npx wrangler@4 deploy`); no migration or new binding. A card upload that is still running when its link is deleted or expires no longer leaves the image behind: the upload removes it, and the hourly cleanup removes it if the upload was cut off. Unfinished uploads are recorded in the `account_orphans` table that migration `0002_accounts.sql` created. Images left behind before this deploy are not found by the cleanup. `GET /p/<id>/og.png` never serves them, because their link is gone; to remove them, delete the `p/<id>.png` objects in the R2 bucket whose id has no row in `blobs`.
+- **Removing a preview (#514).** Deploy the Worker (`npx wrangler@4 deploy`) before the site build whose Settings → Short links offers **Remove preview**; no migration or new binding. With an older Worker the button only reports that the preview could not be removed, and an older site does not use the new route. If R2 cannot delete the card image, the preview is still gone from `/p/<id>`, and the hourly cleanup deletes the image later (from the `account_orphans` table, like unfinished uploads).
+- **Taking down a reported preview.** `curl -X DELETE -H "Authorization: Bearer <owner key>" https://api.typebridge.net/api/v1/s/<id>/preview` removes the public title, description and image, and keeps the link.
 - **Taking down a reported link.** `curl -X DELETE -H "Authorization: Bearer <owner key>" https://api.typebridge.net/api/v1/s/<id>`.
 
 ## Sign-in (optional, #435)
