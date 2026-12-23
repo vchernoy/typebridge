@@ -1,11 +1,77 @@
 /** Label and naming helpers for the Documents list (pure; no DOM). */
 import { UNTITLED_TITLE } from './drafts';
 
-/** Short single-line preview of document body for the list (#175 step 8). */
-export function draftTextPreview(text: string, max = 48): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  if (!flat) return '';
+/** Preview reads at most this much Markdown source, so a multi-megabyte document costs no more. */
+const PREVIEW_SOURCE_MAX = 20_000;
+
+/** Whitespace-separated words of `text` joined by one space; stops soon after `max` characters. */
+function flatText(text: string, max: number): string {
+  let flat = '';
+  for (const [word] of text.matchAll(/\S+/g)) {
+    flat += flat ? ` ${word}` : word;
+    if (flat.length > max) break;
+  }
+  return flat;
+}
+
+/**
+ * Short single-line preview of document body for the list (#175 step 8). Markdown is shown as
+ * the text a reader sees, without its markers (#459); a document with nothing but code shows it.
+ */
+export function draftTextPreview(text: string, max = 48, format?: string): string {
+  const flat = (format === 'markdown' && markdownPreviewText(text, max)) || flatText(text, max);
   return flat.length <= max ? flat : `${flat.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
+}
+
+function markdownPreviewText(text: string, max: number): string {
+  let source = '';
+  for (const line of markdownTextLines(text.slice(0, PREVIEW_SOURCE_MAX))) {
+    // Heading markers, a hard break's backslash, table cell borders and the table's rule line.
+    let body = line.replace(/\s+/g, ' ').replace(/\\$/, '');
+    if (/^#{1,6}( |$)/.test(body)) body = body.replace(/^#+ ?/, '').replace(/(?:^| )#+$/, '');
+    if (body.startsWith('|')) body = /^[\s|:-]*$/.test(body) ? '' : body.replace(/(^|[^\\])\|/g, '$1 ');
+    if (body) source += source ? ` ${body}` : body;
+    // Markers take room too: read well past what is shown.
+    if (source.length > max * 8) break;
+  }
+  return withoutInlineMarkdown(source);
+}
+
+/** Emphasis markers in the order they are removed; `_` inside a word (snake_case) stays. */
+const EMPHASIS: readonly (readonly [RegExp, string])[] = [
+  [/\*\*\*(?=[^\s*])(.*?[^\s*])\*\*\*/g, '$1'],
+  [/\*\*(?=[^\s*])(.*?[^\s*])\*\*/g, '$1'],
+  [/\*(?=[^\s*])(.*?[^\s*])\*/g, '$1'],
+  [/(^|[^\p{L}\p{N}_])(_{1,3})(?=[^\s_])(.*?[^\s_])\2(?![\p{L}\p{N}_])/gu, '$1$3'],
+  [/~~(?=[^\s~])(.*?[^\s~])~~/g, '$1'],
+];
+
+/** Markdown text without its inline markers, links as their text: enough for a preview, not a parser. */
+function withoutInlineMarkdown(source: string): string {
+  // Code spans and escaped characters are literal: hold them in private-use characters meanwhile.
+  const literals: string[] = [];
+  let text = source.replace(/\\([!-/:-@[-`{-~])|(`+)([^`]|[^`].*?[^`])\2(?!`)|[\uE000-\uF8FF]/g, (match, escaped?: string, _ticks?: string, code?: string) => {
+    if (literals.length > 0xF8FF - 0xE000) return match;
+    literals.push(escaped ?? code?.trim() ?? match);
+    return String.fromCharCode(0xE000 + literals.length - 1);
+  });
+  text = text
+    .replace(/<!--.*?-->/g, '')
+    .replace(/<((?:https?|mailto):[^<>\s]*)>/gi, '$1')
+    .replace(/<\/?[a-z][^<>]*>/gi, '')
+    // An ActiveMD control or `{{value}}` shows a number in Preview, not the name written here.
+    .replace(/(^|[^:\w]):[a-z][a-z-]*(?:\[(?:[^[\]]|\[[^[\]]*\])*\](?:\{[^{}]*\})?|\{[^{}]*\})/gi, '$1…')
+    .replace(/\{\{[^{}]*\}\}/g, '…')
+    .replace(/…(?: …)+/g, '…')
+    // Images first, so a linked image gives its alternative text. A long address may be cut off.
+    .replace(/!\[([^[\]]*)\]\((?:[^()]*(?:\([^()]*\)[^()]*)*\)|[^\s()]*$)/g, '$1')
+    .replace(/\[([^[\]]*)\]\((?:[^()]*(?:\([^()]*\)[^()]*)*\)|[^\s()]*$)/g, '$1')
+    // The preview shows only the start; long text would make unpaired emphasis slow to rule out.
+    .slice(0, 1000);
+  for (const [marker, content] of EMPHASIS) text = text.replace(marker, content);
+  return text
+    .replace(/[\uE000-\uF8FF]/g, mark => literals[mark.charCodeAt(0) - 0xE000] ?? mark)
+    .replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -71,12 +137,11 @@ export function firstMarkdownHeading(text: string): string {
 }
 
 /**
- * First line of Markdown text that reads as text, like a word processor naming an untitled
- * document. Skips front matter, fenced code, HTML comments, `<tag>` lines, ActiveMD `::`
- * directives and lines of only `=`, `-`, `*` or `_` (setext underlines and rules), and drops
- * leading `>` and list markers. A setext heading (`Title` over `===`) gives its own text. '' when none.
+ * Lines of Markdown text that read as text. Skips front matter, fenced code, `$$` math blocks,
+ * HTML comments, `<tag>` lines, ActiveMD `::` directives and lines of only `=`, `-`, `*` or `_`
+ * (setext underlines and rules), and drops leading `>` and list markers.
  */
-export function firstMarkdownTextLine(text: string): string {
+function* markdownTextLines(text: string): Generator<string> {
   const lines = text.split(/\r\n|\r|\n/);
   let i = 0;
   if (/^---\s*$/.test(lines[0] ?? '')) {
@@ -85,6 +150,7 @@ export function firstMarkdownTextLine(text: string): string {
   }
   let fence = '';
   let comment = false;
+  let math = false;
   for (; i < lines.length; i++) {
     const line = lines[i]!;
     // Inside a comment, backticks are comment text; inside a code fence, `<!--` is code.
@@ -99,11 +165,29 @@ export function firstMarkdownTextLine(text: string): string {
       continue;
     }
     if (fence) continue;
+    if (math) {
+      math = !/\$\$\s*$/.test(line);
+      continue;
+    }
+    // `$$` alone or before TeX opens a block; `$$ x $$` is all of one; `$$x$$ text` is a line of text.
+    const opening = /^\s*\$\$(?!.*\$\$)/.test(line);
+    if (opening || /^\s*\$\$.*\$\$\s*$/.test(line)) {
+      math = opening;
+      continue;
+    }
     if (/^\s*(<\/?[A-Za-z][^>]*>\s*)+$/.test(line) || /^\s*::/.test(line)) continue;
     if (/^\s*([=\-*_]\s*)+$/.test(line)) continue;
     const body = line.replace(/^\s*(>\s*)*([-*+]\s+|\d{1,9}[.)]\s+)?(\[[ xX]\]\s+)?/, '').trim();
-    if (body) return body;
+    if (body) yield body;
   }
+}
+
+/**
+ * First line of Markdown text that reads as text, like a word processor naming an untitled
+ * document. A setext heading (`Title` over `===`) gives its own text. '' when none.
+ */
+export function firstMarkdownTextLine(text: string): string {
+  for (const line of markdownTextLines(text)) return line;
   return '';
 }
 
@@ -159,4 +243,32 @@ export function draftMatchesQuery(params: {
   return params.title.toLowerCase().includes(q)
     || (params.name ?? '').toLowerCase().includes(q)
     || params.text.toLowerCase().includes(q);
+}
+
+/** Comparable form of a name or typed text for typeahead: case and Unicode form do not matter. */
+function typeaheadKey(text: string): string {
+  return text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trimStart();
+}
+
+/**
+ * Typeahead in the Documents listbox (#459, WAI-ARIA listbox pattern): index of the row whose
+ * shown name starts with what was typed, searching on from `active` and wrapping; -1 when none.
+ * The first letter moves past the active row, more letters may keep it, and one letter typed
+ * again and again steps through the names that start with it.
+ */
+export function typeaheadIndex(names: readonly string[], typed: string, active: number): number {
+  const query = typeaheadKey(typed);
+  if (!query) return -1;
+  const keys = names.map(typeaheadKey);
+  const find = (prefix: string, start: number): number => {
+    for (let step = 0; step < keys.length; step++) {
+      const index = (start + step) % keys.length;
+      if (keys[index]!.startsWith(prefix)) return index;
+    }
+    return -1;
+  };
+  const letters = [...query];
+  if (letters.length === 1) return find(query, active + 1);
+  const found = find(query, Math.max(0, active));
+  return found < 0 && letters.every(letter => letter === letters[0]) ? find(letters[0]!, active + 1) : found;
 }

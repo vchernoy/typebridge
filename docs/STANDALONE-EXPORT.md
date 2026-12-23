@@ -3,8 +3,32 @@
 **In the editor:** Documents → **Export… → Interactive HTML** downloads one
 self-contained `<title>.html` file. It opens from disk in any modern browser,
 works offline, and keeps the document's controls, calculations and math live.
-Readers start from the calc defaults: values entered in Preview are not included
-(the maintainer-approved first policy; a snapshot option can follow later).
+Readers start from the author's values (the calc defaults) unless you choose otherwise.
+
+**Author's values or current values.** When the document has inputs or a quiz attempt,
+export asks what the file starts with. **Author's values** is the default. **Current
+values** adds the values accepted in Preview, and the current quiz answers and results
+with them. The dialog says what the file will contain; **Included parameters** lists the
+names and values. The rules are those of **Include current parameters** in
+[Share](SHARING.md#shared-reader-inputs-324):
+
+- Values are captured when you choose Interactive HTML, for the exact source shown,
+  including in a private session or after returning to Edit. If Preview has not loaded
+  them, only the author's values can be chosen, and the dialog says to open Preview first.
+- **Reset inputs** in the file returns to the author's values and starts quizzes over.
+- Anyone with the file can read the included values, text fields too.
+- A document with nothing to choose is exported in one step.
+
+The values travel in the file's data slot as the same bounded snapshot a link carries
+(`inputs`, with an optional `quiz`), and are checked when exporting and again when the
+file is opened. If they fail that check, the file opens with the author's values and a
+notice. Files without `inputs`, including all earlier exports, open as before.
+
+A viewer that reads `inputs` marks its template with
+`<meta name="typebridge-standalone-inputs" content="1">`. If the cached template lacks
+the marker, the editor discards it and downloads the published one before exporting
+current values. If that is also too old, it says so and downloads nothing. The author's
+values work with either template.
 
 How it is published: `npm run build` first runs `scripts/build-standalone.mjs`,
 then the normal Vite build emits its viewer template as `/standalone-template.html`
@@ -112,7 +136,7 @@ benchmark: elapsed time includes file navigation/rendering and test-driver overh
 heap readings are browser estimates, not process RSS or incremental document cost.
 No comparison, mobile performance or assistive-technology claim is made.
 
-POC exports **source/default values**, not current reader input snapshots or editor
+Exports hold the source and, on request, a snapshot of current values; no other editor
 state. The existing source, local sidecars and share codec are unchanged. Reset
 restores calc defaults; closing/reopening an export does not persist reader changes.
 Hidden branches and calc definitions remain in the embedded source; hiding content
@@ -126,5 +150,5 @@ are not silently bundled.
 The prototype shipped in [#387](https://github.com/vchernoy/typebridge/pull/387).
 [#399](https://github.com/vchernoy/typebridge/pull/399) added the editor export
 and publishes its viewer template through the checked Pages deployment described
-above. Exporting current input values and real-device checks remain open in
+above. Current values became a choice later; real-device checks remain open in
 [#386](https://github.com/vchernoy/typebridge/issues/386).

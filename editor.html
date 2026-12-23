@@ -148,8 +148,7 @@
                   <button id="new-from-template" type="button">From template or example…</button>
                   <button id="import-draft" type="button">Import…</button>
                 </div>
-                <div id="doc-group-export" class="doc-group" role="group" aria-labelledby="doc-group-export-title">
-                  <h3 id="doc-group-export-title" class="doc-group-title">Export</h3>
+                <div id="doc-group-export" class="doc-group">
                   <button
                     id="export-open"
                     class="doc-submenu-toggle"
@@ -164,7 +163,12 @@
                     <button id="export-txt" type="button" role="menuitem">TXT</button>
                     <button id="export-md" type="button" role="menuitem">Markdown</button>
                     <button id="export-json" type="button" role="menuitem">JSON</button>
-                    <button id="export-html" type="button" role="menuitem">Interactive HTML</button>
+                    <button id="export-html" type="button" role="menuitem" aria-describedby="export-html-note">
+                      Interactive HTML
+                    </button>
+                    <div id="export-html-note" class="doc-action-reason">
+                      One file with live controls that opens offline. Nothing is uploaded.
+                    </div>
                   </div>
                 </div>
                 <div id="doc-group-shared" class="doc-group" role="group" aria-labelledby="doc-group-shared-title">

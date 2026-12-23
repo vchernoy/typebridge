@@ -11,11 +11,15 @@ try {
   if (value.format === 'plain') {
     const pre = document.createElement('pre'); pre.textContent = value.text; root.append(pre);
   } else {
-    const live = renderDocument(root, value.text, navigator.language);
+    // Included current values (#386) are only the starting point: Reset returns to the author's defaults.
+    const live = renderDocument(root, value.text, navigator.language, value.inputs ? new Map(value.inputs.values) : undefined, value.quiz);
     const reset = document.querySelector<HTMLButtonElement>('#reset')!;
     reset.hidden = false; reset.addEventListener('click', () => live.resetInputs());
     window.addEventListener('pagehide', event => { if (!event.persisted) live.destroy(); });
-    if (live.messages.length) status.textContent = 'Some source expressions have rendering problems.';
+    const notices = [];
+    if (value.inputsRejected) notices.push('The values saved in this file could not be read. It starts with the author’s values.');
+    if (live.messages.length) notices.push('Some source expressions have rendering problems.');
+    status.textContent = notices.join(' ');
   }
   keepShareFragment(root);
   for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href]:not([href^="#"])')) {

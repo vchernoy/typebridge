@@ -224,6 +224,112 @@ test('arrow keys move the highlight without opening; Enter opens and returns to 
   await expect(page.locator('#doc-menu')).toBeHidden();
 });
 
+test('a Markdown preview has no markers; plain text and search keep them', async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await page.locator('#draft-title').fill('Правила');
+  const text = '# ActivePress: **rules**\n\nSee [the docs](https://a.example/guide).';
+  const id = await saveText(page, text);
+  await openDocuments(page);
+  const preview = documentRow(page, id).locator('.doc-row-preview');
+  await expect(preview).toHaveText('# ActivePress: **rules** See [the docs](https://a.example/guide).');
+  await page.locator('#document-format').selectOption('markdown');
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await page.keyboard.press('Escape');
+  await openDocuments(page);
+  await expect(preview).toHaveText('ActivePress: rules See the docs.');
+  await expect(documentRow(page, id)).toHaveAttribute('aria-label', /^Правила, ActivePress: rules See the docs\., edited /);
+  // Search looks in the raw text, and the text itself is unchanged.
+  await page.getByRole('searchbox', { name: 'Search documents' }).fill('](https://a.example');
+  await expect(documentRow(page, id)).toBeVisible();
+  await expect(page.locator('#editor')).toHaveValue(text);
+});
+
+test('typing letters in the list jumps to a row by its name', async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  const ids: Record<string, string> = {};
+  for (const [i, name] of ['Арбуз', 'New York', 'Анна', 'Notes'].entries()) {
+    if (i > 0) {
+      await documentAction(page, '#new-draft');
+      await expect(page.locator('#editor')).toHaveValue('');
+    }
+    await page.locator('#draft-title').fill(name);
+    ids[name] = await saveText(page, `текст ${i}`);
+  }
+  // Most recent first: Notes, Анна, New York, Арбуз.
+  await openDocuments(page);
+  const list = page.locator('#drafts');
+  const active = (name: string) => expect(documentRow(page, ids[name]!)).toHaveAttribute('data-active', 'true');
+  await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
+  await expect(list).toBeFocused();
+  await active('Notes');
+
+  // One letter moves on from the current row; the same letter again wraps around.
+  await page.keyboard.press('n');
+  await active('New York');
+  await expect(list).toHaveAttribute('aria-activedescendant', (await documentRow(page, ids['New York']!).getAttribute('id'))!);
+  await page.keyboard.press('n');
+  await active('Notes');
+  // Arrow keys end the word, so the next letters start a new one. Space is a letter in it.
+  await page.keyboard.press('End');
+  await active('Арбуз');
+  await page.keyboard.type('new y');
+  await active('New York');
+  await expect(page.locator('#doc-menu')).toBeVisible();
+  await expect(page.locator('#editor')).toHaveValue('текст 3');
+
+  // Cyrillic letters (Playwright has no Cyrillic layout, so send the key events they make).
+  const typeCyrillic = (letters: string) => list.evaluate((element, keys) => {
+    for (const key of keys) element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  }, [...letters]);
+  await page.keyboard.press('Home');
+  await typeCyrillic('ар');
+  await active('Арбуз');
+  await page.keyboard.press('Home');
+  await typeCyrillic('а');
+  await active('Анна');
+
+  // With no word in progress, Space opens the highlighted row.
+  await page.keyboard.press('ArrowDown');
+  await active('New York');
+  await page.keyboard.press(' ');
+  await expect(page.locator('#editor')).toHaveValue('текст 1');
+  await expect(page.locator('#doc-menu')).toBeHidden();
+});
+
+test('after a pause typeahead starts a new word, and Space opens again', async ({ page }) => {
+  const { second } = await twoDocuments(page);
+  await page.locator('#draft-title').fill('Beta plan');
+  await documentAction(page, '#new-draft');
+  await expect(page.locator('#editor')).toHaveValue('');
+  await page.locator('#draft-title').fill('Alpha');
+  await saveText(page, 'alpha text');
+  await openDocuments(page);
+  const list = page.locator('#drafts');
+  await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
+  await expect(list).toBeFocused();
+  // Set the times instead of waiting: the pause is measured between key events.
+  await list.evaluate(element => {
+    const press = (key: string, at: number): void => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'timeStamp', { value: at });
+      element.dispatchEvent(event);
+    };
+    press('a', 10_000);
+    press('b', 11_500);
+  });
+  await expect(documentRow(page, second)).toHaveAttribute('data-active', 'true');
+  await expect(page.locator('#doc-menu')).toBeVisible();
+  await list.evaluate(element => {
+    const event = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'timeStamp', { value: 13_000 });
+    element.dispatchEvent(event);
+  });
+  await expect(page.locator('#editor')).toHaveValue('второй текст');
+  await expect(page.locator('#doc-menu')).toBeHidden();
+});
+
 test('a typed search highlights the first match for ↓ and Enter', async ({ page }) => {
   const { first } = await twoDocuments(page);
   await openDocuments(page);
