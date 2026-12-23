@@ -5,7 +5,7 @@
  */
 import { readActiveDraftId } from '../editor/drafts';
 import { getStoredDraft, listStoredDrafts, openDraftDatabase, type StoredDraft } from '../editor/indexeddb';
-import { STORAGE_UNAVAILABLE } from '../editor/status';
+import { STORAGE_SLOW, STORAGE_UNAVAILABLE } from '../editor/status';
 import type { StatusLine } from '../ui/status-line';
 import type { EditAccess } from './documents';
 import type { EditorState } from './editor-state';
@@ -100,8 +100,14 @@ export async function initializeDrafts(state: EditorState, status: StatusLine, d
   let shown = false;
   let bootAccess: EditAccess | undefined;
   try {
-    bootDb = await openDraftDatabase(deps.onDatabaseUpgrade);
+    let slow = false;
+    bootDb = await openDraftDatabase(deps.onDatabaseUpgrade, () => {
+      if (!storageCurrent()) return;
+      slow = true;
+      status.setSaveStatus(STORAGE_SLOW);
+    });
     requireCurrentStorage();
+    if (slow && status.message().primary === STORAGE_SLOW) status.setSaveStatus('');
     state.db = bootDb;
     const drafts = await listStoredDrafts(bootDb);
     requireCurrentStorage();

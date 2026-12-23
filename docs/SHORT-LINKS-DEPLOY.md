@@ -11,6 +11,7 @@ The Cloudflare free plan is enough: Workers, D1 (the metadata table), R2 (the en
 | `POST /api/v1/s?expires=<days>\|never`, body: the encrypted blob | anyone; `never` and other day counts only for the owner (owner key, or a signed-in user on the owner plan) | `201 {id, deleteToken, expiresAt}` |
 | `GET /api/v1/s/<id>` | anyone with the id | `200` with the blob; `404` unknown; `410` expired |
 | `DELETE /api/v1/s/<id>` with `X-Delete-Token` | the creator, or the owner key | `204`; `403` otherwise |
+| `DELETE /api/v1/s/<id>/preview` with `X-Delete-Token` | the creator, or the owner key | `204`, also when there is no preview; the link keeps working; `403` otherwise |
 | `PATCH /api/v1/s/<id>?expires=<days>\|never` | the owner only (owner key, or a signed-in user on the owner plan) | `200 {expiresAt}` |
 
 - **Expiry.** Each blob gets a fixed expiry when it is created, and changing the settings later never changes existing blobs.
@@ -80,6 +81,8 @@ Once the API answers, the app's Short link action is enabled by building with `V
 - **Link previews (#514).** Apply `server/migrations/0003_link_previews.sql` with the `d1 migrations apply` command from step 3, then `npx wrangler@4 deploy`, **before** the site build that offers *Show title in link previews* goes live. Links without a preview work either way; one with a preview fails to upload until the columns exist. The Worker then also answers `GET https://api.typebridge.net/p/<id>` with the preview page.
 - **Link preview cards (#514 step 2).** No migration: the card image goes to R2 as `p/<id>.png`. Deploy the Worker (`npx wrangler@4 deploy`) before the site build that uploads cards. Until then the upload fails quietly and sites show the generic image.
 - **Preview cards of deleted links (#514).** Deploy the Worker (`npx wrangler@4 deploy`); no migration or new binding. A card upload that is still running when its link is deleted or expires no longer leaves the image behind: the upload removes it, and the hourly cleanup removes it if the upload was cut off. Unfinished uploads are recorded in the `account_orphans` table that migration `0002_accounts.sql` created. Images left behind before this deploy are not found by the cleanup. `GET /p/<id>/og.png` never serves them, because their link is gone; to remove them, delete the `p/<id>.png` objects in the R2 bucket whose id has no row in `blobs`.
+- **Removing a preview (#514).** Deploy the Worker (`npx wrangler@4 deploy`) before the site build whose Settings → Short links offers **Remove preview**; no migration or new binding. With an older Worker the button only reports that the preview could not be removed, and an older site does not use the new route. If R2 cannot delete the card image, the preview is still gone from `/p/<id>`, and the hourly cleanup deletes the image later (from the `account_orphans` table, like unfinished uploads).
+- **Taking down a reported preview.** `curl -X DELETE -H "Authorization: Bearer <owner key>" https://api.typebridge.net/api/v1/s/<id>/preview` removes the public title, description and image, and keeps the link.
 - **Taking down a reported link.** `curl -X DELETE -H "Authorization: Bearer <owner key>" https://api.typebridge.net/api/v1/s/<id>`.
 
 ## Sign-in (optional, #435)
@@ -125,14 +128,18 @@ With sign-in on, invited users can also keep encrypted documents under `/api/v1/
 
 - `ACCOUNT_QUOTA_BYTES`: the stored bytes allowed per user (default 10 MB).
 - `ACCOUNT_MAX_DOC_BYTES`: the largest single document (default 4 MB).
-- `ACCOUNT_DOCUMENT_LIMIT`: how many documents a user may have, deleted ones included (default 2,000). See below.
+- `ACCOUNT_DOCUMENT_LIMIT`: how many documents a user may have at once (default 2,000). Deleting one makes room for another. See below.
 - `ACCOUNT_UNLIMITED_USERS`: comma-separated user ids on the owner plan: no quota, document limit or account rate limit, and short links of any expiry while signed in. Usually only your own.
 
 The tables come from `server/migrations/0002_accounts.sql`; run the `d1 migrations apply` command from step 3 again after updating. Writes are compare-and-set on a revision number, so two devices never silently overwrite each other: a stale write gets `409 {error: "conflict", revision}`. A save always writes revision `base + 1`, the revision the browser sealed it for; a deleted document is created again from the revision it was deleted at, which a conflict names as `deletedRevision`. Wrapped master keys work the same way: each carries the browser's random id for the master key, every unlock method of a user must wrap the same key (so a replacement cannot switch keys), and replacing one is compare-and-set on its version, so two devices setting up an account at once cannot leave wrappers of different keys. The quota is checked in the same statement as the write, so two saves at once cannot pass it together. An R2 object a document no longer needs is recorded until R2 confirms its removal, and the hourly cleanup retries failed deletes.
 
 **Limits per user ([#448](https://github.com/vchernoy/typebridge/issues/448)).**
 
-- **Documents.** The server keeps the last revision of every deleted document, so a device that still holds the old one cannot overwrite a new one. Those records are never removed, so they count toward `ACCOUNT_DOCUMENT_LIMIT` together with the live documents, and deleting a document does not make room for a new one. At the limit a new document gets `403 {error: "document_limit", documentLimit}`. Documents already in the account can still be read, saved, deleted and created again, also when the limit is lowered below what someone already has. The check is part of the same statement as the write.
+- **Documents.** The server keeps the last revision of every deleted document, so a device that still holds the old one cannot overwrite a new one. Those records are never removed. Two limits follow from that:
+  - **Live documents:** at most `ACCOUNT_DOCUMENT_LIMIT`. Deleting one makes room for one ([#593](https://github.com/vchernoy/typebridge/issues/593)). Creating a deleted document again needs room like a new one.
+  - **Live and deleted together:** at most five times that, so that creating and deleting in a loop cannot fill the database. Deleting does not help there, but a deleted document can still be created again.
+
+  At a limit the save gets `403 {error: "document_limit", documentLimit}`; for the second limit `documentLimit` is the larger number and the answer also has `deletedIncluded: true`. Documents in the account can still be read, saved and deleted, also when the limit is lowered below what someone already has. Both checks are part of the same statement as the write.
 - **Requests.** `ACCOUNT_LIMITER` in `wrangler.toml` allows 60 account requests a minute per signed-in user, counted by user id, not IP address; more get `429 {error: "rate_limited"}`. Cloudflare counts per location and approximately. `GET /api/v1/me` is not counted.
 - **Deploying them.** Run `npx wrangler@4 deploy` with the updated `wrangler.toml`; that also creates the rate-limit binding. There is no migration. Without the binding, account requests are not limited; without the variable, the document limit is the default. The Worker and the site can be updated in either order: an older site shows its general "could not be reached" message for the new errors.
 

@@ -10,6 +10,7 @@
 import {
   HANDOFF_CHANNEL,
   HANDOFF_CONFIRM_TIMEOUT_MS,
+  HANDOFF_SAVING_WAIT_MS,
   HANDOFF_YIELD_TIMEOUT_MS,
   bufferInsertFromBeforeInput,
   bufferInsertFromKeyboard,
@@ -40,6 +41,8 @@ export type FocusHandoffDeps = {
   isComposing: () => boolean;
   isTransitioning: () => boolean;
   isSaving: () => boolean;
+  /** Resolves once the save that is running now, if any, has finished. */
+  saveSettled: () => Promise<void>;
   saveFailed: () => boolean;
   isDirty: () => boolean;
   autosaveOn: () => boolean;
@@ -177,6 +180,8 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
   let parkedRequestId = '';
   let parkedDocumentId = '';
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Owner-side requests still being answered; the requester can cancel them until they are parked. */
+  const answering = new Set<{ requestId: string; cancelled: boolean }>();
 
   const ignoresHandoffRequests = (): boolean =>
     !!testKnob('__typebridgeIgnoreHandoffRequests');
@@ -215,7 +220,21 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     for (const item of items) replayBufferedInsert(deps.field, item);
   };
 
+  /**
+   * Let a running save finish instead of refusing the request, so one click is enough (#501).
+   * The caller checks every gate again.
+   */
+  const waitForSave = async (): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      deps.saveSettled().catch(() => undefined),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, HANDOFF_SAVING_WAIT_MS); }),
+    ]);
+    clearTimeout(timer);
+  };
+
   const confirmParked = (requestId: string, ok: boolean): void => {
+    if (!ok) for (const answer of answering) if (answer.requestId === requestId) answer.cancelled = true;
     if (!parkedRequestId || parkedRequestId !== requestId) return;
     const documentId = parkedDocumentId;
     clearParked();
@@ -446,15 +465,16 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     }, HANDOFF_CONFIRM_TIMEOUT_MS);
   };
 
-  const yieldFor = async (
+  const answerRequest = async (
     request: {
       documentId: string;
       fromInstanceId: string;
       requestId: string;
     },
     allowPrivateTransfer: boolean,
+    answer: { cancelled: boolean },
   ): Promise<SameOriginYieldResult> => {
-    const block = ownerYieldBlock({
+    const yieldBlock = (): HandoffRefuseReason | '' => ownerYieldBlock({
       isOwner: deps.isOwner() && deps.getDocumentId() === request.documentId,
       composing: deps.isComposing(),
       transitioning: deps.isTransitioning(),
@@ -464,21 +484,26 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       autosaveOn: deps.autosaveOn(),
       allowPrivateTransfer,
     });
+    /** Every gate again after a save that began with Autosave on. */
+    const blockAfterSave = (): HandoffRefuseReason | '' => {
+      if (answer.cancelled) return 'busy';
+      // Autosave went off meanwhile: the last save before going private may not have started yet.
+      return yieldBlock() || (deps.autosaveOn() ? '' : 'saving');
+    };
+    let block = yieldBlock();
+    // With Autosave off the save is the last one before going private; that switch must finish first.
+    if (block === 'saving' && deps.autosaveOn()) {
+      await waitForSave();
+      block = blockAfterSave();
+    }
     if (block) return { status: 'refused', reason: block };
 
     if (deps.autosaveOn() && deps.isDirty()) {
       await deps.flushSave();
-      const afterFlush = ownerYieldBlock({
-        isOwner: deps.isOwner() && deps.getDocumentId() === request.documentId,
-        composing: deps.isComposing(),
-        transitioning: deps.isTransitioning(),
-        saving: deps.isSaving(),
-        saveFailed: deps.saveFailed(),
-        dirty: deps.isDirty(),
-        autosaveOn: deps.autosaveOn(),
-        allowPrivateTransfer,
-      });
+      const afterFlush = blockAfterSave();
       if (afterFlush) return { status: 'refused', reason: afterFlush };
+      // Typed after that save: another tab gets no snapshot, so handing over would lose it.
+      if (deps.isDirty() && !allowPrivateTransfer) return { status: 'refused', reason: 'saving' };
     }
 
     // Freeze before capture/release so mid-yield typing cannot miss the snapshot.
@@ -488,6 +513,11 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     const snapshot = allowPrivateTransfer && dirty ? deps.captureSnapshot() : undefined;
     await deps.finishParkRelease();
     beginParked(request.requestId, request.documentId);
+    // Cancelled while the lock was being released: take editing back now, not after the timeout.
+    if (answer.cancelled) {
+      confirmParked(request.requestId, false);
+      return { status: 'refused', reason: 'busy' };
+    }
 
     if (!allowPrivateTransfer) {
       postMeta({
@@ -502,12 +532,25 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     return { status: 'released', snapshot };
   };
 
+  const yieldFor = async (
+    request: {
+      documentId: string;
+      fromInstanceId: string;
+      requestId: string;
+    },
+    allowPrivateTransfer: boolean,
+  ): Promise<SameOriginYieldResult> => {
+    const answer = { requestId: request.requestId, cancelled: false };
+    answering.add(answer);
+    try { return await answerRequest(request, allowPrivateTransfer, answer); } finally { answering.delete(answer); }
+  };
+
   const onChannelMessage = (event: MessageEvent): void => {
     const message = parseHandoffMessage(event.data);
     if (!message) return;
 
     if (message.type === 'handoff-complete') {
-      if (message.documentId === parkedDocumentId) confirmParked(message.requestId, message.ok);
+      if (message.documentId === parkedDocumentId || !message.ok) confirmParked(message.requestId, message.ok);
       return;
     }
 

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
-import { Account } from './account';
+import { Account, AccountLockedError, IDLE_LOCK_MS } from './account';
+import { accountDocuments } from './documents';
 import { WrongKeyError } from './keys';
 import { AlreadySetUpError } from './session';
 import { createSignIn, type SignInProvider } from './sign-in';
@@ -232,5 +233,104 @@ describe('page account (#435)', () => {
     expect(await provider.token()).toBeNull();
     const failing = createSignIn('test:https://signin.test/token', async () => new Response('', { status: 500 }))!;
     expect(await failing.signIn()).toBe(false);
+  });
+});
+
+describe('locking after an hour without account use (#448)', () => {
+  beforeEach(() => void vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setTimeout', 'clearTimeout'] }));
+  afterEach(() => void vi.useRealTimers());
+  const content = { title: 'T', text: 'text', format: 'plain' as const };
+
+  async function unlockedAccount(fetchImpl?: (server: typeof fetch) => typeof fetch) {
+    const server = accountTestServer({ now: NOW });
+    const account = new Account(signInAs('user_a'), TEST_API, fetchImpl?.(server.fetch) ?? server.fetch);
+    await account.signInAndLoad();
+    const { recoveryCode } = await account.startSetUp();
+    await account.finishSetUp(await account.startSetUp());
+    const items = new Map<string, string>();
+    const docs = accountDocuments(account, { getItem: (key) => items.get(key) ?? null, setItem: (key, value) => void items.set(key, value) });
+    return { account, docs, recoveryCode };
+  }
+
+  it('locks when the hour is over, says so once, and unlocking starts a new hour', async () => {
+    const { account, docs, recoveryCode } = await unlockedAccount();
+    const seen: unknown[] = [];
+    account.onChange((state) => seen.push(state));
+    vi.advanceTimersByTime(IDLE_LOCK_MS - 1);
+    expect(account.state.kind).toBe('unlocked');
+    vi.advanceTimersByTime(1);
+    expect(seen).toEqual([{ kind: 'locked', methods: ['recovery-code'], idle: true }]);
+    expect(account.unlocked).toBeNull();
+    expect(await docs.save('local-1', content)).toEqual({ ok: false, reason: 'locked' });
+    await expect(account.setPassphrase('correct horse battery staple')).rejects.toBeInstanceOf(AccountLockedError);
+    await expect(account.removeMethod('recovery-code')).rejects.toBeInstanceOf(AccountLockedError);
+
+    await account.unlock('recovery-code', recoveryCode);
+    vi.advanceTimersByTime(IDLE_LOCK_MS - 1);
+    expect(account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
+    expect(await docs.save('local-1', content)).toEqual({ ok: true, revision: 1 });
+    vi.advanceTimersByTime(IDLE_LOCK_MS);
+    expect(account.state.kind).toBe('locked');
+  });
+
+  it('starts the hour again on save, list, open and a changed unlock method, not on a look at the state', async () => {
+    const { account, docs } = await unlockedAccount();
+    const uses = [
+      () => docs.save('local-1', content),
+      () => docs.list(),
+      () => docs.open('local-1'),
+      () => account.setPassphrase('correct horse battery staple'),
+      () => account.removeMethod('passphrase'),
+    ];
+    for (const use of uses) {
+      vi.advanceTimersByTime(IDLE_LOCK_MS - 1);
+      await use();
+    }
+    vi.advanceTimersByTime(IDLE_LOCK_MS - 1);
+    expect(docs.ready()).toBe(true);
+    expect(docs.linked('local-1')).toEqual({ accountId: 'local-1', revision: 1 });
+    expect(account.unlocked).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(account.state.kind).toBe('locked');
+  });
+
+  it('locks at the first use after a sleep that held the timer back', async () => {
+    const { account, docs } = await unlockedAccount();
+    vi.setSystemTime(NOW + IDLE_LOCK_MS);
+    expect(account.state.kind).toBe('unlocked'); // The timer has not fired.
+    expect(docs.ready()).toBe(false);
+    expect(await docs.save('local-1', content)).toEqual({ ok: false, reason: 'locked' });
+    expect(account.state).toEqual({ kind: 'locked', methods: ['recovery-code'], idle: true });
+  });
+
+  it('lets a save that has started finish', async () => {
+    let reached = () => {};
+    let release = () => {};
+    const started = new Promise<void>((resolve) => (reached = resolve));
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { account, docs } = await unlockedAccount((server) => (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT' && String(input).includes('/account/docs/')) {
+        reached();
+        await held;
+      }
+      return server(input, init);
+    }) as typeof fetch);
+    const saving = docs.save('local-1', content);
+    await started;
+    vi.advanceTimersByTime(IDLE_LOCK_MS);
+    expect(account.state.kind).toBe('locked');
+    release();
+    expect(await saving).toEqual({ ok: true, revision: 1 });
+    expect(account.unlocked).toBeNull();
+  });
+
+  it('leaves no timer behind after a lock or sign-out', async () => {
+    const { account, recoveryCode } = await unlockedAccount();
+    expect(vi.getTimerCount()).toBe(1);
+    account.lock();
+    expect(vi.getTimerCount()).toBe(0);
+    await account.unlock('recovery-code', recoveryCode);
+    await account.signOut();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -28,7 +28,7 @@ function install(): { win: FakeWindow; events: CustomEvent[]; calls: string[] } 
     setTitle: note('setTitle'),
     commitTitle: () => null,
     applyTitleEdit: () => null,
-    toggleTransliteration: note('toggle'),
+    toggleOnShortcut: event => { calls.push('toggle ' + event.code); return true; },
     openFind: note('find'),
   };
   installEmbedHooks(deps);
@@ -42,10 +42,10 @@ describe('installEmbedHooks', () => {
     win.__typebridgeCancelUpdateReload?.();
     win.__typebridgeCommitWindowClose?.();
     win.__typebridgeCancelWindowClose?.();
-    win.__typebridgeToggleTransliteration?.();
+    expect(win.__typebridgeToggleOnShortcut?.({ code: 'F7' } as KeyboardEvent)).toBe(true);
     win.__typebridgeOpenFind?.();
     win.__typebridgeSetFocusMode?.(true);
-    expect(calls).toEqual(['cancel', 'commit', 'cancelClose', 'toggle', 'find', 'focus']);
+    expect(calls).toEqual(['cancel', 'commit', 'cancelClose', 'toggle F7', 'find', 'focus']);
     for (const name of ['__typebridgePrepareUpdateReload', '__typebridgeAssertSafeUpdateReload',
       '__typebridgePrepareWindowClose', '__typebridgeSetTitle', '__typebridgeTitleCommit',
       '__typebridgeTitleEdit', '__typebridgeCancelWindowClose'] as const) {

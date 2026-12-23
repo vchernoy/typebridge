@@ -74,7 +74,16 @@ async function setup(store: Store) {
       }),
       deps,
     );
-  return { create, page, putImage, image, remove, advance: (ms: number) => (now += ms) };
+  const removePreview = async (id: string, headers: Record<string, string>, method = "DELETE") => {
+    const response = await handle(
+      new Request(`https://api.typebridge.net/api/v1/s/${id}/preview`, { method, headers: { Origin: ORIGIN, ...headers } }),
+      deps,
+    );
+    return { status: response.status, body: response.status === 204 ? null : await response.json() };
+  };
+  const open = (id: string) =>
+    handle(new Request(`https://api.typebridge.net/api/v1/s/${id}`, { headers: { Origin: ORIGIN } }), deps);
+  return { create, page, putImage, image, remove, removePreview, open, advance: (ms: number) => (now += ms) };
 }
 
 /** A PNG header for the given size: signature, IHDR length and type, width, height, then padding. */
@@ -181,6 +190,51 @@ for (const [name, makeStore] of [
       expect(await store.getPreviewImage(made.body.id)).toBeNull();
     });
 
+    it("removes the preview and keeps the link", async () => {
+      const store = makeStore();
+      const { create, page, putImage, image, removePreview, open } = await setup(store);
+      const made = await create(q({ previewTitle: "Withdrawn", previewDescription: "A public line" }));
+      const { id, deleteToken } = made.body;
+      expect(await putImage(id, deleteToken, png())).toBe(204);
+      const token = { "X-Delete-Token": deleteToken };
+      // A wrong or missing token, and an unknown id, change nothing and look the same.
+      const refused = { status: 403, body: { error: "forbidden" } };
+      expect(await removePreview(id, { "X-Delete-Token": "wrong-token" })).toEqual(refused);
+      expect(await removePreview(id, {})).toEqual(refused);
+      expect(await removePreview("ZZZZZZZZZZ", token)).toEqual(refused);
+      expect((await removePreview(id, token, "GET")).status).toBe(405);
+      expect((await removePreview("bad-id", token)).status).toBe(404);
+      expect(metaContent((await page(id)).html, "og:title")).toBe("Withdrawn · TypeBridge");
+      expect((await image(id)).status).toBe(200);
+
+      expect(await removePreview(id, token)).toEqual({ status: 204, body: null });
+      const { html } = await page(id);
+      expect(metaContent(html, "og:title")).toBe(GENERIC_TITLE);
+      expect(html).not.toContain("A public line");
+      expect(html).toContain(`data-id="${id}"`); // The posted address still leads to the document.
+      expect((await image(id)).status).toBe(302);
+      expect(await store.getPreviewImage(id)).toBeNull();
+      expect((await store.getMeta(id))?.preview).toBeNull();
+      const document = await open(id);
+      expect(document.status).toBe(200);
+      expect(new Uint8Array(await document.arrayBuffer())).toEqual(blob());
+
+      // A retry is safe, no new card can be uploaded, and the token still deletes the link.
+      expect((await removePreview(id, token)).status).toBe(204);
+      expect(await putImage(id, deleteToken, png())).toBe(409);
+      expect(await store.getPreviewImage(id)).toBeNull();
+    });
+
+    it("takes the owner key for removing a preview, as for deleting a link", async () => {
+      const { create, page, removePreview } = await setup(makeStore());
+      const made = await create(q({ previewTitle: "Reported" }));
+      expect((await removePreview(made.body.id, owner)).status).toBe(204);
+      expect(metaContent((await page(made.body.id)).html, "og:title")).toBe(GENERIC_TITLE);
+      // A link that never had a preview gives the same answer.
+      const plain = await create("?expires=1");
+      expect((await removePreview(plain.body.id, owner)).status).toBe(204);
+    });
+
     it("refuses images for links without a preview, of the wrong size or too large", async () => {
       const { create, putImage, image, advance } = await setup(makeStore());
       const plain = await create("?expires=1");
@@ -215,6 +269,7 @@ describe("link preview images racing a deletion", () => {
     const { id, deleteToken } = made.body;
     const upload = (bytes = png()) => server.putImage(id, deleteToken, bytes);
     const remove = async () => expect((await server.remove(id, deleteToken)).status).toBe(204);
+    const withdraw = async () => expect((await server.removePreview(id, { "X-Delete-Token": deleteToken })).status).toBe(204);
     /** Runs `during` once, after the next upload was accepted and just before its image reaches R2. */
     const duringNextWrite = (during: () => Promise<unknown>, options: { thenDie?: boolean } = {}) => {
       const write = r2.put.bind(r2);
@@ -227,7 +282,7 @@ describe("link preview images racing a deletion", () => {
     };
     const images = () => [...r2.objects.keys()].filter((key) => key.startsWith("p/"));
     const unfinished = () => d1.db.prepare("SELECT object_key FROM account_orphans").all().length;
-    return { ...server, r2, d1, store, id, upload, remove, duringNextWrite, images, unfinished };
+    return { ...server, r2, d1, store, id, deleteToken, upload, remove, withdraw, duringNextWrite, images, unfinished };
   }
 
   it("keeps no image when the link is deleted during the upload", async () => {
@@ -235,6 +290,63 @@ describe("link preview images racing a deletion", () => {
     duringNextWrite(remove);
     expect(await upload()).toBe(403);
     expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+  });
+
+  it("keeps no image when only the preview is removed during the upload", async () => {
+    const { id, open, upload, withdraw, duringNextWrite, images, unfinished } = await racing();
+    duringNextWrite(withdraw);
+    expect(await upload()).toBe(403);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+    expect((await open(id)).status).toBe(200);
+  });
+
+  it("writes nothing for a preview removed before the image arrived in full", async () => {
+    const { store, id, withdraw, images, unfinished } = await racing();
+    await withdraw();
+    expect(await store.putPreviewImage(id, png(), START)).toBe(false);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+  });
+
+  it("removes a preview although its image cannot be deleted, and leaves that to the hourly cleanup", async () => {
+    const { store, id, r2, page, image, open, upload, withdraw, images, unfinished } = await racing();
+    expect(await upload()).toBe(204);
+    const realDelete = r2.delete.bind(r2);
+    r2.delete = async () => {
+      throw new Error("R2 unavailable");
+    };
+    await withdraw();
+    // Nothing shows the preview any more, though its image is still stored.
+    expect(metaContent((await page(id)).html, "og:title")).toBe(GENERIC_TITLE);
+    expect((await image(id)).status).toBe(302);
+    expect(images()).toEqual([`p/${id}.png`]);
+    expect(unfinished()).toBe(1);
+    r2.delete = realDelete;
+    expect(await store.sweepPreviewImages(START + HOUR, HOUR, 10)).toBe(1);
+    expect(images()).toEqual([]);
+    expect(unfinished()).toBe(0);
+    expect((await open(id)).status).toBe(200);
+  });
+
+  it("deletes the image of an upload that died after the preview was removed", async () => {
+    const { store, id, upload, withdraw, duringNextWrite, images } = await racing();
+    duringNextWrite(withdraw, { thenDie: true });
+    await expect(upload()).rejects.toThrow("Worker died");
+    expect(images()).toEqual([`p/${id}.png`]);
+    expect(await store.sweepPreviewImages(START + HOUR, HOUR, 10)).toBe(1);
+    expect(images()).toEqual([]);
+  });
+
+  it("answers like an unknown link when the link is deleted just before its preview is removed", async () => {
+    const { store, id, deleteToken, remove, removePreview, unfinished } = await racing();
+    const removeFromStore = store.removePreview.bind(store);
+    store.removePreview = async (...args) => {
+      await remove();
+      return removeFromStore(...args);
+    };
+    expect((await removePreview(id, { "X-Delete-Token": deleteToken })).status).toBe(403);
     expect(unfinished()).toBe(0);
   });
 

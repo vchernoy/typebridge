@@ -41,7 +41,7 @@ test('sets up encryption, locks, and unlocks with the recovery code', async ({ p
   await expect(unlockDialog.getByRole('alert')).toHaveText('That recovery code does not unlock this account.');
   await unlockDialog.getByRole('textbox', { name: 'Recovery code' }).fill(code.toLowerCase().replace(/-/g, ' '));
   await unlockDialog.getByRole('button', { name: 'Unlock' }).click();
-  await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it or close the page.');
+  await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it, close the page, or do not use your account for an hour.');
 
   // A reload forgets the key and the sign-in.
   await page.reload();
@@ -129,7 +129,7 @@ test('adds a passkey and unlocks with it', async ({ page, context, browserName }
 
   await group(page).getByRole('button', { name: 'Lock' }).click();
   await group(page).getByRole('button', { name: 'Unlock with passkey' }).click();
-  await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it or close the page.');
+  await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it, close the page, or do not use your account for an hour.');
 
   await group(page).getByRole('button', { name: 'Remove passkey…' }).click();
   await dialog(page, 'Remove passkey?').getByRole('button', { name: 'Remove' }).click();

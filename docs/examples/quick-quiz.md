@@ -1,9 +1,8 @@
 # Quick quiz
 
-Paste this document into TypeBridge, choose Markdown, and open Preview, then share it
-as a rendered page. Readers press **Start**, answer, press **Check** to see their score, and
-**Retake** to try again. Answers are not shown on the page, but they are in the document's source
-(Edit a copy opens it), so this is a self-check, not a secure test.
+Press **Start**, answer, press **Check** to see your score, and **Retake** to try again.
+Answers are not shown on the page, but they are in the document's source, so this is a
+self-check, not a secure test.
 
 ```calc
 input price = 40 in 1..200

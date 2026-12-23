@@ -9,7 +9,7 @@
  *   GET    /api/v1/account/docs/<id>               → 200 {id, revision, wrappedKey, sealedTitle, content}
  *   PUT    /api/v1/account/docs/<id>?base=<rev>&key=<keyId>  {wrappedKey, sealedTitle, content}
  *                                                  → 200 {revision}; 409 {error: conflict, revision};
- *                                                    413 quota_exceeded; 403 document_limit (a new id only)
+ *                                                    413 quota_exceeded; 403 document_limit (not when saving a live document)
  *   DELETE /api/v1/account/docs/<id>?revision=<rev>&key=<keyId> → 204; 409 {error: conflict, revision}
  *
  * Any route answers 429 {error: rate_limited} to a user who sends too many requests (api.ts).
@@ -18,14 +18,14 @@
  * otherwise 409 {error: wrong_key, keyId}. A browser that changed accounts while a write was
  * pending then cannot store, or delete, another account's documents with the wrong key.
  */
-import { UNLOCK_METHODS, type AccountStore, type UnlockMethod } from './account-store';
+import { TOTAL_DOCUMENTS_FACTOR, UNLOCK_METHODS, type AccountStore, type UnlockMethod } from './account-store';
 
 export interface AccountConfig {
   /** Total sealed bytes a user may store, unless listed in unlimitedUsers. */
   quotaBytes: number;
   /** Largest request body for one document. */
   maxDocBytes: number;
-  /** Document ids a user may have, live and deleted together, unless listed in unlimitedUsers. */
+  /** Live documents a user may have, unless listed in unlimitedUsers; see AccountLimits for deleted ones. */
   maxDocuments: number;
   /** User ids without a storage quota, document limit or rate limit (the owner). */
   unlimitedUsers: string[];
@@ -56,12 +56,26 @@ const DOC_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const WRAPPED_MAX = 4096;
 
-/** A browser-made envelope: `{v: 1, iv, ct, ...}` with base64url fields; returned as compact JSON. */
-function envelope(value: unknown, maxChars: number): string | undefined {
+/** Optional fields of a wrapped master key (WrappedMasterKey in src/account/keys.ts), besides its method. */
+const WRAPPED_KEY_FIELDS = ['salt', 'iterations', 'credential', 'prfSalt'] as const;
+
+/**
+ * A browser-made envelope: `{v: 1, iv, ct}` with base64url fields, for an unlock method also its
+ * name and WRAPPED_KEY_FIELDS. Returned as compact JSON of those fields only, so nothing else a
+ * request carries is stored. A known field of the wrong type is refused.
+ */
+function envelope(value: unknown, maxChars: number, unlock?: UnlockMethod): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   if (record.v !== 1 || typeof record.iv !== 'string' || typeof record.ct !== 'string' || !B64URL.test(record.iv) || !B64URL.test(record.ct)) return undefined;
-  const text = JSON.stringify(value);
+  const kept: Record<string, unknown> = { v: 1, ...(unlock ? { method: unlock } : {}), iv: record.iv, ct: record.ct };
+  for (const field of unlock ? WRAPPED_KEY_FIELDS : []) {
+    const item = record[field];
+    if (item === undefined) continue;
+    if (field === 'iterations' ? !Number.isSafeInteger(item) : typeof item !== 'string' || !B64URL.test(item)) return undefined;
+    kept[field] = item;
+  }
+  const text = JSON.stringify(kept);
   return text.length <= maxChars ? text : undefined;
 }
 
@@ -100,7 +114,7 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       const body = await readJson(ctx, WRAPPED_MAX + 256);
       if (body === 'too-large') return ctx.reply(413, { error: 'too_large' });
       const keyId = body && typeof body.keyId === 'string' && KEY_ID.test(body.keyId) ? body.keyId : undefined;
-      const wrapped = body && body.wrapped && typeof body.wrapped === 'object' && (body.wrapped as { method?: unknown }).method === unlock ? envelope(body.wrapped, WRAPPED_MAX) : undefined;
+      const wrapped = body && body.wrapped && typeof body.wrapped === 'object' && (body.wrapped as { method?: unknown }).method === unlock ? envelope(body.wrapped, WRAPPED_MAX, unlock) : undefined;
       if (!wrapped || !keyId) return ctx.reply(400, { error: 'bad_key' });
       const result = await store.putKey(userId, unlock, keyId, wrapped, base, ctx.now());
       return result.ok ? ctx.reply(200, { version: result.version }) : ctx.reply(409, { error: 'conflict', version: result.version, keyId: result.keyId });
@@ -164,9 +178,12 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       const bytes = new TextEncoder().encode(content);
       const limits = unlimited ? { quotaBytes: null, maxDocuments: null } : { quotaBytes: ctx.config.quotaBytes, maxDocuments: ctx.config.maxDocuments };
       const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits);
-      // The upload outlived its claim (over an hour) and was cleaned up: nothing was saved.
-      if (!result.ok && result.expired) return ctx.reply(503, { error: 'try_again' });
-      if (!result.ok && result.documentLimit) return ctx.reply(403, { error: 'document_limit', documentLimit: ctx.config.maxDocuments });
+      // Nothing was saved: the upload outlived its claim (over an hour) and was cleaned up, or a
+      // limit refused it and another request has made room since.
+      if (!result.ok && result.tryAgain) return ctx.reply(503, { error: 'try_again' });
+      if (!result.ok && result.documentLimit === 'live') return ctx.reply(403, { error: 'document_limit', documentLimit: ctx.config.maxDocuments });
+      // Here deleting a document would not make room; `deletedIncluded` lets a client say so.
+      if (!result.ok && result.documentLimit) return ctx.reply(403, { error: 'document_limit', documentLimit: ctx.config.maxDocuments * TOTAL_DOCUMENTS_FACTOR, deletedIncluded: true });
       if (!result.ok && result.quotaExceeded) return ctx.reply(413, { error: 'quota_exceeded', usedBytes: result.usedBytes, quotaBytes: ctx.config.quotaBytes });
       return result.ok ? ctx.reply(200, { revision: result.revision }) : ctx.reply(409, { error: 'conflict', revision: result.revision, ...(result.deletedRevision ? { deletedRevision: result.deletedRevision } : {}) });
     }

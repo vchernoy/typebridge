@@ -42,7 +42,8 @@ export type EditorWindowApi = {
   __typebridgeTitleEdit: (payload: TitleEditPayload) => TitleEditResult | null;
   /** Title-bar IME/delete commit, recorded as one undoable title edit. */
   __typebridgeTitleCommit: (value: string, start?: number, end?: number) => TitleEditResult | null;
-  __typebridgeToggleTransliteration: () => void;
+  /** Title-bar key: switches the typing mode when it is the shortcut chosen in Settings; true when it was (#602). */
+  __typebridgeToggleOnShortcut: (event: KeyboardEvent) => boolean;
   /** Title-bar Ctrl/⌘+F opens this window's Find (#175 step 9). */
   __typebridgeOpenFind: () => void;
   /** The title bar was clicked or typed into: move editing to this window. */
