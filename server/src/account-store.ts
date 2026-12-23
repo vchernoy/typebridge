@@ -27,7 +27,14 @@ export interface KeyRow {
 /** On a conflict: the method's current version (null if absent) and the account's key id. */
 export type KeyResult = { ok: true; version: number } | { ok: false; version: number | null; keyId: string | null };
 
-export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; expired?: true };
+export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; documentLimit?: true; expired?: true };
+
+/** What a user may store; null means unlimited (the owner plan). */
+export interface AccountLimits {
+  quotaBytes: number | null;
+  /** Document ids, live and deleted together: a deleted one keeps its row in account_tombstones. */
+  maxDocuments: number | null;
+}
 
 interface DocRow {
   id: string;
@@ -113,6 +120,15 @@ export class AccountStore {
     return row?.used ?? 0;
   }
 
+  /** How many document ids the user has stored, deleted ones included. */
+  private async documentIds(userId: string): Promise<number> {
+    const row = await this.db
+      .prepare('SELECT (SELECT COUNT(*) FROM account_docs WHERE owner_id = ?) + (SELECT COUNT(*) FROM account_tombstones WHERE owner_id = ?) AS ids')
+      .bind(userId, userId)
+      .first<{ ids: number }>();
+    return row?.ids ?? 0;
+  }
+
   async get(userId: string, id: string): Promise<{ doc: AccountDoc; content: Uint8Array } | null> {
     // A save that lands between the two reads replaces the object; read the row again then.
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -125,14 +141,15 @@ export class AccountStore {
   }
 
   /**
-   * Writes revision `base + 1` only if the stored revision is still `base` and, when
-   * `quotaBytes` is set, the user's documents stay within it. Both checks are part of the one
-   * statement that switches the row, so concurrent saves cannot pass them together. The new
+   * Writes revision `base + 1` only if the stored revision is still `base` and the user stays
+   * within `limits`. All checks are part of the one statement that switches the row, so concurrent
+   * saves cannot pass them together. The document limit refuses only an id the user never stored:
+   * saving, deleting and recreating a known one leaves the number of ids as it is. The new
    * content goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
    * The new revision is always `base + 1`: `base` 0 creates a document that never existed, and a
    * deleted one is created again from the revision it was deleted at (a conflict names it).
    */
-  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, quotaBytes: number | null): Promise<PutResult> {
+  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits): Promise<PutResult> {
     const revision = base + 1;
     // Everything stored for the document counts: content, wrapped key and sealed title.
     const size = content.length + new TextEncoder().encode(meta.wrappedKey + meta.sealedTitle).length;
@@ -152,11 +169,13 @@ export class AccountStore {
             .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota} RETURNING revision`)
             .bind(revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
             .first<{ revision: number }>();
+    // Only an id that is neither stored nor deleted adds one.
+    const idAllowed = '(? IS NULL OR EXISTS (SELECT 1 FROM account_tombstones WHERE owner_id = ? AND id = ?) OR (SELECT COUNT(*) FROM account_docs WHERE owner_id = ?) + (SELECT COUNT(*) FROM account_tombstones WHERE owner_id = ?) < ?)';
     won ??= await this.db
       .prepare(
-        `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) = ? AND ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
+        `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) = ? AND ${idAllowed} AND ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
       )
-      .bind(userId, id, revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
+      .bind(userId, id, revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, maxDocuments, userId, id, userId, userId, maxDocuments, ...quotaValues)
       .first<{ revision: number }>();
     // Whatever happened, release what is no longer needed: the losing object, or the replaced one.
     await this.sweep(now, 0, 10);
@@ -165,6 +184,8 @@ export class AccountStore {
     const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ? AND since > 0').bind(objectKey).first();
     await this.release(objectKey);
     if (!claimed) return { ok: false, ...state, expired: true };
+    // The number of ids never goes down, so a full account now was the reason for refusing a new id.
+    if (base === 0 && state.revision === null && state.deletedRevision === undefined && maxDocuments !== null && (await this.documentIds(userId)) >= maxDocuments) return { ok: false, ...state, documentLimit: true };
     if ((state.revision ?? state.deletedRevision ?? 0) === base) return { ok: false, ...state, quotaExceeded: true, usedBytes: await this.usedBytes(userId) };
     return { ok: false, ...state };
   }
@@ -192,6 +213,7 @@ export class AccountStore {
    * Removes claimed R2 objects that no row uses: those claimed before `now - minAgeMs`, which
    * leaves in-flight uploads alone. A row is dropped only after R2 confirms the delete, so a
    * failure is retried by the next sweep. Two D1 queries per call. Returns how many were removed.
+   * The table also records unfinished preview-image uploads (`p/…`); CloudflareStore settles those.
    */
   async sweep(now: number, minAgeMs: number, limit: number): Promise<number> {
     try {
@@ -199,7 +221,7 @@ export class AccountStore {
       // by a write, so nothing selected here can become a live document's object meanwhile.
       const { results } = await this.db
         .prepare(
-          'UPDATE account_orphans SET since = -1 WHERE object_key IN (SELECT object_key FROM account_orphans WHERE since <= ? AND object_key NOT IN (SELECT object_key FROM account_docs) LIMIT ?) RETURNING object_key',
+          `UPDATE account_orphans SET since = -1 WHERE object_key IN (SELECT object_key FROM account_orphans WHERE since <= ? AND object_key NOT LIKE 'p/%' AND object_key NOT IN (SELECT object_key FROM account_docs) LIMIT ?) RETURNING object_key`,
         )
         .bind(minAgeMs === 0 ? 0 : now - minAgeMs, limit)
         .all<{ object_key: string }>();

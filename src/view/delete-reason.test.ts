@@ -27,7 +27,9 @@ describe('deleteDisabledReason (#459)', () => {
     expect(deleteDisabledReason({ ...editing, editBlock: 'error' })).toBe('Read-only: reload to try editing again.');
   });
 
-  it('shows no lasting reason during a brief editing handoff', () => {
-    expect(deleteDisabledReason({ ...editing, editBlock: 'busy', transferFrozen: true })).toBe('');
+  it('asks to wait while editing moves, whatever the block was before', () => {
+    const wait = 'Wait a moment: this window is getting ready to edit.';
+    expect(deleteDisabledReason({ ...editing, transferFrozen: true })).toBe(wait);
+    expect(deleteDisabledReason({ ...editing, editBlock: 'busy', transferFrozen: true })).toBe(wait);
   });
 });

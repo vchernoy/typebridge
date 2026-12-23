@@ -87,6 +87,8 @@ test('a short link uploads only ciphertext and opens on another page', async ({ 
   await expect(page.locator('#share-short-create')).toBeHidden();
   await dialog(page).getByLabel('Short link', { exact: true }).check();
   await expect(page.locator('#share-privacy')).toContainText('Uploads an encrypted copy of this document');
+  await expect(page.locator('#share-privacy')).toContainText('until the link expires');
+  await expect(page.locator('#share-privacy')).toContainText('Opening needs the internet');
   await expect(page.locator('#share-url')).toBeHidden();
   expect(api.seen).toEqual([]);
   const link = await makeShortLink(page);
@@ -119,6 +121,8 @@ test('on a phone the short link gets its own row and can be read whole (#481)', 
   await serveApi(context);
   await page.setViewportSize({ width: 390, height: 844 });
   await openShare(page, 'text');
+  await dialog(page).getByLabel('Short link', { exact: true }).check();
+  await expect(dialog(page).locator('#share-short-create')).toBeInViewport({ ratio: 1 });
   await makeShortLink(page);
   const field = dialog(page).locator('#share-short-url');
   const box = await field.boundingBox();

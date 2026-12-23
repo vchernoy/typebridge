@@ -15,6 +15,8 @@ export interface Env {
   BLOBS: R2Like;
   UPLOAD_LIMITER?: RateLimitBinding;
   READ_LIMITER?: RateLimitBinding;
+  /** Account requests per signed-in user (#448); without it they are not limited. */
+  ACCOUNT_LIMITER?: RateLimitBinding;
   ALLOWED_ORIGIN?: string;
   FREE_EXPIRY_DAYS?: string;
   DEFAULT_EXPIRY_DAYS?: string;
@@ -38,9 +40,11 @@ function keysFor(issuer: string): KeySource {
 
 /** R2 deletes up to 1,000 keys per call. */
 export const CLEANUP_BATCH = 500;
+/** An upload still unfinished after this long was abandoned. */
+const ABANDONED_AFTER_MS = 3_600_000;
 /**
  * A Free-plan Worker invocation may make 50 D1 queries. Short-link cleanup takes 3 per round and
- * account cleanup 2, so 10 + 5 rounds stay within 40.
+ * account cleanup 2, so 10 + 5 rounds stay within 40; one round of unfinished preview images adds 2.
  */
 export const CLEANUP_ROUNDS = 10;
 export const ACCOUNT_CLEANUP_ROUNDS = 5;
@@ -50,7 +54,7 @@ const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(le
 function limiter(env: Env): Limiter {
   return {
     async allow(kind, key) {
-      const binding = kind === 'upload' ? env.UPLOAD_LIMITER : env.READ_LIMITER;
+      const binding = { upload: env.UPLOAD_LIMITER, read: env.READ_LIMITER, account: env.ACCOUNT_LIMITER }[kind];
       return binding ? (await binding.limit({ key })).success : true;
     },
   };
@@ -77,10 +81,12 @@ export default {
     for (let round = 0; round < CLEANUP_ROUNDS; round++) {
       if ((await store.deleteExpired(Date.now(), CLEANUP_BATCH)) < CLEANUP_BATCH) break;
     }
+    // Preview images whose upload never finished (#514).
+    await store.sweepPreviewImages(Date.now(), ABANDONED_AFTER_MS, CLEANUP_BATCH);
     // Account objects whose delete failed, or uploads abandoned for over an hour (#435).
     const accounts = new AccountStore(env.DB, env.BLOBS, () => '');
     for (let round = 0; round < ACCOUNT_CLEANUP_ROUNDS; round++) {
-      if ((await accounts.sweep(Date.now(), 3_600_000, CLEANUP_BATCH)) < CLEANUP_BATCH) break;
+      if ((await accounts.sweep(Date.now(), ABANDONED_AFTER_MS, CLEANUP_BATCH)) < CLEANUP_BATCH) break;
     }
   },
 };

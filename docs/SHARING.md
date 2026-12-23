@@ -16,6 +16,14 @@ flowchart TD
 
 A **full link** holds the whole document, compressed but not encrypted, after the `#`; browsers never send that part to a server, so nothing is uploaded. For a **short link**, your browser encrypts the document and uploads only the encrypted copy. The key stays after the `#` in the link, so the server cannot read the document. The server also keeps the link's id, creation and expiry times, size and a hash of its delete token. If you turn on **Show title in link previews** for a short link, the preview title, description and card image are stored on the server unencrypted, and they are public.
 
+The dialogs say this next to the choice (#568). In short:
+
+| Way | Where the document is kept | Internet to open it | Values the reader sees first |
+|---|---|---|---|
+| **Full link** | In the link itself | Usually needed: the link loads the TypeBridge reading page | The author's, or yours with **Include current parameters** |
+| **Short link** | An encrypted copy on the TypeBridge server until it expires or you delete it | Needed | The same choice as for a full link |
+| **Interactive HTML file** (Export…) | In the file; nothing is uploaded | Not needed | See [standalone export](STANDALONE-EXPORT.md) |
+
 Anyone who has either link can read the document. Details: [What a link carries](#what-a-link-carries), [Short links](#short-links-425) and [Link previews](#link-previews).
 
 ## What a link carries
@@ -71,7 +79,7 @@ Every link is untrusted input. Decoding never throws; it returns a reason (`miss
 - has **Show title on the page** (on by default); turning it off hides the title in both the preview and reading page, while retaining the tab title and the Edit copy’s name. A leading document H1 supplies the reader heading when present. Later headings keep their authored levels;
 - has **Readers can edit a copy** (on by default; off hides Edit a copy on the reading page, which is presentation only);
 - when short links are available (see below), offers one choice in one row: **Full link** (the default) or **Short link**. The privacy text under it follows the choice. Without the short-link API there is no choice, only the full link;
-- says plainly for the full link: "Anyone with the link can read this document. The text travels inside the link itself; nothing is uploaded. The link also stays in your browser history and wherever you paste it."
+- says plainly for the full link: "Anyone with the link can read this document. It is stored in the link; nothing is uploaded. Opening usually needs the internet. The link stays in browser history and where you paste it."
 - shows the full link in a read-only field and **Copy link** (if the browser refuses clipboard access, the link is selected for the device's copy command);
 - offers a collapsed **Document preview** disclosure for the title and start of the text; rendered dependencies load only when opened, and collapsing destroys the preview runtime;
 - offers a collapsed **Embed on another website** disclosure after the link status, with read-only iframe HTML and **Copy embed code** (see [Embedding](#embedding));
@@ -81,7 +89,7 @@ Every control in the dialog is reachable with Tab; Escape or Close returns to th
 
 ## Short links (#425)
 
-When the short-link API is configured (`VITE_SHORT_LINK_API` at build time), the Share dialog offers **Short link** next to Full link. Choosing it shows the short-link privacy text ("Uploads an encrypted copy of this document to the TypeBridge server…"), **Expires in** and **Create and copy**, and sends nothing until Create and copy is pressed. That one action uploads, shows the link in its own field (on a phone, on its own row so it can be read whole) and copies it; where the browser refuses the clipboard, the link is selected and the status says so. **Copy** copies it again. The long link stays the default and keeps working offline and without any server. Until the API is deployed (see [SHORT-LINKS-DEPLOY.md](SHORT-LINKS-DEPLOY.md)), production builds leave the variable empty and show no short-link UI.
+When the short-link API is configured (`VITE_SHORT_LINK_API` at build time), the Share dialog offers **Short link** next to Full link. Choosing it shows the short-link privacy text ("Uploads an encrypted copy of this document, kept on the TypeBridge server until the link expires…"), **Expires in** and **Create and copy**, and sends nothing until Create and copy is pressed. That one action uploads, shows the link in its own field (on a phone, on its own row so it can be read whole) and copies it; where the browser refuses the clipboard, the link is selected and the status says so. **Copy** copies it again. The long link stays the default and keeps working offline and without any server. Until the API is deployed (see [SHORT-LINKS-DEPLOY.md](SHORT-LINKS-DEPLOY.md)), production builds leave the variable empty and show no short-link UI.
 
 - **Link.** `https://typebridge.net/s/#<id>.<key>`, about 59 characters whatever the document size.
   - `id` is 10 random base62 characters chosen by the server.
@@ -287,8 +295,9 @@ no document identity or content and may survive content erasure.
 The [snapshot contract](adr/349-shared-input-snapshots.md) covers compatibility,
 initialization, reset and copy/privacy boundaries. The shared reader can already
 include accepted inputs through [Re-share current parameters](#re-share-current-parameters-372).
-In the editor, open Rendered view to load the current inputs, then choose Share and
-check **Include current parameters**. The option starts unchecked. It uses the
+In the editor, open Preview to load the current inputs, then choose Share and
+check **Include current parameters**. The option starts unchecked. The text under it
+says which values readers start with, and changes with the checkbox. It uses the
 accepted values for the exact source at the time you open Share, including when
 you return to Edit without changing the source. If the editor has no accepted
 values for this source yet, Share can still create a source-only link. Quiz
@@ -349,7 +358,7 @@ and reloads them through the existing clear lifecycle. No tombstones outlive rem
 
 Each saved editable document has its own local input state, separate from source, history and shared links. Switching Edit/Rendered, remounting after source edits and reopening restores compatible input names and current ranges. Two documents with identical Markdown remain independent. Plain documents still load no renderer.
 
-Autosave-off/private and unsaved documents keep inputs in memory. Any permitted Rendered window can save the document’s inputs, including a comparison window or a window where source is read-only because another window edits it. This does not acquire source ownership or change source/title/history. Concurrent input edits use independent revisions and explicit conflict resolution. Privacy or preference-read failure freezes that editor's cached state even after re-enabling: reload to resume permitted saving from the public baseline. Storage failure leaves the current inputs usable. Wait for Inputs saved on this device before leaving; rapid navigation or a crash can lose the latest changes. Reset inputs to defaults clears the sidecar, quiz attempts included; deleting/clearing a document removes it too. Quiz attempts are saved in the same sidecar (see [Quiz attempts](#quiz-attempts-327)).
+Autosave-off/private and unsaved documents keep inputs in memory. Inputs entered in a new document before its first save are saved once that save finishes. Any permitted Rendered window can save the document’s inputs, including a comparison window or a window where source is read-only because another window edits it. This does not acquire source ownership or change source/title/history. Concurrent input edits use independent revisions and explicit conflict resolution. Privacy or preference-read failure freezes that editor's cached state even after re-enabling: reload to resume permitted saving from the public baseline. Storage failure leaves the current inputs usable. Wait for Inputs saved on this device before leaving; rapid navigation or a crash can lose the latest changes. Reset inputs to defaults clears the sidecar, quiz attempts included; deleting/clearing a document removes it too. Quiz attempts are saved in the same sidecar (see [Quiz attempts](#quiz-attempts-327)).
 
 ## Quiz attempts (#327)
 

@@ -1,5 +1,7 @@
 # Dependabot opens weekly update PRs. Minor and patch updates are grouped
 # into one PR per ecosystem; major updates arrive as separate PRs.
+# Playwright comes on its own: its PR fails until the image tags and version checks in
+# .github/workflows/ci.yml and standalone.yml are updated too, and would hold back the rest.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -9,12 +11,17 @@ updates:
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+        exclude-patterns: ["@playwright/test"]
     ignore:
       # typescript-eslint supports TypeScript below 6.1 and needs its JavaScript API, which
       # TypeScript 7 no longer ships, so `npm ci` and the lint step fail on 7 (see #575).
       # Lift this once typescript-eslint supports TypeScript 7.
       - dependency-name: typescript
         versions: [">=6.1.0"]
+      # brotli 2 exposes only decompress(), whose output size a crafted link can grow past the
+      # limit that src/editor/share-brotli-decode.ts enforces through 1.x's decoder parts (see #574).
+      - dependency-name: brotli
+        versions: [">=2"]
 
   - package-ecosystem: github-actions
     directory: /

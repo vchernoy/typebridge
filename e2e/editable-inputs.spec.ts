@@ -54,6 +54,40 @@ test('private changes survive remount in memory but are never retroactively save
   await input(page).fill('9'); await page.clock.install(); await page.clock.fastForward(1000);
   expect(await states(page)).toEqual(before); await expect(status(page)).toContainText('temporary');
 });
+test('inputs entered before the first save are saved once it commits', async ({ page }) => {
+  await page.goto('/editor.html'); await expect(page.locator('#editor')).toBeEnabled();
+  await page.clock.install({time:new Date('2026-11-17T05:00:00Z')}); await page.clock.pauseAt(new Date('2026-11-17T05:00:01Z'));
+  // Hold the first save: it starts 300 ms after the edit and then waits five more seconds.
+  await page.evaluate(() => { (window as unknown as {__typebridgeDelayPersistMs:number}).__typebridgeDelayPersistMs = 5000; });
+  await page.locator('#editor').fill(source);
+  await page.locator('#doc-menu-open').click(); await page.locator('#document-format').selectOption('markdown'); await page.locator('#doc-menu-open').click();
+  await page.locator('#document-view-preview').click(); await page.clock.runFor(150); await expect(input(page)).toHaveValue('2');
+  await input(page).fill('5'); await page.clock.runFor(1000);
+  await expect(status(page)).toContainText('temporary');
+  expect(await readStoredDocs(page)).toEqual([]); expect(await states(page)).toEqual([]);
+
+  await page.clock.runFor(6000); await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  // The store opens under the mounted document, so the value and the focus stay where they were.
+  await expect(status(page)).toHaveText(/^(Saving inputs…|Inputs saved on this device\.)$/);
+  await expect(input(page)).toHaveValue('5'); await expect(input(page)).toBeFocused();
+  await page.clock.runFor(1000); await expect(status(page)).toHaveText('Inputs saved on this device.');
+  const id = await currentDocumentId(page);
+  expect(await states(page)).toEqual([expect.objectContaining({id: 'editable:' + id, inputs: [['x',5],['seed',3]]})]);
+  await page.reload(); await expect(page.locator('#document-view')).toBeVisible(); await page.clock.runFor(150);
+  await expect(input(page)).toHaveValue('5');
+});
+test('inputs entered with Autosave off before the first save are never saved', async ({ page }) => {
+  await page.goto('/editor.html'); await expect(page.locator('#editor')).toBeEnabled();
+  await setAutosave(page, false);
+  await page.locator('#editor').fill(source);
+  await page.locator('#doc-menu-open').click(); await page.locator('#document-format').selectOption('markdown'); await page.locator('#doc-menu-open').click();
+  await preview(page); await input(page).fill('5'); await expect(status(page)).toContainText('temporary');
+  // Turning Autosave on makes the first save, with this Preview still open.
+  await setAutosave(page, true); await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await input(page).fill('6'); await page.clock.install(); await page.clock.fastForward(1000);
+  await expect(status(page)).toContainText('temporary'); await expect(input(page)).toHaveValue('6');
+  expect(await states(page)).toEqual([]);
+});
 test('failed preference proof latches the document into memory-only across remounts', async ({ page }) => {
   await makeDocument(page); await preview(page);
   await page.evaluate(() => {
@@ -75,7 +109,10 @@ for (const comparison of [false,true]) test(`Rendered window saves inputs withou
   await other.locator('#document-view-preview').click();await other.clock.runFor(150);await expect(input(other)).toHaveValue('2');
   const owner=()=>page.evaluate(id=>new Promise<{ownerInstanceId:string;fence:number}>(resolve=>{const r=indexedDB.open('typebridge');r.onsuccess=()=>{const db=r.result,q=db.transaction('editOwnership').objectStore('editOwnership').get(id);q.onsuccess=()=>{db.close();resolve({ownerInstanceId:q.result.ownerInstanceId,fence:q.result.fence});};};}),id);
   const held=await owner();
-  await page.evaluate(()=>{(window as unknown as {__typebridgeDelayPersistMs:number}).__typebridgeDelayPersistMs=5000;});
+  // The clock belongs to the context, so running it for either window also runs the other's timers,
+  // including the 2 s limit on opening the inputs store, which real IndexedDB reads cannot keep up
+  // with. Hold the source save past the steps below, but release it well within that limit (#500).
+  await page.evaluate(()=>{(window as unknown as {__typebridgeDelayPersistMs:number}).__typebridgeDelayPersistMs=1500;});
   const edited=source+'\nUnsaved source stays in its owner.';await page.locator('#editor').fill(edited);
   const before=await readStoredDocs(page,true);
   await input(other).fill('7');await other.clock.runFor(1000);await expect(status(other)).toHaveText('Inputs saved on this device.');
@@ -84,7 +121,7 @@ for (const comparison of [false,true]) test(`Rendered window saves inputs withou
   await other.reload();await expect(other.locator('#document-view')).toBeVisible();await other.clock.runFor(150);await expect(input(other)).toHaveValue('7');
   expect((await states(other))[0].inputs).toEqual([['x',7],['seed',3]]);expect(await owner()).toEqual(held);
   await page.evaluate(()=>{(window as unknown as {__typebridgeDelayPersistMs:number}).__typebridgeDelayPersistMs=0;});
-  await page.clock.runFor(6000);await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await page.clock.runFor(700);await expect(page.locator('#save-indicator')).toHaveText('Saved');
   await page.locator('#editor').fill(edited+' Still editable.');await page.clock.runFor(350);await expect(page.locator('#save-indicator')).toHaveText('Saved');
   expect(await owner()).toEqual(held);expect((await states(other))[0].inputs).toEqual([['x',7],['seed',3]]);
   await expect(other.locator('#editor')).toHaveValue(edited+' Still editable.');await other.clock.runFor(150);await expect(input(other)).toHaveValue('7');
@@ -308,8 +345,10 @@ test('editor shares a fixed input snapshot and Edit initializes only new copies'
   const parameters = dialog.getByLabel('Include current parameters');
   const url = dialog.locator('#share-url');
   await expect(parameters).not.toBeChecked();
+  await expect(parameters).toHaveAccessibleDescription(/^Readers start with the author’s values, not your \d+ current parameters?\.$/);
   const defaultsLink = await url.inputValue();
   await parameters.check();
+  await expect(parameters).toHaveAccessibleDescription(/^Readers start with your \d+ current parameters?\.$/);
   await expect(dialog.locator('#share-copy')).toBeEnabled();
   const snapshotLink = await url.inputValue();
   expect(snapshotLink).not.toBe(defaultsLink);
@@ -355,6 +394,8 @@ test('editor shares a fixed input snapshot and Edit initializes only new copies'
         tx.onabort = () => { db.close(); reject(tx.error); };
       };
     }), copyId);
+    // Share appears when rendering finishes and moves Edit; a click across that move is lost (#592).
+    await expect(recipient.locator('#read-share')).toBeVisible();
     await recipient.locator('#edit-copy').click();
     await expect(recipient.locator('.host-status')).toHaveText('Opened an existing document from your Documents.');
     const edit = editor.locator('#document-view-edit');

@@ -55,6 +55,10 @@ export function createEditAccess(state: EditorState, statusLine: StatusLine, dep
     syncAutosaveCheckboxFromStorage, showDraft, cancelSave, saveSoon,
   } = deps;
   const { showSaveState, announceAction } = statusLine;
+  /** Call after enabling or disabling Delete…: an enabled one shows no reason. */
+  function syncDeleteReason(): void {
+    showDeleteReason(deleteDisabledReason({ viewMode, rendered: !!deps.rendered?.(), editBlock: state.editBlock, transferFrozen: state.transferFrozen }));
+  }
   /** Reflect ownership + transfer freeze in the editors, controls and guidance (ordinary windows only). */
   function applyEditAccess(): void {
     if (viewMode) return;
@@ -68,7 +72,7 @@ export function createEditAccess(state: EditorState, statusLine: StatusLine, dep
     // A quiet reader keeps its controls enabled; a click takes over editing first (below).
     const controlsBlocked = !!deps.rendered?.() || blocked && !(quietReader() && !state.transferFrozen);
     for (const id of OWNER_ONLY_CONTROLS) document.querySelector<HTMLButtonElement>('#' + id)!.disabled = controlsBlocked;
-    showDeleteReason(deleteDisabledReason({ viewMode, rendered: !!deps.rendered?.(), editBlock: state.editBlock, transferFrozen: state.transferFrozen }));
+    syncDeleteReason();
     document.documentElement.dataset.role = state.editBlock !== '' ? 'reader' : 'editor';
     // Temporary transfer freeze must not announce "another window is editing".
     const guidance = state.transferFrozen || quietReader() || state.deletedElsewhere ? '' : editBlockGuidance(state.editBlock, workspace.dirty());
@@ -121,7 +125,7 @@ export function createEditAccess(state: EditorState, statusLine: StatusLine, dep
     editor.setReadOnly(true);
     titleEditor.setReadOnly(true);
     for (const id of OWNER_ONLY_CONTROLS) document.querySelector<HTMLButtonElement>('#' + id)!.disabled = true;
-    showDeleteReason('');
+    syncDeleteReason();
     undo.disabled = true;
     redo.disabled = true;
     autosave.disabled = true;

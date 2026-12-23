@@ -28,6 +28,7 @@ export interface AccountDocumentsDeps {
 }
 
 const NEEDS_UNLOCK = 'Sign in and unlock your account in Settings → Account first.';
+const TOO_MANY_REQUESTS = 'Too many account requests in a short time. Wait a minute and try again.';
 
 function formatBytes(bytes: number): string {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -44,6 +45,10 @@ function saveProblem(result: Exclude<SaveResult, { ok: true }>): string {
         : 'Not saved: your account storage is full.';
     case 'too_large':
       return 'Not saved: this document is too large to keep in the account. Export it as a file instead.';
+    case 'document_limit':
+      return `Not saved: your account cannot hold any more documents${result.documentLimit !== null ? ` (the limit is ${result.documentLimit})` : ''}. Documents already in it can still be saved. Export this one as a file instead.`;
+    case 'rate_limited':
+      return `Not saved to your account. ${TOO_MANY_REQUESTS}`;
     case 'conflict':
       return 'Not saved: the account copy changed. Try again.';
     case 'failed':
@@ -162,7 +167,10 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
     const api = unlocked(opener);
     if (!api) return;
     const listed = await api.list();
-    if (!listed.ok) return deps.announce(listed.reason === 'locked' ? NEEDS_UNLOCK : 'Could not list your account documents. Try again.');
+    if (!listed.ok) {
+      const problems = { locked: NEEDS_UNLOCK, rate_limited: TOO_MANY_REQUESTS, failed: 'Could not list your account documents. Try again.' };
+      return deps.announce(problems[listed.reason]);
+    }
     const usage = listed.quotaBytes === null ? `${formatBytes(listed.usedBytes)} used.` : `${formatBytes(listed.usedBytes)} of ${formatBytes(listed.quotaBytes)} used.`;
     const chosen = await chooseAccountDocument(listed.docs, usage, opener);
     if (!chosen) return;
@@ -172,6 +180,7 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
         locked: NEEDS_UNLOCK,
         missing: 'That document is no longer in your account.',
         unreadable: 'That account document could not be decrypted with this account’s key.',
+        rate_limited: TOO_MANY_REQUESTS,
         failed: 'Could not open the account document. Try again.',
       };
       return deps.announce(problems[opened.reason]);
