@@ -127,7 +127,8 @@ function capName(text: string): string {
 /** First ATX heading of Markdown text, outside fenced code; '' when there is none. */
 export function firstMarkdownHeading(text: string): string {
   let fence = '';
-  for (const line of text.split(/\r\n|\r|\n/)) {
+  for (const whole of text.split(/\r\n|\r|\n/)) {
+    const line = whole.slice(0, PREVIEW_SOURCE_MAX); // The heading pattern is slow on long runs of spaces.
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (marker) {
       if (!fence) fence = marker;
@@ -149,7 +150,8 @@ export function firstMarkdownHeading(text: string): string {
  * (setext underlines and rules), and drops leading `>` and list markers.
  */
 function* markdownTextLines(text: string): Generator<string> {
-  const lines = text.split(/\r\n|\r|\n/).map(boundedLine);
+  const whole = text.split(/\r\n|\r|\n/); // Closing marks are looked for in all of a long line (#629).
+  const lines = whole.map(boundedLine);
   let i = 0;
   if (/^---\s*$/.test(lines[0] ?? '')) {
     const end = lines.findIndex((line, n) => n > 0 && /^(---|\.\.\.)\s*$/.test(line));
@@ -162,7 +164,7 @@ function* markdownTextLines(text: string): Generator<string> {
     const line = lines[i]!;
     // Inside a comment, backticks are comment text; inside a code fence, `<!--` is code.
     if (!fence && (comment || /^\s*<!--/.test(line))) {
-      comment = !line.includes('-->');
+      comment = !whole[i]!.includes('-->');
       continue;
     }
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
@@ -177,7 +179,7 @@ function* markdownTextLines(text: string): Generator<string> {
       continue;
     }
     // `$$` alone or before TeX opens a block; `$$ x $$` is all of one; `$$x$$ text` is a line of text.
-    const opening = /^\s*\$\$(?!.*\$\$)/.test(line);
+    const opening = /^\s*\$\$/.test(line) && !whole[i]!.includes('$$', whole[i]!.indexOf('$$') + 2);
     if (opening || /^\s*\$\$.*\$\$\s*$/.test(line)) {
       math = opening;
       continue;

@@ -342,6 +342,7 @@ describe('locking after an hour without account use (#448)', () => {
     const pending = await account.startSetUp();
     await expect(account.finishSetUp(pending)).rejects.toBeInstanceOf(TypeError);
     drop = false;
+    expect(vi.getTimerCount()).toBe(1); // Forgetting it does not wait for the next account use.
     return { account, pending };
   }
 
