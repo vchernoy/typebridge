@@ -24,6 +24,7 @@
 }
 .confirm-dialog h2 {
   flex: 0 0 auto;
+  overflow-wrap: anywhere;
   margin: 0 0 10px;
   font-size: 1.15rem;
 }
@@ -357,6 +358,20 @@
 .template-choice span {
   color: var(--muted);
   font-size: 0.9rem;
+}
+/* Open from account…: a document and, beside it, its Delete… (#593). */
+.account-document {
+  display: flex;
+  gap: 8px;
+}
+.account-document .template-choice {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.account-document > button:last-child {
+  flex: none;
+  min-height: 44px;
 }
 .template-actions {
   display: flex;

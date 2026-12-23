@@ -41,7 +41,7 @@ test('saves to the account, opens on another device, and asks before replacing a
   await closeSettings(phone);
   await documentAction(phone, '#account-open');
   const chooser = dialog(phone, 'Open from account');
-  await chooser.getByRole('button', { name: /Заметки/ }).click();
+  await chooser.getByRole('button', { name: /^Заметки/ }).click();
   await expect(status(phone)).toContainText('Opened a copy of “Заметки” from your account.');
   await expect(phone.locator('#editor')).toHaveValue('Секретный текст');
   await expect(phone.locator('#draft-title')).toHaveValue('Заметки');
@@ -61,7 +61,7 @@ test('saves to the account, opens on another device, and asks before replacing a
   await expect(status(laptop)).toContainText('Saved to your account, encrypted.');
 
   await documentAction(phone, '#account-open');
-  await dialog(phone, 'Open from account').getByRole('button', { name: /Заметки/ }).click();
+  await dialog(phone, 'Open from account').getByRole('button', { name: /^Заметки/ }).click();
   await expect(phone.locator('#editor')).toHaveValue('Изменено на ноутбуке');
   await laptopContext.close();
   await phoneContext.close();
@@ -79,7 +79,7 @@ test('keeping unsaved private text says the account copy was only saved in Docum
   await setAutosave(page, false);
   await page.locator('#editor').fill('Private unsaved text');
   await documentAction(page, '#account-open');
-  await dialog(page, 'Open from account').getByRole('button', { name: /Account note/ }).click();
+  await dialog(page, 'Open from account').getByRole('button', { name: /^Account note/ }).click();
   await page.getByRole('dialog', { name: 'Discard unsaved changes?' }).getByRole('button', { name: 'Keep editing' }).click();
   await expect(status(page)).toContainText('A copy of “Account note” from your account was saved in Documents; current text was kept.');
   await expect(page.locator('#editor')).toHaveValue('Private unsaved text');
@@ -106,7 +106,7 @@ test('says plainly when the account is full of documents or gets too many reques
   // The copy opened from the account is another local document, but the same account one.
   allowed = true;
   await documentAction(page, '#account-open');
-  await dialog(page, 'Open from account').getByRole('button', { name: /First/ }).click();
+  await dialog(page, 'Open from account').getByRole('button', { name: /^First/ }).click();
   await expect(status(page)).toContainText('Opened a copy of “First” from your account.');
   await documentAction(page, '#account-save');
   await expect(status(page)).toContainText('Saved to your account, encrypted.');
@@ -114,7 +114,144 @@ test('says plainly when the account is full of documents or gets too many reques
   await documentAction(page, '#new-draft');
   await write(page, 'Second', 'Two');
   await documentAction(page, '#account-save');
-  await expect(status(page)).toContainText('Not saved: your account cannot hold any more documents (the limit is 1). Documents already in it can still be saved.');
+  await expect(status(page)).toContainText('Not saved: your account cannot hold any more documents (the limit is 1). Documents already in it can still be saved. Delete one you no longer need in Open from account… to make room, or export this one as a file instead.');
+
+  // #607's total-id-limit response, even before its Worker changes are merged.
+  await context.route('**/account/docs/**', async (route) => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    return route.fulfill({ status: 403, headers: { 'Access-Control-Allow-Origin': ORIGIN }, json: { error: 'document_limit', documentLimit: 5, deletedIncluded: true } });
+  });
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Not saved: your account has reached its document history limit (the limit is 5), including deleted documents. Deleting a document will not make room for a new one. Documents already in the account can still be saved. Export this one as a file instead.');
+});
+
+test('deletes account documents from the list after a question and keeps the local ones', async ({ page, context }) => {
+  await serveAccount(context);
+  await signIn(page);
+  await setUp(page);
+  await closeSettings(page);
+  await write(page, 'Older', 'Still here');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+  await documentAction(page, '#new-draft');
+  await write(page, 'Newer', 'y'.repeat(20_000));
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+
+  const list = dialog(page, 'Open from account');
+  const remove = (title: string) => list.getByRole('button', { name: `Delete “${title}” from your account`, exact: true });
+  const usedKb = async () => Number(/copy here as a new document\. (\d+) KB of/.exec(await list.innerText())?.[1]);
+  await documentAction(page, '#account-open');
+  await expect(list.getByRole('button', { name: /^Newer/ })).toBeFocused();
+  const before = await usedKb();
+  expect(before).toBeGreaterThan(19);
+
+  // Keep, or Escape, changes nothing and comes back to the same button.
+  const question = dialog(page, 'Delete “Newer” from your account?');
+  await remove('Newer').click();
+  await expect(question).toContainText('This removes it from the account for all your devices. Copies saved on your devices stay.');
+  await expect(question.getByRole('button', { name: 'Keep' })).toBeFocused();
+  await question.getByRole('button', { name: 'Keep' }).click();
+  await expect(remove('Newer')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(question).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(question).toHaveCount(0);
+  await expect(remove('Newer')).toBeFocused();
+
+  // Deleting goes on to the next document, with the space freed, and to Cancel after the last one.
+  await remove('Newer').click();
+  await question.getByRole('button', { name: 'Delete' }).click();
+  await expect(list).toHaveAccessibleDescription('Deleted from your account.');
+  await expect(remove('Newer')).toHaveCount(0);
+  await expect(list.getByRole('button', { name: /^Older/ })).toBeFocused();
+  expect(await usedKb()).toBeLessThan(before);
+  await remove('Older').click();
+  await dialog(page, 'Delete “Older” from your account?').getByRole('button', { name: 'Delete' }).click();
+  await expect(list).toContainText('No documents in your account.');
+  await expect(list.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(page.locator('#doc-menu-open')).toBeFocused();
+
+  // The local document stays, and saving it asks before it puts the account copy back.
+  await expect(page.locator('#draft-title')).toHaveValue('Newer');
+  await expect(page.locator('#editor')).toHaveValue('y'.repeat(20_000));
+  await documentAction(page, '#account-save');
+  await dialog(page, 'Deleted from your account').getByRole('button', { name: 'Cancel' }).click();
+  await expect(status(page)).toContainText('Not saved to your account.');
+  await documentAction(page, '#account-save');
+  await dialog(page, 'Deleted from your account').getByRole('button', { name: 'Save again' }).click();
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+});
+
+test('says why an account document was not deleted', async ({ browser }) => {
+  let allowed = true;
+  const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, limiter: { allow: async () => allowed } });
+  const laptopContext = await browser.newContext();
+  const phoneContext = await browser.newContext();
+  const { requests } = await serveAccount(laptopContext, 'user_a', ORIGIN, server);
+  await serveAccount(phoneContext, 'user_a', ORIGIN, server);
+  const laptop = await laptopContext.newPage();
+  const phone = await phoneContext.newPage();
+  await signIn(laptop);
+  const code = await setUp(laptop);
+  await closeSettings(laptop);
+  await write(laptop, 'Shared', 'From the laptop');
+  await documentAction(laptop, '#account-save');
+  await expect(status(laptop)).toContainText('Saved to your account, encrypted.');
+  const id = decodeURIComponent(/\/account\/docs\/([^?]+)/.exec(requests.find((request) => request.method === 'PUT' && request.url.includes('/account/docs/'))!.url)![1]!);
+  await signIn(phone);
+  await unlockWithCode(phone, code);
+  await closeSettings(phone);
+
+  const list = dialog(phone, 'Open from account');
+  const question = dialog(phone, 'Delete “Shared” from your account?');
+  const deleteShared = async () => {
+    await list.getByRole('button', { name: 'Delete “Shared” from your account' }).click();
+    await question.getByRole('button', { name: 'Delete' }).click();
+  };
+
+  // Saved from another device after the phone listed it: nothing newer is lost.
+  await documentAction(phone, '#account-open');
+  await expect(list).toBeVisible();
+  await laptop.locator('#editor').fill('Newer from the laptop');
+  await documentAction(laptop, '#account-save');
+  await expect.poll(async () => (await server.store.get('user_a', id))?.doc.revision).toBe(2);
+  await deleteShared();
+  await expect(list).toHaveAccessibleDescription('Not deleted: this document was saved from another device. Check it and try again.');
+  await expect(list.getByRole('button', { name: /^Shared/ })).toBeFocused();
+
+  // Too many requests, a lost connection and an expired sign-in are told apart.
+  allowed = false;
+  await deleteShared();
+  await expect(list).toHaveCount(0);
+  await expect(status(phone)).toContainText('Too many account requests in a short time. Wait a minute and try again.');
+  allowed = true;
+  await documentAction(phone, '#account-open');
+  let answer: 'abort' | 401 | undefined = 'abort';
+  await phoneContext.route('**/account/docs/**', async (route) => {
+    if (route.request().method() !== 'DELETE' || answer === undefined) return route.fallback();
+    return answer === 'abort' ? route.abort() : route.fulfill({ status: answer, headers: { 'Access-Control-Allow-Origin': ORIGIN }, json: { error: 'unauthorized' } });
+  });
+  await deleteShared();
+  await expect(list).toHaveAccessibleDescription('Could not delete the account document. Try again.');
+  answer = 401;
+  await deleteShared();
+  await expect(list).toHaveCount(0);
+  await expect(status(phone)).toContainText('Sign in and unlock your account in Settings → Account first.');
+  expect((await server.store.get('user_a', id))?.doc.revision).toBe(2);
+
+  // Deleted by another device meanwhile.
+  answer = undefined;
+  await documentAction(phone, '#account-open');
+  await expect(list).toBeVisible();
+  await server.store.delete('user_a', id, 2, Date.now());
+  await deleteShared();
+  await expect(list).toHaveAccessibleDescription('This document was already deleted.');
+  await expect(list).toContainText('No documents in your account.');
+  await laptopContext.close();
+  await phoneContext.close();
 });
 
 test('asks to sign in and unlock first', async ({ page, context }) => {
@@ -144,7 +281,7 @@ test('editor windows on the host page use the host account', async ({ page, cont
   await frame.locator('#doc-menu-open').click();
   await frame.locator('#account-open').click();
   // The window opens the copy itself, as Import does.
-  await frame.getByRole('dialog', { name: 'Open from account' }).getByRole('button', { name: /Untitled document/ }).click();
+  await frame.getByRole('dialog', { name: 'Open from account' }).getByRole('button', { name: /^Untitled document/ }).click();
   await expect(frame.locator('#status-line')).toContainText('Opened a copy of “Untitled document” from your account.');
   await expect(frame.locator('#editor')).toHaveValue('Из окна');
 });

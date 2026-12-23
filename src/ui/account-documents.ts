@@ -6,9 +6,10 @@
  * Save writes the shown title and text on top of the revision this browser last saved or
  * opened, so a newer save from another device is shown as a choice, never overwritten
  * silently. Open makes a new local document from the account copy and remembers the link, so
- * saving it later continues from that revision.
+ * saving it later continues from that revision. The same list deletes account documents (#593);
+ * documents on this device are never touched.
  */
-import type { AccountDocumentContent, AccountDocumentsApi, SaveResult } from '../account/documents';
+import type { AccountDocumentContent, AccountDocumentsApi, DeleteResult, ListResult, SaveResult } from '../account/documents';
 import { askConfirmChoice } from './confirm-dialog';
 
 export interface AccountDocumentsDeps {
@@ -46,7 +47,8 @@ function saveProblem(result: Exclude<SaveResult, { ok: true }>): string {
     case 'too_large':
       return 'Not saved: this document is too large to keep in the account. Export it as a file instead.';
     case 'document_limit':
-      return `Not saved: your account cannot hold any more documents${result.documentLimit !== null ? ` (the limit is ${result.documentLimit})` : ''}. Documents already in it can still be saved. Export this one as a file instead.`;
+      if (result.deletedIncluded) return `Not saved: your account has reached its document history limit${result.documentLimit !== null ? ` (the limit is ${result.documentLimit})` : ''}, including deleted documents. Deleting a document will not make room for a new one. Documents already in the account can still be saved. Export this one as a file instead.`;
+      return `Not saved: your account cannot hold any more documents${result.documentLimit !== null ? ` (the limit is ${result.documentLimit})` : ''}. Documents already in it can still be saved. Delete one you no longer need in Open from account… to make room, or export this one as a file instead.`;
     case 'rate_limited':
       return `Not saved to your account. ${TOO_MANY_REQUESTS}`;
     case 'conflict':
@@ -56,8 +58,34 @@ function saveProblem(result: Exclude<SaveResult, { ok: true }>): string {
   }
 }
 
-/** Lists the account's documents; resolves with the chosen id, or undefined when closed. */
-function chooseAccountDocument(docs: { id: string; title: string; updatedAt: number; size: number }[], usage: string, returnFocus: HTMLElement): Promise<string | undefined> {
+type ListedDocument = Extract<ListResult, { ok: true }>['docs'][number];
+type ListControl = 'open' | 'delete';
+
+const LIST_PROBLEMS: Record<Extract<ListResult, { ok: false }>['reason'], string> = { locked: NEEDS_UNLOCK, rate_limited: TOO_MANY_REQUESTS, failed: 'Could not list your account documents. Try again.' };
+
+const DELETED = 'Deleted from your account.';
+const DELETE_PROBLEMS: Record<Extract<DeleteResult, { ok: false }>['reason'], string> = {
+  locked: NEEDS_UNLOCK,
+  conflict: 'Not deleted: this document was saved from another device. Check it and try again.',
+  missing: 'This document was already deleted.',
+  rate_limited: TOO_MANY_REQUESTS,
+  failed: 'Could not delete the account document. Try again.',
+};
+
+const titleOf = (doc: ListedDocument): string => doc.title || 'Untitled document';
+
+/**
+ * Lists the account's documents; resolves with the chosen one and what to do with it, or
+ * undefined when closed. `notice` says how a delete ended, and `focus` is the control to start
+ * on; without it, or when it is gone, the first document is focused.
+ */
+function chooseAccountDocument(
+  docs: ListedDocument[],
+  usage: string,
+  returnFocus: HTMLElement,
+  notice: string,
+  focus?: { id: string; control: ListControl },
+): Promise<{ doc: ListedDocument; control: ListControl } | undefined> {
   return new Promise((resolve) => {
     const dialog = document.createElement('dialog');
     dialog.id = 'account-open-dialog';
@@ -66,26 +94,41 @@ function chooseAccountDocument(docs: { id: string; title: string; updatedAt: num
     const title = Object.assign(document.createElement('h2'), { id: 'account-open-title', textContent: 'Open from account' });
     const note = Object.assign(document.createElement('p'), { className: 'setting-note', textContent: `Opens a copy here as a new document. ${usage}` });
     const list = Object.assign(document.createElement('ul'), { className: 'template-list' });
-    let chosen: string | undefined;
-    for (const doc of [...docs].sort((a, b) => b.updatedAt - a.updatedAt)) {
-      const choice = Object.assign(document.createElement('button'), { type: 'button', className: 'template-choice' });
-      const name = Object.assign(document.createElement('strong'), { textContent: doc.title || 'Untitled document' });
-      const detail = Object.assign(document.createElement('span'), { textContent: `Saved ${new Date(doc.updatedAt).toLocaleString()} · ${formatBytes(doc.size)}` });
-      choice.append(name, detail);
-      choice.addEventListener('click', () => {
-        chosen = doc.id;
+    let chosen: { doc: ListedDocument; control: ListControl } | undefined;
+    let focused: HTMLButtonElement | undefined;
+    const choose = (control: ListControl, button: HTMLButtonElement, doc: ListedDocument) => {
+      button.addEventListener('click', () => {
+        chosen = { doc, control };
         dialog.close();
       });
-      const item = document.createElement('li');
-      item.append(choice);
+      if (focus?.id === doc.id && focus.control === control) focused = button;
+    };
+    for (const doc of docs) {
+      const choice = Object.assign(document.createElement('button'), { type: 'button', className: 'template-choice' });
+      const name = Object.assign(document.createElement('strong'), { textContent: titleOf(doc) });
+      const detail = Object.assign(document.createElement('span'), { textContent: `Saved ${new Date(doc.updatedAt).toLocaleString()} · ${formatBytes(doc.size)}` });
+      choice.append(name, detail);
+      choose('open', choice, doc);
+      const remove = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Delete…' });
+      remove.setAttribute('aria-label', `Delete “${titleOf(doc)}” from your account`);
+      choose('delete', remove, doc);
+      const item = Object.assign(document.createElement('li'), { className: 'account-document' });
+      item.append(choice, remove);
       list.append(item);
     }
-    if (docs.length === 0) list.append(Object.assign(document.createElement('li'), { textContent: 'No documents in your account yet. Use Save to account to add this one.' }));
+    if (docs.length === 0) list.append(Object.assign(document.createElement('li'), { textContent: 'No documents in your account. Use Save to account to add this one.' }));
     const cancel = Object.assign(document.createElement('button'), { type: 'button', id: 'account-open-cancel', textContent: 'Cancel' });
     cancel.addEventListener('click', () => dialog.close());
     const actions = Object.assign(document.createElement('div'), { className: 'template-actions' });
     actions.append(cancel);
-    dialog.append(title, note, list, actions);
+    dialog.append(title);
+    if (notice) {
+      // The page's status line is out of reach behind this modal; as its description, the result
+      // is read when the dialog opens.
+      dialog.append(Object.assign(document.createElement('p'), { id: 'account-open-notice', textContent: notice }));
+      dialog.setAttribute('aria-describedby', 'account-open-notice');
+    }
+    dialog.append(note, list, actions);
     dialog.addEventListener('keydown', (event) => event.stopPropagation());
     dialog.addEventListener(
       'close',
@@ -98,7 +141,7 @@ function chooseAccountDocument(docs: { id: string; title: string; updatedAt: num
     );
     document.body.append(dialog);
     dialog.showModal();
-    (list.querySelector<HTMLButtonElement>('button') ?? cancel).focus();
+    (focused ?? list.querySelector<HTMLButtonElement>('button') ?? cancel).focus();
   });
 }
 
@@ -166,15 +209,46 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
     const opener = deps.returnFocus();
     const api = unlocked(opener);
     if (!api) return;
-    const listed = await api.list();
-    if (!listed.ok) {
-      const problems = { locked: NEEDS_UNLOCK, rate_limited: TOO_MANY_REQUESTS, failed: 'Could not list your account documents. Try again.' };
-      return deps.announce(problems[listed.reason]);
+    let listed = await api.list();
+    let notice = '';
+    let focus: { id: string; control: ListControl } | undefined;
+    // The list closes for the question, which would open beneath it, and comes back after it.
+    for (;;) {
+      if (!listed.ok) return deps.announce(notice || LIST_PROBLEMS[listed.reason]);
+      const usage = listed.quotaBytes === null ? `${formatBytes(listed.usedBytes)} used.` : `${formatBytes(listed.usedBytes)} of ${formatBytes(listed.quotaBytes)} used.`;
+      const docs = [...listed.docs].sort((a, b) => b.updatedAt - a.updatedAt);
+      const chosen = await chooseAccountDocument(docs, usage, opener, notice, focus);
+      if (!chosen) return;
+      const { doc, control } = chosen;
+      if (control === 'open') return openCopy(api, doc.id);
+      const confirmed = await askConfirmChoice({
+        title: `Delete “${titleOf(doc)}” from your account?`,
+        message: 'This removes it from the account for all your devices. Copies saved on your devices stay.',
+        confirmLabel: 'Delete',
+        cancelLabel: 'Keep',
+        returnFocus: opener,
+      });
+      if (!confirmed) {
+        notice = '';
+        focus = { id: doc.id, control: 'delete' };
+        continue;
+      }
+      const deleted = await api.delete(doc.id, doc.revision, listed.keyId);
+      notice = deleted.ok ? DELETED : DELETE_PROBLEMS[deleted.reason];
+      // Listing again would be refused for the same reason.
+      if (!deleted.ok && (deleted.reason === 'locked' || deleted.reason === 'rate_limited')) return deps.announce(notice);
+      listed = await api.list();
+      const stays = listed.ok && listed.docs.some((entry) => entry.id === doc.id);
+      // Deleted after all: only the answer was lost.
+      if (listed.ok && !stays && !deleted.ok && deleted.reason === 'failed') notice = DELETED;
+      const at = docs.indexOf(doc);
+      const next = stays ? doc : (docs[at + 1] ?? docs[at - 1]);
+      focus = next && { id: next.id, control: 'open' };
     }
-    const usage = listed.quotaBytes === null ? `${formatBytes(listed.usedBytes)} used.` : `${formatBytes(listed.usedBytes)} of ${formatBytes(listed.quotaBytes)} used.`;
-    const chosen = await chooseAccountDocument(listed.docs, usage, opener);
-    if (!chosen) return;
-    const opened = await api.open(chosen);
+  });
+
+  const openCopy = async (api: AccountDocumentsApi, id: string): Promise<void> => {
+    const opened = await api.open(id);
     if (!opened.ok) {
       const problems = {
         locked: NEEDS_UNLOCK,
@@ -198,5 +272,5 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
       created.opened ? `Opened a copy of “${opened.content.title}” from your account.` : `A copy of “${opened.content.title}” from your account was saved in Documents; current text was kept.`,
       { keepConflict: created.conflict },
     );
-  });
+  };
 }

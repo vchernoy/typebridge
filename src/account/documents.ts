@@ -7,11 +7,13 @@
  * Each browser remembers which account document a local document was saved as, and at which
  * revision (`typebridge.accountLinks.v1`, per account key). A save writes on top of that
  * revision, so a newer save from another device is reported as a conflict, never overwritten
- * silently. Nothing here runs unless the person chooses Save to account or Open from account.
+ * silently. Deleting an account document keeps the local ones and their links, marked, so the
+ * next save asks before it puts the document back (#593). Nothing here runs unless the person
+ * chooses Save to account or Open from account.
  */
 import type { Account } from './account';
 import { AccountError, ConflictError } from './client';
-import { listDocuments, openStoredDocument, saveDocument } from './session';
+import { deleteStoredDocument, listDocuments, openStoredDocument, saveDocument } from './session';
 
 export const ACCOUNT_LINKS_STORAGE = 'typebridge.accountLinks.v1';
 
@@ -32,17 +34,21 @@ export type SaveResult =
   | { ok: false; reason: 'quota'; usedBytes: number | null; quotaBytes: number | null }
   | { ok: false; reason: 'too_large' }
   /** The account has as many documents as it may; those already in it can still be saved. */
-  | { ok: false; reason: 'document_limit'; documentLimit: number | null }
+  | { ok: false; reason: 'document_limit'; documentLimit: number | null; deletedIncluded?: true }
   | { ok: false; reason: 'rate_limited' }
   | { ok: false; reason: 'failed'; status: number | null };
 
+/** `keyId` names the account that was listed; pass it back to `delete`. */
 export type ListResult =
-  | { ok: true; docs: { id: string; title: string; revision: number; updatedAt: number; size: number }[]; usedBytes: number; quotaBytes: number | null }
+  | { ok: true; keyId: string; docs: { id: string; title: string; revision: number; updatedAt: number; size: number }[]; usedBytes: number; quotaBytes: number | null }
   | { ok: false; reason: 'locked' | 'rate_limited' | 'failed' };
 
 /** `keyId` names the account the document came from; pass it back to `link`. */
 export type OpenResult =
   | { ok: true; id: string; revision: number; keyId: string; content: AccountDocumentContent } | { ok: false; reason: 'locked' | 'missing' | 'unreadable' | 'rate_limited' | 'failed' };
+
+/** `conflict`: another device saved it since `revision`. `missing`: it was already deleted. */
+export type DeleteResult = { ok: true } | { ok: false; reason: 'locked' | 'conflict' | 'missing' | 'rate_limited' | 'failed' };
 
 /** What editor windows call. Every method resolves; none throws. */
 export interface AccountDocumentsApi {
@@ -57,6 +63,11 @@ export interface AccountDocumentsApi {
   save(localId: string, content: AccountDocumentContent, base?: { revision: number; keyId: string }): Promise<SaveResult>;
   list(): Promise<ListResult>;
   open(accountId: string): Promise<OpenResult>;
+  /**
+   * Deletes the account copy at `revision`; local documents stay. A `keyId` from another account
+   * (the page switched since the list was read) is refused as locked.
+   */
+  delete(accountId: string, revision: number, keyId: string): Promise<DeleteResult>;
   /** Remembers that `localId` is a local copy of `accountId` at `revision`, in the account `keyId`. */
   link(localId: string, accountId: string, revision: number, keyId: string): void;
 }
@@ -67,7 +78,9 @@ function requestProblem(error: unknown): 'locked' | 'rate_limited' | 'failed' {
   return error instanceof AccountError && error.status === 429 ? 'rate_limited' : 'failed';
 }
 
-type Links = Record<string, { accountId: string; revision: number }>;
+/** `deleted`: this browser deleted the account copy at `revision`, so a save there would bring it back. */
+type Link = { accountId: string; revision: number; deleted?: true };
+type Links = Record<string, Link>;
 
 type LinkStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -105,6 +118,8 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
   // Links that could not be stored (storage full or blocked) are kept for this page, so saves
   // still go to the account document that was opened or saved.
   const unstored: Record<string, Links> = {};
+  // Deletes that may have landed although their answer was lost; the next list settles them.
+  let unanswered: { accountId: string; revision: number; key: string }[] = [];
   const getLink = (localId: string) => {
     const key = keyId();
     const link = key ? (unstored[key]?.[localId] ?? readLinks(storage)[key]?.[localId]) : undefined;
@@ -118,9 +133,24 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
     else unstored[key] = { ...unstored[key], [localId]: { accountId, revision } };
   };
 
+  const markDeleted = (accountId: string, revision: number, key: string) => {
+    const mark = (links: Links | undefined): Links | undefined => {
+      const at = Object.entries(links ?? {}).filter(([, link]) => link.accountId === accountId && link.revision === revision);
+      return at.length > 0 ? { ...links, ...Object.fromEntries(at.map(([localId, link]) => [localId, { ...link, deleted: true as const }])) } : undefined;
+    };
+    const kept = mark(unstored[key]);
+    if (kept) unstored[key] = kept;
+    const links = readLinks(storage);
+    const marked = mark(links[key]);
+    if (marked && !writeLinks(storage, { ...links, [key]: marked })) unstored[key] = { ...marked, ...unstored[key] };
+  };
+
   return {
     ready: () => account.unlocked !== null,
-    linked: getLink,
+    linked: (localId) => {
+      const link = getLink(localId);
+      return link && { accountId: link.accountId, revision: link.revision };
+    },
     link: setLink,
 
     async save(localId, content, base) {
@@ -129,6 +159,8 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
       const key = unlocked.keyId;
       const link = getLink(localId);
       const accountId = link?.accountId ?? localId;
+      // The server lets a save at the deleted revision create the document again, so ask here.
+      if (link?.deleted && !base) return { ok: false, reason: 'conflict', current: null, deletedRevision: link.revision, keyId: key };
       try {
         const revision = await saveDocument(account.client, unlocked, accountId, base?.revision ?? link?.revision ?? 0, {
           title: content.title,
@@ -137,7 +169,11 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
         setLink(localId, accountId, revision, key);
         return { ok: true, revision };
       } catch (error) {
-        if (error instanceof ConflictError) return { ok: false, reason: 'conflict', current: error.current, keyId: key, ...(error.deletedRevision !== undefined ? { deletedRevision: error.deletedRevision } : {}) };
+        if (error instanceof ConflictError) {
+          // Another device changed it after the delete: drop the mark, so the next save asks the server.
+          if (link?.deleted) setLink(localId, accountId, link.revision, key);
+          return { ok: false, reason: 'conflict', current: error.current, keyId: key, ...(error.deletedRevision !== undefined ? { deletedRevision: error.deletedRevision } : {}) };
+        }
         if (error instanceof AccountError && error.code === 'quota_exceeded') {
           const used = error.body.usedBytes;
           const quota = error.body.quotaBytes;
@@ -146,7 +182,7 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
         if (error instanceof AccountError && error.code === 'too_large') return { ok: false, reason: 'too_large' };
         if (error instanceof AccountError && error.code === 'document_limit') {
           const limit = error.body.documentLimit;
-          return { ok: false, reason: 'document_limit', documentLimit: typeof limit === 'number' ? limit : null };
+          return { ok: false, reason: 'document_limit', documentLimit: typeof limit === 'number' ? limit : null, ...(error.body.deletedIncluded === true ? { deletedIncluded: true as const } : {}) };
         }
         if (error instanceof AccountError && error.status === 429) return { ok: false, reason: 'rate_limited' };
         if (error instanceof AccountError && (error.status === 401 || error.code === 'wrong_key')) return { ok: false, reason: 'locked' };
@@ -159,7 +195,13 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
       if (!unlocked) return { ok: false, reason: 'locked' };
       try {
         const listed = await listDocuments(account.client, unlocked);
-        return { ok: true, ...listed, docs: listed.docs.map(({ id, title, revision, updatedAt, size }) => ({ id, title, revision, updatedAt, size })) };
+        const revisions = new Map(listed.docs.map(({ id, revision }) => [id, revision]));
+        unanswered = unanswered.filter(({ accountId, revision, key }) => {
+          if (key !== unlocked.keyId) return true;
+          if (!revisions.has(accountId)) markDeleted(accountId, revision, key);
+          return revisions.get(accountId) === revision; // Still there: the delete may yet land.
+        });
+        return { ok: true, keyId: unlocked.keyId, ...listed, docs: listed.docs.map(({ id, title, revision, updatedAt, size }) => ({ id, title, revision, updatedAt, size })) };
       } catch (error) {
         return { ok: false, reason: requestProblem(error) };
       }
@@ -178,6 +220,26 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
         // Opening failed in the browser: a key or envelope that does not decrypt.
         return { ok: false, reason: 'unreadable' };
       }
+    },
+
+    async delete(accountId, revision, key) {
+      const unlocked = account.unlocked;
+      if (!unlocked || unlocked.keyId !== key) return { ok: false, reason: 'locked' };
+      let result: DeleteResult = { ok: true };
+      try {
+        await deleteStoredDocument(account.client, unlocked, accountId, revision);
+      } catch (error) {
+        if (error instanceof ConflictError) return { ok: false, reason: 'conflict' };
+        if (error instanceof AccountError && error.code === 'wrong_key') return { ok: false, reason: 'locked' };
+        if (!(error instanceof AccountError) || error.status !== 404) {
+          const reason = requestProblem(error);
+          if (reason === 'failed') unanswered.push({ accountId, revision, key });
+          return { ok: false, reason };
+        }
+        result = { ok: false, reason: 'missing' }; // Perhaps an earlier try landed and its answer was lost.
+      }
+      markDeleted(accountId, revision, key);
+      return result;
     },
   };
 }
