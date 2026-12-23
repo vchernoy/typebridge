@@ -101,7 +101,7 @@ When the short-link API is configured (`VITE_SHORT_LINK_API` at build time), the
 - **Expiry.** The sender chooses 1, 3 or 7 days (default 3). These choices must match the server's `FREE_EXPIRY_DAYS`.
   - **Owner key.** In **Settings → Short links → Owner key**, the owner of the site can save a key in this browser (localStorage `typebridge.shortLinkOwnerKey.v1`). The key adds **Never**, is sent only as `Authorization: Bearer` to the API, and is never put in a link. A wrong key is reported.
   - **Signed in on the owner plan** ([#435](https://github.com/vchernoy/typebridge/issues/435)). In builds with accounts, choosing Short link while signed in asks the API once which expiries the account's plan allows; the owner plan adds **Never** without an owner key. The session token is sent only with an expiry beyond the free ones, so free links stay anonymous; a saved owner key is used instead when there is one. If the sign-in has ended, the dialog says so.
-- **Deleting.** After creating a link, the small **Delete this link** action under it removes it from the server. Every link made in this browser and not yet expired is also listed in **Settings → Short links**, each with its own Delete button, including after the dialog was closed or an option changed; the Short link panel says where to find them. Links made in an editor window appear in the host page's Settings too. The list comes from localStorage `typebridge.shortLinks.v1`, which keeps the id, delete token, creation time and expiry only: no text, title or key. When the browser blocks site storage, a link can be deleted only while its dialog stays open, and the dialog says so. Changing a reader option withdraws the made link from the field above, because it no longer matches the long link.
+- **Deleting.** After creating a link, the small **Delete this link** action under it removes it from the server. Every link made in this browser and not yet expired is also listed in **Settings → Short links**, each with its own Delete button, including after the dialog was closed or an option changed; the Short link panel says where to find them. Links made in an editor window appear in the host page's Settings too. The list comes from localStorage `typebridge.shortLinks.v1`, which keeps the id, delete token, creation time and expiry, and the title of a link's [public preview](#opt-in-preview-with-the-documents-title-514): no text, no other title and no key. When the browser blocks site storage, a link can be deleted only while its dialog stays open, and the dialog says so. Changing a reader option withdraws the made link from the field above, because it no longer matches the long link.
 
 ## Embedding
 
@@ -178,7 +178,7 @@ Anonymous links cannot publish a preview. The preview is stored with the link (`
 `preview_description`; migration `0003_link_previews.sql`) and is deleted or expires with it.
 `VITE_SHORT_LINK_PREVIEW_BASE` can point preview links at another host serving the same Worker;
 by default they use the API's origin. Re-sharing from a page opened through `/p/` offers the `/s/`
-form of the link. Managing a preview in Settings → Short links is a later step of #514.
+form of the link.
 
 **Always deletable.** A preview link is offered only where this browser can keep the link's delete
 token. Settings → Short links lists the link, and it can be deleted from there. Where site data is
@@ -199,15 +199,24 @@ unconfirmed, Settings shows "Expiry not confirmed", and the dialog does not clai
 a listed link that the server no longer has (it expired, or was deleted elsewhere; the server
 answers 403 `forbidden` to the token it issued) removes it from the list instead of failing forever.
 
+**Removing the preview, keeping the link.** Settings → Short links shows such a link as `…/p/<id>`
+with its public title and a **Remove preview** button beside Delete. It calls
+`DELETE /api/v1/s/<id>/preview` with the link's delete token. The server clears the title and
+description and deletes the card image. The posted `/p/<id>#<key>` address still opens the document,
+and crawlers get the generic card. Our card disappears within 5 minutes; sites that already showed
+the preview may keep their own copy. A preview cannot be edited: make a new link instead. Links made
+before this was added are listed without their preview, because their records do not mention it; to
+withdraw the preview of one of those, delete the link.
+
 **The card image.** With the preview on, the dialog draws a 1200×630 card (the title in large
 type, the description below it, the TypeBridge logo and name at the bottom, the brand colours on
 the left edge) on a canvas in the author's browser, and shows it under the fields as they type.
 After the link is created, the card is uploaded with `PUT /api/v1/s/<id>/preview-image`. The link's
 delete token authorizes this, so only the browser that made the link can upload it. Then the link
 is copied. The Worker only checks that the upload is a 1200×630 PNG of at most 400 kB, stores it in
-R2 next to the ciphertext (`p/<id>.png`), and deletes it with the link. The preview page's
-`og:image` is `/p/<id>/og.png`; without an uploaded card, or once the link is gone, that address
-redirects to the site's generic `og-image.png`. The card is drawn in the browser because rendering
+R2 next to the ciphertext (`p/<id>.png`), and deletes it with the link or its preview. The preview page's
+`og:image` is `/p/<id>/og.png`; without an uploaded card, or once the link or its preview is gone,
+that address redirects to the site's generic `og-image.png`. The card is drawn in the browser because rendering
 text in the Worker would not fit the Workers Free plan's 10 ms CPU limit per request. Like the
 title, the image is public.
 
