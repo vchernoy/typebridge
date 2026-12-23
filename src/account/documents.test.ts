@@ -170,6 +170,34 @@ describe('account documents (#435)', () => {
     expect(await docs.delete('local-1', 3, keyId)).toEqual({ ok: false, reason: 'locked' });
   });
 
+  it('asks before putting a document back when only the next list shows that the delete landed', async () => {
+    let answer: 'server' | 'lost' | 'offline' = 'server';
+    const server = accountTestServer({ now: NOW });
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (answer === 'offline') throw new TypeError('Failed to fetch');
+      const response = await server.fetch(input, init);
+      if (answer === 'lost') throw new TypeError('Failed to fetch');
+      return response;
+    }) as typeof server.fetch;
+    const { account, docs } = await device({ ...server, fetch });
+    const keyId = account.unlocked!.keyId;
+    await docs.save('local-1', doc('first'));
+
+    // A delete that never arrived leaves the document and its link as they were.
+    answer = 'offline';
+    expect(await docs.delete('local-1', 1, keyId)).toEqual({ ok: false, reason: 'failed' });
+    answer = 'server';
+    expect(await docs.list()).toMatchObject({ ok: true, docs: [{ id: 'local-1', revision: 1 }] });
+    expect(await docs.save('local-1', doc('second'))).toEqual({ ok: true, revision: 2 });
+
+    answer = 'lost';
+    expect(await docs.delete('local-1', 2, keyId)).toEqual({ ok: false, reason: 'failed' });
+    answer = 'server';
+    expect(await docs.list()).toMatchObject({ ok: true, docs: [] });
+    expect(await docs.save('local-1', doc('third'))).toEqual({ ok: false, reason: 'conflict', current: null, deletedRevision: 2, keyId });
+    expect(await docs.list()).toMatchObject({ ok: true, docs: [] });
+  });
+
   it('keeps links on this page when storage cannot be written', async () => {
     const server = accountTestServer({ now: NOW });
     const laptop = await device(server);

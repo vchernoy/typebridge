@@ -118,6 +118,8 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
   // Links that could not be stored (storage full or blocked) are kept for this page, so saves
   // still go to the account document that was opened or saved.
   const unstored: Record<string, Links> = {};
+  // Deletes that may have landed although their answer was lost; the next list settles them.
+  let unanswered: { accountId: string; revision: number; key: string }[] = [];
   const getLink = (localId: string) => {
     const key = keyId();
     const link = key ? (unstored[key]?.[localId] ?? readLinks(storage)[key]?.[localId]) : undefined;
@@ -193,6 +195,12 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
       if (!unlocked) return { ok: false, reason: 'locked' };
       try {
         const listed = await listDocuments(account.client, unlocked);
+        const revisions = new Map(listed.docs.map(({ id, revision }) => [id, revision]));
+        unanswered = unanswered.filter(({ accountId, revision, key }) => {
+          if (key !== unlocked.keyId) return true;
+          if (!revisions.has(accountId)) markDeleted(accountId, revision, key);
+          return revisions.get(accountId) === revision; // Still there: the delete may yet land.
+        });
         return { ok: true, keyId: unlocked.keyId, ...listed, docs: listed.docs.map(({ id, title, revision, updatedAt, size }) => ({ id, title, revision, updatedAt, size })) };
       } catch (error) {
         return { ok: false, reason: requestProblem(error) };
@@ -223,7 +231,11 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
       } catch (error) {
         if (error instanceof ConflictError) return { ok: false, reason: 'conflict' };
         if (error instanceof AccountError && error.code === 'wrong_key') return { ok: false, reason: 'locked' };
-        if (!(error instanceof AccountError) || error.status !== 404) return { ok: false, reason: requestProblem(error) };
+        if (!(error instanceof AccountError) || error.status !== 404) {
+          const reason = requestProblem(error);
+          if (reason === 'failed') unanswered.push({ accountId, revision, key });
+          return { ok: false, reason };
+        }
         result = { ok: false, reason: 'missing' }; // Perhaps an earlier try landed and its answer was lost.
       }
       markDeleted(accountId, revision, key);
