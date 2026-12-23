@@ -74,6 +74,7 @@ test('Export… opens a keyboard menu that closes alone on Escape', async ({ pag
   await page.keyboard.press('ArrowUp');
   await page.keyboard.press('ArrowUp');
   await expect(menu.getByRole('menuitem', { name: 'Interactive HTML', exact: true })).toBeFocused();
+  await expect(menu.getByRole('menuitem', { name: 'Interactive HTML', exact: true })).toHaveAccessibleDescription(/opens offline\. Nothing is uploaded/);
   // Escape closes only the Export menu; Documents stays open with focus on Export….
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
