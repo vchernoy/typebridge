@@ -6,7 +6,7 @@
 import { newDraft } from '../editor/drafts';
 import type { Editor } from '../editor/editor';
 import { getStoredDraft, listStoredDrafts, openDraftDatabase, type StoredDraft } from '../editor/indexeddb';
-import { STORAGE_UNAVAILABLE, type StatusKind } from '../editor/status';
+import { STORAGE_SLOW, STORAGE_UNAVAILABLE, type StatusKind } from '../editor/status';
 import type { EditorState } from './editor-state';
 import { comparisonViewerHref } from './route';
 import type { Workspace } from './workspace';
@@ -137,7 +137,8 @@ export function createViewerMode(state: EditorState, deps: ViewerDeps) {
     let bootDb: IDBDatabase | undefined;
     applyViewerChrome();
     try {
-      bootDb = await openDraftDatabase(deps.onDatabaseUpgrade);
+      // The status of the document (or of the failure) replaces this message.
+      bootDb = await openDraftDatabase(deps.onDatabaseUpgrade, () => { if (current()) deps.setSaveStatus(STORAGE_SLOW); });
       requireCurrent();
       state.db = bootDb;
       // Only the requested id is loaded for display; the list feeds the Documents menu.
