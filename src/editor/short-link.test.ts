@@ -221,12 +221,22 @@ describe('short links with a public preview (#514)', () => {
     rememberCreatedShortLink(other, storage);
     expect(listCreatedShortLinks(3, storage)).toEqual([other, link]);
     forgetShortLinkPreview(link.id, storage);
-    expect(listCreatedShortLinks(3, storage)).toEqual([other, { id: link.id, deleteToken: 't', expiresAt: null, createdAt: 1 }]);
+    expect(listCreatedShortLinks(3, storage)).toEqual([other, { id: link.id, deleteToken: 't', expiresAt: null, createdAt: 1, noPreview: true }]);
     expect(map.get(CREATED_SHORT_LINKS_STORAGE)).not.toContain('Public title');
     // A link taken off the list meanwhile is not put back.
     forgetCreatedShortLink(link.id, storage);
     forgetShortLinkPreview(link.id, storage);
     expect(listCreatedShortLinks(3, storage)).toEqual([other]);
+  });
+
+  it('tells a link without a preview from an older record that says nothing (#622)', () => {
+    const map = new Map<string, string>();
+    const storage = { getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => void map.set(key, value) };
+    const older = { id: 'AbCdEfGhIj', deleteToken: 't', expiresAt: null, createdAt: 1 };
+    const plain = { id: 'ZyXwVuTsRq', deleteToken: 'u', expiresAt: null, createdAt: 2, noPreview: true as const };
+    rememberCreatedShortLink(older, storage);
+    rememberCreatedShortLink(plain, storage);
+    expect(listCreatedShortLinks(3, storage)).toEqual([plain, older]);
   });
 
   it('derives the preview base from the API origin', async () => {

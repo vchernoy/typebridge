@@ -193,11 +193,12 @@ export class AccountStore {
     await this.release(objectKey);
     if (!claimed) return { ok: false, ...state, tryAgain: true };
     if ((state.revision ?? state.deletedRevision ?? 0) !== base) return { ok: false, ...state };
-    // Not a conflict, so a limit refused it. Name the one that is reached.
+    // Not a conflict, so a limit refused it. Name the one that is reached; of both document limits
+    // the total, since deleting a document would not make room then (#623).
     const { live: liveNow, deleted, bytes, otherBytes } = await this.usage(userId, id);
     if (state.revision === null && maxDocuments !== null && maxTotal !== null) {
-      if (liveNow >= maxDocuments) return { ok: false, ...state, documentLimit: 'live' };
       if (state.deletedRevision === undefined && liveNow + deleted >= maxTotal) return { ok: false, ...state, documentLimit: 'total' };
+      if (liveNow >= maxDocuments) return { ok: false, ...state, documentLimit: 'live' };
     }
     if (quotaBytes !== null && otherBytes + size > quotaBytes) return { ok: false, ...state, quotaExceeded: true, usedBytes: bytes };
     // Another request made room since: the same save would go through now.

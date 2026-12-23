@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
-import { Account, AccountLockedError, IDLE_LOCK_MS } from './account';
+import { Account, AccountLockedError, checkIdleOnWake, IDLE_LOCK_MS } from './account';
 import { accountDocuments } from './documents';
 import { WrongKeyError } from './keys';
 import { AlreadySetUpError } from './session';
@@ -301,6 +301,99 @@ describe('locking after an hour without account use (#448)', () => {
     expect(docs.ready()).toBe(false);
     expect(await docs.save('local-1', content)).toEqual({ ok: false, reason: 'locked' });
     expect(account.state).toEqual({ kind: 'locked', methods: ['recovery-code'], idle: true });
+  });
+
+  it.each(['visibilitychange', 'pageshow', 'focus'])('locks on %s after a sleep that held the timer back, without any account action (#620)', async (type) => {
+    const { account } = await unlockedAccount();
+    const page = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'hidden' });
+    checkIdleOnWake(account, page, doc);
+    const wake = () => (type === 'visibilitychange' ? doc : page).dispatchEvent(new Event(type));
+    const seen: unknown[] = [];
+    account.onChange((state) => seen.push(state));
+    vi.setSystemTime(NOW + IDLE_LOCK_MS - 1);
+    doc.visibilityState = 'visible';
+    wake();
+    expect(account.state.kind).toBe('unlocked');
+
+    vi.setSystemTime(NOW + 9 * IDLE_LOCK_MS);
+    if (type === 'visibilitychange') {
+      doc.visibilityState = 'hidden';
+      wake();
+      expect(account.state.kind).toBe('unlocked');
+      doc.visibilityState = 'visible';
+    }
+    wake();
+    wake();
+    expect(seen).toEqual([{ kind: 'locked', methods: ['recovery-code'], idle: true }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  /** Signed in to an account whose set-up was stored, but the answer to it was lost. */
+  async function unfinishedSetUp() {
+    const server = accountTestServer({ now: NOW });
+    let drop = true;
+    const account = new Account(signInAs('user_a'), TEST_API, async (input, init) => {
+      const response = await server.fetch(input, init);
+      if (init?.method === 'PUT' && drop) throw new TypeError('Failed to fetch');
+      return response;
+    });
+    await account.signInAndLoad();
+    const pending = await account.startSetUp();
+    await expect(account.finishSetUp(pending)).rejects.toBeInstanceOf(TypeError);
+    drop = false;
+    return { account, pending };
+  }
+
+  it.each([
+    ['the timer', () => void vi.advanceTimersByTime(IDLE_LOCK_MS)],
+    ['the clock after a sleep', () => void vi.setSystemTime(NOW + 24 * IDLE_LOCK_MS)],
+  ])('forgets an unfinished set-up an hour after the last attempt, by %s (#621)', async (_by, wait) => {
+    const { account, pending } = await unfinishedSetUp();
+    wait();
+    const again = await account.startSetUp();
+    expect(again.recoveryCode).not.toBe(pending.recoveryCode);
+    expect(again.keyId).not.toBe(pending.keyId);
+    await expect(account.finishSetUp(again)).rejects.toBeInstanceOf(AlreadySetUpError);
+    expect(vi.getTimerCount()).toBe(0);
+    await account.refresh();
+    expect(account.state).toEqual({ kind: 'locked', methods: ['recovery-code'] });
+    // The code saved at the first attempt is the one that opens the account.
+    await account.unlock('recovery-code', pending.recoveryCode);
+    expect(account.unlocked?.keyId).toBe(pending.keyId);
+  });
+
+  it('does not unlock by an unfinished set-up on a refresh after the hour', async () => {
+    const { account } = await unfinishedSetUp();
+    vi.setSystemTime(NOW + IDLE_LOCK_MS);
+    await account.refresh();
+    expect(account.state).toEqual({ kind: 'locked', methods: ['recovery-code'] });
+  });
+
+  it('counts the hour of an unfinished set-up from the last attempt', async () => {
+    const { account, pending } = await unfinishedSetUp();
+    vi.advanceTimersByTime(IDLE_LOCK_MS - 1);
+    expect((await account.startSetUp()).recoveryCode).toBe(pending.recoveryCode);
+    vi.advanceTimersByTime(IDLE_LOCK_MS - 1);
+    await account.finishSetUp(await account.startSetUp());
+    expect(account.unlocked?.keyId).toBe(pending.keyId);
+  });
+
+  it('finishes a set-up whose code was saved only after an hour, also when the answer is lost', async () => {
+    const server = accountTestServer({ now: NOW });
+    let drop = true;
+    const account = new Account(signInAs('user_a'), TEST_API, async (input, init) => {
+      const response = await server.fetch(input, init);
+      if (init?.method === 'PUT' && drop) throw new TypeError('Failed to fetch');
+      return response;
+    });
+    await account.signInAndLoad();
+    const pending = await account.startSetUp(); // The dialog stays open.
+    vi.advanceTimersByTime(IDLE_LOCK_MS);
+    await expect(account.finishSetUp(pending)).rejects.toBeInstanceOf(TypeError);
+    drop = false;
+    await account.finishSetUp(await account.startSetUp());
+    expect(account.unlocked?.keyId).toBe(pending.keyId);
   });
 
   it('lets a save that has started finish', async () => {

@@ -338,7 +338,7 @@ export function createShortLinkSection(deps: {
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
     const createdAt = Date.now();
-    const listed = { createdAt, ...(linkPreview ? { previewTitle: linkPreview.title } : {}) };
+    const listed = { createdAt, ...(linkPreview ? { previewTitle: linkPreview.title } : { noPreview: true as const }) };
     const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, ...listed });
     if (current !== generation) {
       if (outcome.ok && !kept) void discardUnkept(outcome.id, outcome.deleteToken);

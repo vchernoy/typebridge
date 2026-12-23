@@ -54,8 +54,13 @@ export class Account {
   private key: Unlocked | null = null;
   private lastUse = 0;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
-  /** A set-up whose write has not succeeded yet; kept so a retry uses the same key and code. */
+  /**
+   * A set-up whose write has not succeeded yet; kept so a retry uses the same key and code, but
+   * no longer than IDLE_LOCK_MS after the last attempt (#621).
+   */
   private pending: PendingSetUp | null = null;
+  private pendingSince = 0;
+  private pendingTimer: ReturnType<typeof setTimeout> | undefined;
   /** The plan's short-link expiries, read once per sign-in (#435). */
   private limits: Promise<ShortExpiry[]> | null = null;
   private readonly listeners = new Set<(state: AccountState) => void>();
@@ -75,9 +80,17 @@ export class Account {
 
   /** The master key while unlocked on this page. Reading it does not count as use. */
   get unlocked(): Unlocked | null {
-    // A sleeping device or tab delays the timer, so the time is compared here as well.
-    if (this.key && Date.now() - this.lastUse >= IDLE_LOCK_MS) this.lockIdle();
+    this.checkIdle();
     return this.key;
+  }
+
+  /**
+   * Forgets the key, and an unfinished set-up, once their time is over. A sleeping device or tab
+   * delays the timers, so this compares the clock: when either is needed and when the page wakes.
+   */
+  checkIdle(): void {
+    if (this.key && Date.now() - this.lastUse >= IDLE_LOCK_MS) this.lockIdle();
+    if (this.pending && Date.now() - this.pendingSince >= IDLE_LOCK_MS) this.setPending(null);
   }
 
   /** The master key for an account action, which starts the hour again; null while locked. */
@@ -92,6 +105,14 @@ export class Account {
     this.lastUse = Date.now();
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => this.lockIdle(), IDLE_LOCK_MS);
+  }
+
+  private setPending(pending: PendingSetUp | null): void {
+    this.pending = pending;
+    clearTimeout(this.pendingTimer);
+    if (!pending) return;
+    this.pendingSince = Date.now();
+    this.pendingTimer = setTimeout(() => this.setPending(null), IDLE_LOCK_MS);
   }
 
   private lockIdle(): void {
@@ -122,14 +143,14 @@ export class Account {
   }
 
   async signOut(): Promise<void> {
-    this.pending = null;
+    this.setPending(null);
     // Lock locally even if the provider is slow, offline, or rejects sign-out.
     this.set({ kind: 'signed-out' });
     try {
       await this.signIn.signOut();
     } finally {
       // An operation already in flight can have restored a key while sign-out waited.
-      this.pending = null;
+      this.setPending(null);
       this.set({ kind: 'signed-out' });
     }
   }
@@ -156,6 +177,7 @@ export class Account {
 
   /** Re-reads which unlock methods exist. Keeps the key unlocked if the account still uses it. */
   async refresh(): Promise<void> {
+    this.checkIdle();
     if (!this.signIn.signedIn()) return this.set({ kind: 'signed-out' });
     let keys;
     try {
@@ -170,7 +192,7 @@ export class Account {
     // An earlier set-up from this page landed although its answer was lost.
     if (this.pending && keys.every((key) => key.keyId === this.pending!.keyId)) {
       this.keep({ masterKey: this.pending.masterKey, keyId: this.pending.keyId });
-      this.pending = null;
+      this.setPending(null);
       this.current = { kind: 'unlocked', methods };
     }
     const stillOurs = this.key !== null && keys.every((key) => key.keyId === this.key!.keyId);
@@ -179,22 +201,26 @@ export class Account {
 
   /**
    * Makes the master key and recovery code; nothing is stored until `finishSetUp`. After a
-   * failed attempt it returns the same ones, since that attempt may have stored them.
+   * failed attempt it returns the same ones for an hour, since that attempt may have stored them.
+   * If it did and the hour is over, `finishSetUp` with new ones throws AlreadySetUpError.
    */
   async startSetUp(): Promise<PendingSetUp> {
-    this.pending ??= await prepareSetUp();
-    return this.pending;
+    this.checkIdle();
+    const pending = this.pending ?? (await prepareSetUp());
+    this.setPending(pending);
+    return pending;
   }
 
   /** Stores the prepared key once the person has saved the recovery code. Safe to retry. */
   async finishSetUp(pending: PendingSetUp): Promise<void> {
+    this.setPending(pending); // This attempt may be the one that is stored, however long the dialog was open.
     try {
       this.keep(await commitSetUp(this.client, pending));
     } catch (error) {
-      if (error instanceof AlreadySetUpError) this.pending = null;
+      if (error instanceof AlreadySetUpError) this.setPending(null);
       throw error;
     }
-    this.pending = null;
+    this.setPending(null);
     this.current = { kind: 'unlocked', methods: ['recovery-code'] };
     await this.refresh();
   }
@@ -251,6 +277,19 @@ export class Account {
   }
 }
 
+/**
+ * Checks the hour when the page wakes (#620): timers may have stopped while the device slept, and
+ * the key must not stay, nor Settings say "Unlocked", until the rest of the timer runs out.
+ */
+export function checkIdleOnWake(account: Account, page: EventTarget = window, doc: EventTarget & { visibilityState: string } = document): void {
+  const check = () => account.checkIdle();
+  page.addEventListener('pageshow', check);
+  page.addEventListener('focus', check);
+  doc.addEventListener('visibilitychange', () => {
+    if (doc.visibilityState === 'visible') check();
+  });
+}
+
 let pageAccount: Account | null | undefined;
 
 /** This page's account, or null when accounts are not configured for this build. */
@@ -258,6 +297,7 @@ export function pageAccountOrNull(): Account | null {
   if (pageAccount === undefined) {
     const signIn = ACCOUNT_API ? createSignIn() : null;
     pageAccount = signIn ? new Account(signIn, ACCOUNT_API) : null;
+    if (pageAccount) checkIdleOnWake(pageAccount);
   }
   return pageAccount;
 }
