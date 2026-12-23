@@ -214,7 +214,8 @@ function* markdownTextLines(text: string): Generator<string> {
       math = opening;
       continue;
     }
-    if (/^\s*(<\/?[A-Za-z][^>]*>\s*)+$/.test(line) || /^\s*::/.test(line)) continue;
+    // A real tag name ends at whitespace, "/" or ">"; an autolink's ":" or "@" is not a tag boundary.
+    if (/^\s*(<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^>]*)?\/?>\s*)+$/.test(line) || /^\s*::/.test(line)) continue;
     if (/^\s*([=\-*_]\s*)+$/.test(line) || DEFINITION.test(line)) continue;
     const body = line.replace(/^\s*(>\s*)*([-*+]\s+|\d{1,9}[.)]\s+)?(\[[ xX]\]\s+)?/, '').trim();
     // A table runs from the line above its rule line to a blank line. `\|` in a cell is a character.
