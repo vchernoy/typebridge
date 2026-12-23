@@ -240,9 +240,13 @@ function markdownName(text: string): string {
   };
   const heading = clean(firstMarkdownHeading(text));
   if (heading) return heading;
+  // Lines without words are skipped, but only so far, so a crafted long text stays quick to list.
+  let left = PREVIEW_SOURCE_MAX;
   for (const line of markdownTextLines(text)) {
-    const name = clean(line);
+    const name = clean(line.slice(0, left));
     if (name) return name;
+    left -= line.length;
+    if (left <= 0) break;
   }
   return '';
 }

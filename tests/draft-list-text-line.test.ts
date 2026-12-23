@@ -50,6 +50,12 @@ describe('Markdown names without a # heading', () => {
     expect(draftListName({ title: 'Untitled document', text: '```\ncode\n```', format: 'plain' })).toBe('```');
   });
 
+  it('looks for words only so far, so a long text without any stays quick to list', () => {
+    const name = (lines: number) => draftListName({ title: 'Untitled document', format: 'markdown', text: ':value[x]\n\n'.repeat(lines) + 'Late words' });
+    expect(name(10)).toBe('Late words');
+    expect(name(3000)).toBe('Untitled document');
+  });
+
   it('caps long lines', () => {
     const name = draftListName({ title: 'Untitled document', text: 'x'.repeat(100), format: 'markdown' });
     expect(name.length).toBe(60);
