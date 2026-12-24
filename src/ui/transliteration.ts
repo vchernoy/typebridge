@@ -1,12 +1,13 @@
-import { TRANSLITERATION_SHORTCUTS, isApplePlatform, isTransliterationShortcut, transliterationOptionLabel, transliterationShortcutLabel, type TransliterationShortcut } from '../editor/keyboard-shortcuts';
+import { TRANSLITERATION_SHORTCUT_KEY as SHORTCUT_KEY, isApplePlatform, isTransliterationShortcut, parseTransliterationShortcut, transliterationShortcutLabel, type TransliterationShortcut } from '../editor/keyboard-shortcuts';
 import type { Editor } from '../editor/editor';
 import { notifyPrefsChanged, onPrefsChanged } from '../view/prefs-sync';
+import { setupShortcutSetting } from './shortcut-setting';
 
 /**
  * Transliteration on/off: the saved mode, the shortcut picker and its key handler, and the
  * toggle's change handler. Every text field that takes document language `follow`s the mode:
- * it transliterates, and the shortcut works in it (#89, #102, #632). The default is Ctrl+Shift+Space
- * on every platform (#68).
+ * it transliterates, and the shortcut works in it (#89, #102, #632). The default is
+ * ⌘E on Apple devices and Ctrl+Shift+Space elsewhere (#105).
  */
 export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, deps: {
   preferenceSaved: (name: string, saved: boolean) => void;
@@ -42,59 +43,40 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
   try { enabled.checked = localStorage.getItem(TRANSLITERATION_KEY) !== 'off'; }
   catch { /* Storage may be unavailable; keep the default enabled mode. */ }
   follow(editor);
-  const shortcutSelect = document.querySelector<HTMLSelectElement>('#translit-shortcut');
   const shortcutLabel = document.querySelector<HTMLElement>('#shortcut-label');
   const modeAnnouncement = document.querySelector<HTMLElement>('#mode-announcement');
-  const shortcutStatus = document.querySelector<HTMLElement>('#shortcut-status');
-  const SHORTCUT_KEY = 'typebridge.transliteration.shortcut.v1';
-  const shortcutOptions = TRANSLITERATION_SHORTCUTS;
-  type Shortcut = TransliterationShortcut;
-  let shortcut: Shortcut = 'default';
+  const apple = isApplePlatform();
+  let shortcut: TransliterationShortcut = 'default';
   let applyingRemote = false;
-  try {
-    const stored = localStorage.getItem(SHORTCUT_KEY);
-    if (shortcutOptions.some(value => value === stored)) shortcut = stored as Shortcut;
-  } catch { /* Keep the default if preferences are unavailable. */ }
-  if (shortcutSelect) {
-    for (const option of shortcutSelect.options) {
-      if (shortcutOptions.some(value => value === option.value)) option.textContent = transliterationOptionLabel(option.value as Shortcut, isApplePlatform());
-    }
-    shortcutSelect.value = shortcut;
+  function readShortcut(): void {
+    try { shortcut = parseTransliterationShortcut(localStorage.getItem(SHORTCUT_KEY), apple) ?? shortcut; }
+    catch { /* Keep the current shortcut when preferences are unavailable. */ }
   }
+  readShortcut();
+  const shortcutSetting = setupShortcutSetting(value => {
+    const saved = saveShortcut(value);
+    preferenceSaved('shortcut', saved);
+    return saved;
+  });
   function renderShortcut(): void {
-    const label = transliterationShortcutLabel(shortcut, isApplePlatform());
+    const label = transliterationShortcutLabel(shortcut, apple);
+    shortcutSetting.show(shortcut);
     if (shortcutLabel) shortcutLabel.textContent = `(${label})`;
     enabled.title = label;
   }
   renderShortcut();
-  function saveShortcut(value: Shortcut, opts?: { silent?: boolean }): boolean {
+  /** The chosen keys work at once, also when they cannot be saved. */
+  function saveShortcut(value: TransliterationShortcut): boolean {
     shortcut = value;
-    if (shortcutSelect) shortcutSelect.value = value;
     renderShortcut();
     try {
       localStorage.setItem(SHORTCUT_KEY, value);
-      if (shortcutStatus) shortcutStatus.textContent = 'Shortcut saved';
-      if (!opts?.silent) notifyPrefsChanged({ name: 'shortcut', origin: prefsOrigin });
+      notifyPrefsChanged({ name: 'shortcut', origin: prefsOrigin });
       return true;
-    } catch {
-      if (shortcutStatus) shortcutStatus.textContent = 'Shortcut could not be saved';
-      return false;
-    }
+    } catch { return false; }
   }
-  shortcutSelect?.addEventListener('change', () => {
-    if (applyingRemote) return;
-    const value = shortcutSelect.value;
-    if (shortcutOptions.some(option => option === value)) {
-      const saved = saveShortcut(value as Shortcut);
-      preferenceSaved('shortcut', saved);
-    }
-  });
-  document.querySelector<HTMLButtonElement>('#shortcut-reset')?.addEventListener('click', () => {
-    const saved = saveShortcut('default');
-    preferenceSaved('shortcut', saved);
-  });
   function toggleOnShortcut(event: KeyboardEvent): boolean {
-    if (!isTransliterationShortcut(event, shortcut, isApplePlatform())) return false;
+    if (!isTransliterationShortcut(event, shortcut, apple)) return false;
     enabled.checked = !enabled.checked;
     enabled.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
@@ -141,11 +123,7 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
       // Dispatch so listeners outside this module sync too.
       // applyingRemote keeps the change handler from rewriting storage or re-notifying.
       enabled.dispatchEvent(new Event('change', { bubbles: true }));
-      try {
-        const stored = localStorage.getItem(SHORTCUT_KEY);
-        if (shortcutOptions.some(value => value === stored)) shortcut = stored as Shortcut;
-      } catch { /* Keep the current shortcut. */ }
-      if (shortcutSelect) shortcutSelect.value = shortcut;
+      readShortcut();
       renderShortcut();
     } finally {
       applyingRemote = false;

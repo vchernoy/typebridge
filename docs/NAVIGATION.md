@@ -23,4 +23,6 @@ The footer shows `Ln N, Col M` for the current caret (selection start). It updat
 | Go to line | Cmd/Ctrl+G |
 | Focus mode | Esc (see editor behavior) or Cmd/Ctrl+Shift+Enter |
 
-Avoid colliding with transliteration (Ctrl+Shift+Space on all platforms, or the configured Cmd/Ctrl+Shift+F-key) and conversion (Cmd/Ctrl+Shift+L / K). The macOS default uses Control rather than Command to avoid the reported Siri conflict (#68). OS/browser and user-configured shortcuts can still take precedence; choose an F-key alternative or use the on-screen toggle if needed. Real Mac/browser verification is required; automated platform emulation does not verify OS shortcut availability.
+Avoid colliding with transliteration (⌘E on Apple devices, Ctrl+Shift+Space elsewhere, or the keys chosen in Settings) and conversion (Cmd/Ctrl+Shift+L / K).
+
+⌘E replaced Ctrl+Shift+Space on Apple devices (#105), which macOS or another app often keeps for itself. Browsers there use ⌘E for "Use Selection for Find". Checked with real key presses on macOS 15 (December 2026): Safari 27.2, Chrome 159 and Firefox 162 all deliver ⌘E to the page first and skip their own action when the page handles it. Elsewhere the default stays Ctrl+Shift+Space, because Chrome uses Ctrl+E for its address-bar search. Another app or the system can still take any shortcut; Settings → **Record keys…** sets others, and the on-screen switch always works.

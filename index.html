@@ -119,14 +119,16 @@
       </div>
       <div class="settings-group shortcut-panel" role="group" aria-labelledby="settings-shortcut-title">
         <h3 id="settings-shortcut-title">Transliteration shortcut</h3>
-        <p>Choose a shortcut, or disable it. Shortcuts may be reserved by your operating system.</p>
+        <p>Switches Latin / Кириллица in every text field. Choose a shortcut, record your own keys, or disable it.</p>
         <label for="translit-shortcut">Shortcut</label
         ><select id="translit-shortcut">
-          <option value="default">Default (Ctrl+Shift+Space)</option>
+          <option value="default">Default (⌘E on Apple, Ctrl+Shift+Space elsewhere)</option>
           <option value="f7">Ctrl/⌘+Shift+F7</option>
           <option value="f8">Ctrl/⌘+Shift+F8</option>
           <option value="f9">Ctrl/⌘+Shift+F9</option>
           <option value="off">Disabled</option></select
+        ><button id="shortcut-record" type="button" aria-pressed="false" aria-describedby="shortcut-status">
+          Record keys…</button
         ><button id="shortcut-reset" type="button">Reset shortcut</button
         ><span id="shortcut-status" aria-live="polite"></span>
       </div>

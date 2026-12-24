@@ -9,14 +9,15 @@ import { setupAppearance } from '../ui/appearance';
 import { setupResetSettings } from '../ui/reset-settings';
 import { setupRules } from '../ui/rules';
 import { setupSettings, openSettingsTo, ensureSettingsOpen } from '../ui/settings';
+import { setupShortcutSetting } from '../ui/shortcut-setting';
 import { setupWindowLayoutSetting } from '../ui/window-layout-setting';
 import { exposeHostPageApi } from '../view/embed-api';
 import { AUTOSAVE_PREF_KEY } from '../editor/drafts';
 import { privateSessionOn, setPrivateSessionOn } from '../editor/privacy';
 import {
-  TRANSLITERATION_SHORTCUTS,
+  TRANSLITERATION_SHORTCUT_KEY as SHORTCUT_KEY,
   isApplePlatform,
-  transliterationOptionLabel,
+  parseTransliterationShortcut,
   transliterationShortcutLabel,
   type TransliterationShortcut,
 } from '../editor/keyboard-shortcuts';
@@ -25,7 +26,6 @@ import { applyPrefsToFrames, notifyPrefsChanged, onPrefsChanged, type PrefName }
 const PREFS_ORIGIN = 'host';
 const TAB_INDENT_KEY = 'typebridge.editor.tabIndent.v1';
 const TRANSLITERATION_KEY = 'typebridge.transliteration.enabled.v1';
-const SHORTCUT_KEY = 'typebridge.transliteration.shortcut.v1';
 
 export type HostSettingsApi = {
   open: (opts?: { focus?: string }) => void;
@@ -56,26 +56,18 @@ export function installHostSettings(deps: {
 
   const privateSession = document.querySelector<HTMLInputElement>('#private-session')!;
   const tabIndent = document.querySelector<HTMLInputElement>('#tab-indent')!;
-  const shortcutSelect = document.querySelector<HTMLSelectElement>('#translit-shortcut')!;
-  const shortcutStatus = document.querySelector<HTMLElement>('#shortcut-status');
-  const shortcutReset = document.querySelector<HTMLButtonElement>('#shortcut-reset');
 
   try { privateSession.checked = privateSessionOn(); } catch { privateSession.checked = false; }
   try { tabIndent.checked = localStorage.getItem(TAB_INDENT_KEY) !== 'off'; } catch { tabIndent.checked = true; }
 
   let shortcut: TransliterationShortcut = 'default';
-  try {
-    const stored = localStorage.getItem(SHORTCUT_KEY);
-    if (TRANSLITERATION_SHORTCUTS.some(value => value === stored)) {
-      shortcut = stored as TransliterationShortcut;
-    }
-  } catch { /* default */ }
-  for (const option of shortcutSelect.options) {
-    if (TRANSLITERATION_SHORTCUTS.some(value => value === option.value)) {
-      option.textContent = transliterationOptionLabel(option.value as TransliterationShortcut, isApplePlatform());
-    }
+  function readShortcut(): void {
+    try { shortcut = parseTransliterationShortcut(localStorage.getItem(SHORTCUT_KEY), isApplePlatform()) ?? shortcut; }
+    catch { /* keep */ }
   }
-  shortcutSelect.value = shortcut;
+  readShortcut();
+  const shortcutSetting = setupShortcutSetting(saveShortcut);
+  shortcutSetting.show(shortcut);
 
   function broadcast(name: PrefName): void {
     // onPrefsChanged below fans out to every live iframe.
@@ -126,29 +118,14 @@ export function installHostSettings(deps: {
   });
 
   function saveShortcut(value: TransliterationShortcut): boolean {
-    const previous = shortcut;
-    shortcutSelect.value = value;
     try {
       localStorage.setItem(SHORTCUT_KEY, value);
       shortcut = value;
-      if (shortcutStatus) shortcutStatus.textContent = 'Shortcut saved';
       broadcast('shortcut');
       return true;
-    } catch {
-      shortcut = previous;
-      shortcutSelect.value = previous;
-      if (shortcutStatus) shortcutStatus.textContent = 'Shortcut could not be saved';
-      return false;
-    }
+    } catch { return false; }
+    finally { shortcutSetting.show(shortcut); }
   }
-
-  shortcutSelect.addEventListener('change', () => {
-    const value = shortcutSelect.value;
-    if (TRANSLITERATION_SHORTCUTS.some(option => option === value)) {
-      saveShortcut(value as TransliterationShortcut);
-    }
-  });
-  shortcutReset?.addEventListener('click', () => { saveShortcut('default'); });
 
   const settingsStatus = document.querySelector<HTMLElement>('#host-settings-status');
   privateSession.addEventListener('change', () => {
@@ -197,13 +174,8 @@ export function installHostSettings(deps: {
       try { tabIndent.checked = localStorage.getItem(TAB_INDENT_KEY) !== 'off'; } catch { /* keep */ }
     }
     if (detail.name === 'shortcut' || detail.name === 'reset') {
-      try {
-        const stored = localStorage.getItem(SHORTCUT_KEY);
-        if (TRANSLITERATION_SHORTCUTS.some(value => value === stored)) {
-          shortcut = stored as TransliterationShortcut;
-          shortcutSelect.value = shortcut;
-        }
-      } catch { /* keep */ }
+      readShortcut();
+      shortcutSetting.show(shortcut);
     }
   });
 

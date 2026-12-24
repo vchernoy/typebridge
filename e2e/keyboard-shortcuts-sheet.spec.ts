@@ -10,11 +10,11 @@ for (const apple of [false, true]) {
     const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts', exact: true });
     const list = dialog.locator('dl.shortcut-list');
     await expect(list.locator('dt', { hasText: 'Toggle typing mode' })).toBeVisible();
-    await expect(list.locator('dd', { hasText: apple ? '⌃⇧Space' : 'Ctrl+Shift+Space' }).first()).toBeVisible();
+    await expect(list.locator('dd', { hasText: apple ? '⌘E' : 'Ctrl+Shift+Space' }).first()).toBeVisible();
     await expect(list.locator('dt', { hasText: /^Find$/ })).toBeVisible();
     await expect(list.locator('dd', { hasText: apple ? '⌘F' : 'Ctrl+F' }).first()).toBeVisible();
     await expect(list.locator('dt', { hasText: 'Resize grip' })).toBeVisible();
-    await expect(dialog).toContainText(`Some systems reserve ${apple ? '⌃⇧Space' : 'Ctrl+Shift+Space'}`);
+    await expect(dialog).toContainText('lets you record your own keys');
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(page.locator('#more-open')).toBeFocused();
