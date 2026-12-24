@@ -61,6 +61,7 @@ test('recording works from the keyboard alone, and Escape or leaving cancels it'
   await page.keyboard.press('Tab');
   await expect(record).toHaveAttribute('aria-pressed', 'false');
   await expect(record).not.toBeFocused();
+  await expect(page.locator('#shortcut-status')).toContainText('Recording stopped');
   // Space as the recorded key does not press the button again when it is let go.
   await record.focus();
   await page.keyboard.press('Space');

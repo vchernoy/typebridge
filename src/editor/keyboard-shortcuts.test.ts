@@ -16,7 +16,7 @@ describe('effective shortcut labels', () => {
 
 describe('the typing-mode shortcut', () => {
   const press = (code: string, keys: Partial<KeyboardEvent> = {}) =>
-    ({ code, key: '', keyCode: 0, isComposing: false, repeat: false, shiftKey: true, ctrlKey: false, metaKey: false, altKey: false, ...keys });
+    ({ code, key: '', keyCode: 0, isComposing: false, shiftKey: true, ctrlKey: false, metaKey: false, altKey: false, ...keys });
   const ctrl = { ctrlKey: true };
   const command = { metaKey: true };
   it('is only the chosen key', () => {
@@ -44,8 +44,8 @@ describe('the typing-mode shortcut', () => {
     expect(isTransliterationShortcut(press('F8', command), 'f8', true)).toBe(true);
     expect(isTransliterationShortcut(press('F8', ctrl), 'f8', true)).toBe(false);
   });
-  it('ignores other modifiers, repeats and IME keys', () => {
-    for (const keys of [{ shiftKey: false }, { altKey: true }, { metaKey: true }, { repeat: true }, { isComposing: true }, { keyCode: 229 }]) {
+  it('ignores other modifiers and IME keys', () => {
+    for (const keys of [{ shiftKey: false }, { altKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
       expect(isTransliterationShortcut(press('Space', { ...ctrl, ...keys }), 'default', false)).toBe(false);
     }
   });
@@ -89,10 +89,9 @@ describe('recorded keys (#69)', () => {
     const saved = parseTransliterationShortcut('custom:Shift+Meta+KeyJ', true)!;
     expect(transliterationShortcutLabel(saved, true)).toBe('⇧⌘J');
     expect(transliterationOptionLabel(saved, true)).toBe('Your keys (⇧⌘J)');
-    const down = { ...none, code: 'KeyJ', key: 'о', keyCode: 0, isComposing: false, repeat: false, metaKey: true, shiftKey: true };
+    const down = { ...none, code: 'KeyJ', key: 'о', keyCode: 0, isComposing: false, metaKey: true, shiftKey: true };
     expect(isTransliterationShortcut(down, saved, true)).toBe(true);
     expect(isTransliterationShortcut({ ...down, shiftKey: false }, saved, true)).toBe(false);
-    expect(isTransliterationShortcut({ ...down, repeat: true }, saved, true)).toBe(false);
   });
   it('takes Option, symbols, Space and plain F-keys', () => {
     expect(record('KeyE', 'Dead', { metaKey: true, altKey: true })).toEqual({ shortcut: 'custom:Alt+Meta+KeyE' });

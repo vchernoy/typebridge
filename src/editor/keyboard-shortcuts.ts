@@ -124,13 +124,13 @@ export function recordTransliterationShortcut(event: KeyPress, apple: boolean): 
   if (refused) return { refused };
   return { shortcut: `custom:${chord.control ? 'Ctrl+' : ''}${chord.alt ? 'Alt+' : ''}${chord.shift ? 'Shift+' : ''}${chord.command ? 'Meta+' : ''}${chord.code}` };
 }
-/** True for a key press of the chosen shortcut; never while composing with an IME or repeating. */
+/** True for a key press of the chosen shortcut, held keys included; never while composing with an IME. */
 export function isTransliterationShortcut(
-  event: KeyPress & Pick<KeyboardEvent, 'keyCode' | 'isComposing' | 'repeat'>,
+  event: KeyPress & Pick<KeyboardEvent, 'keyCode' | 'isComposing'>,
   choice: TransliterationShortcut, apple: boolean,
 ): boolean {
   const chord = transliterationChord(choice, apple);
-  if (!chord || event.isComposing || event.keyCode === 229 || event.repeat) return false;
+  if (!chord || event.isComposing || event.keyCode === 229) return false;
   const pressed = chordOf(event);
   return pressed.code === chord.code && pressed.control === chord.control && pressed.alt === chord.alt
     && pressed.shift === chord.shift && pressed.command === chord.command;

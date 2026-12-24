@@ -20,7 +20,7 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
   follow: (target: Editor) => () => void;
   /** The document's editor and every field that follows it. */
   editors: () => Editor[];
-  /** Switches the mode when the key is the chosen shortcut, and says whether it was. */
+  /** Switches the mode when the key is the chosen shortcut (once while held), and says whether it was. */
   toggleOnShortcut: (event: KeyboardEvent) => boolean;
 } {
   const { preferenceSaved, prefsOrigin = 'editor' } = deps;
@@ -77,6 +77,8 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
   }
   function toggleOnShortcut(event: KeyboardEvent): boolean {
     if (!isTransliterationShortcut(event, shortcut, apple)) return false;
+    // A held key switches once, but its repeats must not reach the browser's own shortcut.
+    if (event.repeat) return true;
     enabled.checked = !enabled.checked;
     enabled.dispatchEvent(new Event('change', { bubbles: true }));
     return true;

@@ -18,10 +18,14 @@ export function setupShortcutSetting(save: (value: TransliterationShortcut) => b
     const value = parseTransliterationShortcut(option.value, apple);
     if (value) option.textContent = transliterationOptionLabel(value, apple);
   }
+  let recording = false;
+  /** A key was just recorded and may still be down: neither its repeats nor its release may act. */
+  let releasing = false;
   function choose(value: TransliterationShortcut): void {
     say(save(value) ? `Shortcut saved: ${transliterationShortcutLabel(value, apple)}` : 'Shortcut could not be saved');
   }
   function show(value: TransliterationShortcut): void {
+    if (!recording) say('');
     if (!select) return;
     if (value.startsWith('custom:')) {
       let own = select.querySelector<HTMLOptionElement>('option[value^="custom:"]');
@@ -40,9 +44,6 @@ export function setupShortcutSetting(save: (value: TransliterationShortcut) => b
   });
   document.querySelector<HTMLButtonElement>('#shortcut-reset')?.addEventListener('click', () => { choose('default'); });
 
-  let recording = false;
-  /** A key was just recorded and is still down: its release must not press the button. */
-  let releasing = false;
   function setRecording(on: boolean): void {
     if (!record || recording === on) return;
     recording = on;
@@ -56,9 +57,15 @@ export function setupShortcutSetting(save: (value: TransliterationShortcut) => b
     setRecording(true);
     say('Press the keys you want. Escape cancels. If nothing happens, the system or another app is using those keys.');
   });
-  record?.addEventListener('blur', () => { if (recording) { setRecording(false); say(''); } });
+  record?.addEventListener('blur', () => { if (recording) { setRecording(false); say('Recording stopped. If the keys you pressed opened something else, the system or another app is using them.'); } });
+  // Safari would take the focus off the button first, and the click would then start recording again.
+  record?.addEventListener('mousedown', event => { if (recording) event.preventDefault(); });
   record?.addEventListener('keydown', event => {
-    if (!recording) return;
+    if (!recording) {
+      if (releasing && event.repeat) { event.preventDefault(); event.stopPropagation(); }
+      else releasing = false;
+      return;
+    }
     if (event.key === 'Tab') return; // Leaves the button, which stops recording.
     // Nothing pressed here may also run its usual action or close Settings.
     event.preventDefault();
@@ -75,7 +82,8 @@ export function setupShortcutSetting(save: (value: TransliterationShortcut) => b
   // Space and Enter press a button on key up; while recording that press belongs to the shortcut.
   record?.addEventListener('keyup', event => {
     if (recording || releasing) event.preventDefault();
-    releasing = false;
+    // Modifiers may be let go first. (macOS reports no release for a letter while ⌘ is down.)
+    if (!['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) releasing = false;
   });
   return { show };
 }

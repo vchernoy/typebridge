@@ -77,10 +77,10 @@ for (const saved of ['f7', 'f8', 'f9', 'off']) {
   });
 }
 
-test('macOS default leaves composition, repeats, extra modifiers and unrelated fields alone', async ({ page }) => {
+test('macOS default leaves composition, extra modifiers and unrelated fields alone', async ({ page }) => {
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  for (const options of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }, { altKey: true }, { ctrlKey: true }, { shiftKey: true }]) {
+  for (const options of [{ isComposing: true }, { keyCode: 229 }, { altKey: true }, { ctrlKey: true }, { shiftKey: true }]) {
     const blocked = await page.locator('#editor').evaluate((el, init) => {
       const event = new KeyboardEvent('keydown', { code: 'KeyE', key: 'e', metaKey: true, bubbles: true, cancelable: true, ...init });
       el.dispatchEvent(event);
@@ -143,4 +143,16 @@ test('macOS: ⌘E switches in every text field, also with a Russian layout, and 
   // Taken from the browser, whose own ⌘E would copy the selection to its Find.
   expect(prevented).toBe(true);
   await expect(enabled).toBeChecked({ checked: !on });
+});
+
+test('macOS: a held ⌘E switches once and none of its repeats reach the browser (#105)', async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  const prevented = await page.locator('#editor').evaluate(el => [false, true, true].map(repeat => {
+    const event = new KeyboardEvent('keydown', { code: 'KeyE', key: 'e', metaKey: true, repeat, bubbles: true, cancelable: true });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  }));
+  expect(prevented).toEqual([true, true, true]);
+  await expect(page.locator('#enabled')).not.toBeChecked();
 });
