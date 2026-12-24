@@ -6,10 +6,12 @@ try() { local app="$1"; shift
   "$@" "http://localhost:8124/editor.html" >/dev/null 2>&1 & sleep 14
   osascript -e "tell application \"$app\" to activate"; sleep 3
   printf 'before' | pbcopy -pboard find
+  sys 'key code 53'; sleep 2 # Escape: Focus mode, which puts the caret in the text
+  sys 'keystroke "a" using {command down}'; sleep 1
   sys 'keystroke "privet"'; sleep 1; sys 'keystroke "e" using {command down}'; sleep 1
   sys 'keystroke " privet"'; sleep 1; sys 'keystroke "e" using {command down}'; sleep 1; sys 'keystroke " mir"'; sleep 1
   sys 'keystroke "a" using {command down}'; sleep 1; sys 'keystroke "c" using {command down}'; sleep 1
-  echo "RESULT $app text=[$(LC_ALL=en_US.UTF-8 pbpaste)] find=[$(pbpaste -pboard find)]"
+  echo "RESULT $app text=[$(LC_ALL=en_US.UTF-8 pbpaste | head -c 200 | tr '\n' '|')] find=[$(pbpaste -pboard find)]"
 }
 try Safari open -a Safari
 try "Google Chrome" "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --user-data-dir="$PWD/chrome"
