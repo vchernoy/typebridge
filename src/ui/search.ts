@@ -13,7 +13,8 @@ export type SearchTarget = { field: HTMLTextAreaElement; editor: Editor };
  */
 export function setupSearch(
   primary: SearchTarget,
-  enabled: HTMLInputElement,
+  /** Ties a field to the typing mode and its shortcut. */
+  follow: (target: Editor) => unknown,
   options: {
     canMutate?: () => boolean;
     getFindTarget?: () => SearchTarget;
@@ -25,7 +26,6 @@ export function setupSearch(
   replaceInput: HTMLInputElement;
   findEditor: Editor;
   replaceEditor: Editor;
-  syncSearchEditors: () => void;
   showMatchCount: () => void;
   resetOptions: () => boolean;
 } {
@@ -60,11 +60,8 @@ export function setupSearch(
   const replaceEditor = new Editor(replaceInput);
   // Find and Replace follow the transliteration toggle in literal and Regex mode alike, so a
   // pattern can mix Russian letters with Latin syntax by toggling while typing (#102).
-  function syncSearchEditors(): void {
-    findEditor.setEnabled(enabled.checked);
-    replaceEditor.setEnabled(enabled.checked);
-  }
-  syncSearchEditors();
+  follow(findEditor);
+  follow(replaceEditor);
   function searchPattern(): RegExp | null {
     const built = buildSearchPattern(findInput.value, { matchCase: matchCase.checked, regex: regexMode.checked });
     if (built && 'error' in built) {
@@ -175,5 +172,5 @@ export function setupSearch(
     }
     return saved;
   }
-  return { findInput, replaceInput, findEditor, replaceEditor, syncSearchEditors, showMatchCount, resetOptions };
+  return { findInput, replaceInput, findEditor, replaceEditor, showMatchCount, resetOptions };
 }

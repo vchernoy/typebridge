@@ -427,10 +427,11 @@ field.addEventListener('keyup', updateCaretPosition);
 field.addEventListener('click', updateCaretPosition);
 field.addEventListener('select', updateCaretPosition);
 const typingSettings = setupTransliteration(enabled, editor, {
-  syncSearchEditors: () => syncSearchEditors(),
   preferenceSaved,
   prefsOrigin,
 });
+// The two searches in Documents take document language too (#632).
+for (const id of ['#doc-search', '#shared-search']) typingSettings.follow(new Editor(document.querySelector<HTMLInputElement>(id)!));
 document.querySelector<HTMLButtonElement>('#copy')!.addEventListener('click', async () => {
   const text = field.value;
   try { await navigator.clipboard.writeText(text); announceAction('Copied'); }
@@ -462,9 +463,9 @@ document.querySelector<HTMLButtonElement>('#clear')!.addEventListener('click', a
 
 
 const primarySearch: { field: HTMLTextAreaElement; editor: Editor } = { field, editor };
-const { findInput, replaceInput, findEditor, replaceEditor, syncSearchEditors, showMatchCount, resetOptions } = setupSearch(
+const { findInput, replaceInput, findEditor, replaceEditor, showMatchCount, resetOptions } = setupSearch(
   primarySearch,
-  enabled,
+  typingSettings.follow,
   {
     canMutate: canMutatePrimary,
     getFindTarget: () => primarySearch,
@@ -486,19 +487,13 @@ const { openFind } = setupFindGotoBars({
 });
 
 
-const resetRules = setupRules(
-  () => [editor, findEditor, replaceEditor, titleEditor],
-  { prefsOrigin },
-);
+const resetRules = setupRules(typingSettings.editors, { prefsOrigin });
 
 const draftTitle = document.querySelector<HTMLInputElement>('#draft-title')!;
 // The draft title follows the global transliteration mode and rules (#89).
 const titleEditor = new Editor(draftTitle);
-titleEditor.setEnabled(enabled.checked);
+typingSettings.follow(titleEditor);
 if (viewMode) titleEditor.setReadOnly(true);
-enabled.addEventListener('change', () => {
-  titleEditor.setEnabled(enabled.checked);
-});
 const documentSearch = createDocumentSearch({
   find: findEditor, replace: replaceEditor, shown: () => state.active,
   canEdit: () => !ownershipReadOnly(),
@@ -1260,7 +1255,9 @@ document.querySelector<HTMLButtonElement>('#new-from-template')!.addEventListene
 // Share document: the shown title and text, like Export. Documents no longer repeats it (#459).
 document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('click', event => {
   const opener = event.currentTarget as HTMLElement;
+  const stopFollowing: Array<() => void> = [];
   void openShareDialog({
+    followTyping: input => { stopFollowing.push(typingSettings.follow(new Editor(input))); },
     surface: () => ({
     title: draftTitle.value.trim() || UNTITLED_TITLE,
     text: field.value, format: state.active.format,
@@ -1273,7 +1270,7 @@ document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('clic
     explainMissingInputs: true,
     // The account lives on the page that owns Settings, like Save to account (#435).
     shortLinkAccount: () => (embedded ? hostPageApi() : (window as HostWindow))?.__typebridgeShortLinkAccount?.() ?? null,
-  });
+  }).finally(() => { for (const stop of stopFollowing) stop(); });
 });
 // Documents → Save to account / Open from account… (#435): only in builds with accounts. The
 // account lives on the page that owns Settings: the host page, or this one when it stands alone.

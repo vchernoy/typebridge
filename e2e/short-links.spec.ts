@@ -511,6 +511,32 @@ test('a preview link whose token cannot be kept is deleted at once, before any c
   await expect(page.locator('#share-short-url')).toBeHidden();
 });
 
+test('the public preview fields follow the typing switch, its shortcut and their length limit (#632)', async ({ page, context }) => {
+  await serveApi(context);
+  await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await dialog(page).getByLabel('Show title in link previews').check();
+  const title = page.locator('#share-short-preview-title');
+  const description = page.locator('#share-short-preview-description');
+  await title.fill('');
+  await title.pressSequentially('privet');
+  await expect(title).toHaveValue('привет');
+  await title.press('Control+Shift+Space');
+  await expect(page.locator('#enabled')).not.toBeChecked();
+  await description.pressSequentially('mir');
+  await expect(description).toHaveValue('mir');
+  await description.press('Control+Shift+Space');
+  await expect(page.locator('#enabled')).toBeChecked();
+  // Converted letters obey the limit as plain ones do. (At the limit WebKit withholds the key,
+  // so "sh" becoming one letter is not tried there.)
+  const full = 'я'.repeat(Number(await title.getAttribute('maxlength')));
+  await title.fill(full);
+  await title.press('End');
+  await title.pressSequentially('sha');
+  await expect(title).toHaveValue(full);
+});
+
 test('a kept preview link stays listed when the dialog moves on during the card upload (#520)', async ({ page, context }) => {
   const api = await serveApi(context);
   await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
