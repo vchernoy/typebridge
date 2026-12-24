@@ -12,10 +12,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: bash check/run.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: actions/checkout@v4
         with:
-          name: shots
-          path: "*.png"
-          retention-days: 3
+          ref: claude/105-typing-shortcut
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: cd app && npm ci && npm run build
+      - run: bash check/app.sh
