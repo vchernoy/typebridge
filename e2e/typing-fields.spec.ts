@@ -61,6 +61,8 @@ test('both Documents searches use the switch and the custom rules', async ({ pag
   await page.locator('#rules-text').evaluate((el: HTMLTextAreaElement) => { el.value = 'q = щ'; });
   await page.locator('#rules-save').click();
   await expect(page.locator('#rules-status')).toHaveText('Rules saved locally');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#settings-panel')).toBeHidden();
   await openDocuments(page);
   const search = page.locator('#doc-search');
   await search.pressSequentially('q');
