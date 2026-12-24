@@ -228,6 +228,12 @@ export function createWindowTitle(deps: WindowTitleDeps) {
         hooks?.__typebridgeOpenFind?.();
         return;
       }
+      // The typing-mode shortcut is the window's setting, and its own listener does not see this
+      // field. Like Find, it also works where this window is not editing (#617).
+      if (hooks?.__typebridgeToggleOnShortcut?.(event)) {
+        event.preventDefault();
+        return;
+      }
       if (title.readOnly) return;
       // Forward undo/redo to the iframe title Editor (host input has no native history
       // when inserts are applied programmatically).
@@ -246,8 +252,6 @@ export function createWindowTitle(deps: WindowTitleDeps) {
           return;
         }
       }
-      // The typing-mode shortcut is the window's setting, and its own listener does not see this field.
-      if (hooks?.__typebridgeToggleOnShortcut?.(event)) event.preventDefault();
     } catch { /* Frame mid-navigation. */ }
   });
   // Route insert typing through the iframe title Editor (transliteration). Let

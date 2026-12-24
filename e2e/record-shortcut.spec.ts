@@ -69,6 +69,15 @@ test('recording works from the keyboard alone, and Escape or leaving cancels it'
   await page.keyboard.press('Control+Space');
   await expect(page.locator('#shortcut-status')).toHaveText('Shortcut saved: Ctrl+Space');
   await expect(record).toHaveAttribute('aria-pressed', 'false');
+  // Held keys, let go in either order, do not start recording again.
+  await page.keyboard.press('Enter');
+  await page.keyboard.down('Control');
+  await page.keyboard.down('Space');
+  await page.keyboard.down('Space');
+  await page.keyboard.up('Control');
+  await page.keyboard.up('Space');
+  await expect(page.locator('#shortcut-status')).toHaveText('Shortcut saved: Ctrl+Space');
+  await expect(record).toHaveAttribute('aria-pressed', 'false');
   // The next Escape closes Settings as usual.
   await page.keyboard.press('Escape');
   await expect(page.locator('#settings-panel')).toBeHidden();

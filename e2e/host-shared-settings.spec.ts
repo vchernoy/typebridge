@@ -200,6 +200,15 @@ test('host Autosave off updates a read-only window checkbox', async ({ page }) =
   if (await panel.isVisible()) await second.locator('#doc-menu-open').click();
   await expect(panel).toBeHidden();
 
+  // The typing shortcut also works in the title bar of a window that is not editing (#617).
+  const readerTitle = page.locator('.host-window[data-window-id="w2"] .host-window-title');
+  await readerTitle.press('Control+Shift+Space');
+  await expect(page.locator('#host-enabled')).not.toBeChecked();
+  await expect(readerTitle).toHaveJSProperty('readOnly', true);
+  await readerTitle.press('Control+Shift+Space');
+  await expect(page.locator('#host-enabled')).toBeChecked();
+  await expect(second.locator('html')).toHaveAttribute('data-role', 'reader');
+
   // Privacy: even while blocked, the shared Autosave choice must flip locally.
   await setHostAutosave(page, false);
   await expect.poll(async () => page.evaluate(() => {
