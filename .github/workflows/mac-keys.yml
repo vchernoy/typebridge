@@ -1,0 +1,21 @@
+name: Mac key check (temporary, #105)
+on:
+  push:
+    branches: [claude/105-mac-key-check]
+permissions:
+  contents: read
+jobs:
+  keys:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash check/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: "*.png"
+          retention-days: 3
