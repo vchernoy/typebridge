@@ -95,6 +95,12 @@
   min-height: 44px;
   margin: 0 8px 8px 0;
 }
+.shortcut-panel button {
+  margin: 0 8px 8px 0;
+}
+.shortcut-panel button[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+}
 
 body.focus-mode .settings-panel {
   display: none;

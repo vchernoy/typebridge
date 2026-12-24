@@ -8,9 +8,9 @@ for (const apple of [false, true]) {
     await expect(page.locator('#undo')).toHaveAttribute('title', apple ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)');
     await expect(page.locator('#redo')).toHaveAttribute('title', apple ? 'Redo (⇧⌘Z)' : 'Redo (Ctrl+Shift+Z)');
     await expect(page.locator('#goto-line')).toHaveAttribute('title', apple ? '⌘G' : 'Ctrl+G');
-    await expect(page.locator('#translit-shortcut option[value="default"]')).toHaveText(apple ? 'Default (⌃⇧Space)' : 'Default (Ctrl+Shift+Space)');
+    await expect(page.locator('#translit-shortcut option[value="default"]')).toHaveText(apple ? 'Default (⌘E)' : 'Default (Ctrl+Shift+Space)');
     await expect(page.locator('#translit-shortcut option[value="f7"]')).toHaveText(apple ? '⇧⌘F7' : 'Ctrl+Shift+F7');
-    await expect(page.locator('#shortcut-label')).toHaveText(apple ? '(⌃⇧Space)' : '(Ctrl+Shift+Space)');
+    await expect(page.locator('#shortcut-label')).toHaveText(apple ? '(⌘E)' : '(Ctrl+Shift+Space)');
   });
 }
 

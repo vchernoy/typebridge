@@ -1,4 +1,4 @@
-import { SHORTCUTS, formatShortcut, isApplePlatform, TRANSLITERATION_SHORTCUTS, transliterationShortcutLabel, type TransliterationShortcut } from '../editor/keyboard-shortcuts';
+import { SHORTCUTS, formatShortcut, isApplePlatform, parseTransliterationShortcut, TRANSLITERATION_SHORTCUT_KEY, transliterationShortcutLabel, type TransliterationShortcut } from '../editor/keyboard-shortcuts';
 import { askConfirmChoice } from './confirm-dialog';
 import { openHostSettings, openSettingsTo } from './settings';
 
@@ -20,8 +20,7 @@ export function setupKeyboardShortcuts(): void {
   trigger.addEventListener('click', async () => {
     let choice: TransliterationShortcut = 'default';
     try {
-      const stored = shortcut?.value ?? localStorage.getItem('typebridge.transliteration.shortcut.v1');
-      if (TRANSLITERATION_SHORTCUTS.some(value => value === stored)) choice = stored as TransliterationShortcut;
+      choice = parseTransliterationShortcut(shortcut?.value ?? localStorage.getItem(TRANSLITERATION_SHORTCUT_KEY), apple) ?? choice;
     } catch { /* default */ }
     const indent = document.querySelector<HTMLInputElement>('#tab-indent')?.checked
       ?? (() => { try { return localStorage.getItem('typebridge.editor.tabIndent.v1') !== 'off'; } catch { return true; } })();
@@ -57,7 +56,7 @@ export function setupKeyboardShortcuts(): void {
     escapeNote.textContent = `${label('escape')}: closes the current dialog, panel, menu or search bar first; otherwise toggles Focus from the editor, or exits Focus.`;
     const reserveNote = document.createElement('p');
     reserveNote.className = 'shortcut-note';
-    reserveNote.textContent = `Some systems reserve ${transliterationShortcutLabel('default', apple)} for keyboard-language switching. Use Change typing shortcut to choose another binding or disable it. Browser/OS-reserved shortcuts may take priority.`;
+    reserveNote.textContent = 'The system, another app or the browser may keep a shortcut for itself. If the typing shortcut does nothing, Change typing shortcut lets you record your own keys, pick others or turn it off.';
     content.append(list, escapeNote, reserveNote);
     const change = await askConfirmChoice({
       title: 'Keyboard shortcuts',
