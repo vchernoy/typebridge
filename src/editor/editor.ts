@@ -274,6 +274,10 @@ export class Editor {
       const raw = (active?.raw ?? '') + event.data;
       const begin = active?.start ?? start;
       const translated = this.convert(raw);
+      // A programmatic edit ignores the field's maxlength, so keep typing within it here.
+      const { value, maxLength } = this.field;
+      const length = value.length - (end - begin) + translated.length;
+      if (maxLength >= 0 && length > maxLength && length > value.length) { this.pending = null; this.before = null; return; }
       this.field.setRangeText(translated, begin, end, 'end');
       this.pending = { start: begin, end: begin + translated.length, raw };
       this.field.dispatchEvent(new Event('input', { bubbles: true }));

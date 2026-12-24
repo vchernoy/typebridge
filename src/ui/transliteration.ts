@@ -4,32 +4,44 @@ import { notifyPrefsChanged, onPrefsChanged } from '../view/prefs-sync';
 
 /**
  * Transliteration on/off: the saved mode, the shortcut picker and its key handler, and the
- * toggle's change handler. The shortcut works from the editor, Find, Replace and the title
- * (#89, #102); the default is Ctrl+Shift+Space on every platform (#68).
+ * toggle's change handler. Every text field that takes document language `follow`s the mode:
+ * it transliterates, and the shortcut works in it (#89, #102, #632). The default is Ctrl+Shift+Space
+ * on every platform (#68).
  */
 export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, deps: {
-  syncSearchEditors: () => void;
   preferenceSaved: (name: string, saved: boolean) => void;
-  /** Additional editors that follow the global Latin/Cyrillic mode (#159 S4). */
-  extraEditors?: () => Editor[];
   /** #175 step 7: skip echoing the writer's own prefs event. */
   prefsOrigin?: string;
 }): {
   reset: () => boolean;
   applyFromStorage: () => void;
+  /** Makes a field follow the mode and its shortcut; the result stops it (for a closed dialog). */
+  follow: (target: Editor) => () => void;
+  /** The document's editor and every field that follows it. */
+  editors: () => Editor[];
   /** Switches the mode when the key is the chosen shortcut, and says whether it was. */
   toggleOnShortcut: (event: KeyboardEvent) => boolean;
 } {
-  const { syncSearchEditors, preferenceSaved, extraEditors, prefsOrigin = 'editor' } = deps;
+  const { preferenceSaved, prefsOrigin = 'editor' } = deps;
+  const following = new Set<Editor>();
   function syncEditorModes(): void {
-    editor.setEnabled(enabled.checked);
-    for (const extra of extraEditors?.() ?? []) extra.setEnabled(enabled.checked);
+    for (const target of following) target.setEnabled(enabled.checked);
+  }
+  function follow(target: Editor): () => void {
+    following.add(target);
+    target.setEnabled(enabled.checked);
+    // On the field itself: a dialog keeps its key events from reaching the document.
+    target.field.addEventListener('keydown', onShortcut);
+    return () => {
+      following.delete(target);
+      target.field.removeEventListener('keydown', onShortcut);
+    };
   }
   // Plain-text writing is a first-class mode. Remember the choice per browser.
   const TRANSLITERATION_KEY = 'typebridge.transliteration.enabled.v1';
   try { enabled.checked = localStorage.getItem(TRANSLITERATION_KEY) !== 'off'; }
   catch { /* Storage may be unavailable; keep the default enabled mode. */ }
-  syncEditorModes();
+  follow(editor);
   const shortcutSelect = document.querySelector<HTMLSelectElement>('#translit-shortcut');
   const shortcutLabel = document.querySelector<HTMLElement>('#shortcut-label');
   const modeAnnouncement = document.querySelector<HTMLElement>('#mode-announcement');
@@ -87,11 +99,9 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
     enabled.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
   }
-  document.addEventListener('keydown', event => {
-    if (!(event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement)) return;
-    if (!['editor', 'find-text', 'replace-text', 'draft-title'].includes(event.target.id)) return;
+  function onShortcut(event: KeyboardEvent): void {
     if (toggleOnShortcut(event)) event.preventDefault();
-  });
+  }
   // The words beside the switch choose a side rather than toggling: "Latin" turns
   // transliteration off and "Кириллица" turns it on (#123, step 5).
   function choose(on: boolean): void {
@@ -105,7 +115,6 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
   let modeSaved = true;
   enabled.addEventListener('change', () => {
     syncEditorModes();
-    syncSearchEditors();
     // Announce only where the change was made; other windows and tabs follow silently,
     // so a screen reader does not hear it once per window (#175 follow-up).
     if (applyingRemote) return;
@@ -129,7 +138,7 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
     try {
       try { enabled.checked = localStorage.getItem(TRANSLITERATION_KEY) !== 'off'; }
       catch { /* Keep the current mode when storage is blocked. */ }
-      // Dispatch so listeners outside this module (title editors in main.ts) sync too.
+      // Dispatch so listeners outside this module sync too.
       // applyingRemote keeps the change handler from rewriting storage or re-notifying.
       enabled.dispatchEvent(new Event('change', { bubbles: true }));
       try {
@@ -151,6 +160,8 @@ export function setupTransliteration(enabled: HTMLInputElement, editor: Editor, 
 
   return {
     applyFromStorage,
+    follow,
+    editors: () => [...following],
     toggleOnShortcut,
     reset: () => {
       enabled.checked = true;

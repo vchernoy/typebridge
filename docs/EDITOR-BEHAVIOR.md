@@ -18,7 +18,7 @@ Focus mode is a saved browser preference: it reopens on reload, in a new tab and
 
 ## Transliteration in other fields
 
-The document title, Find and Replace follow the same transliteration mode and custom rules as the editor, and the transliteration shortcut toggles the mode from any of them. This includes Regex mode: to mix Russian letters with Latin regex syntax such as `\s`, `[a-z]` or `$<name>`, toggle transliteration with the shortcut while typing the pattern (#102). The mappings box always keeps Latin rule text.
+The document title, Find and Replace, both searches in Documents (**Search documents** and **Search shared documents**) and the public preview title and description of a short link follow the same transliteration mode and custom rules as the editor, and the transliteration shortcut toggles the mode from any of them (#632). A search looks for the text as shown in its field, so switch to Latin to find a document by a Latin name. This includes Regex mode: to mix Russian letters with Latin regex syntax such as `\s`, `[a-z]` or `$<name>`, toggle transliteration with the shortcut while typing the pattern (#102). The mappings box always keeps Latin rule text.
 
 ## Indentation
 
