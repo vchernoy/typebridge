@@ -23,7 +23,8 @@ Each feature has its own [GitHub Issue](https://github.com/vchernoy/typebridge/i
 | [#48](https://github.com/vchernoy/typebridge/issues/48) | Cross-tab saved-version notifications | Saved/renamed/deleted signals for viewers and notice-only editors landed via [#159](https://github.com/vchernoy/typebridge/issues/159) W3; remaining scope (clean-editor refresh, editor list refresh, other preference signals) stays on #48, do not close it automatically |
 | [#159](https://github.com/vchernoy/typebridge/issues/159) | In-tab split (superseded) | Closed / not planned for further S-slices. W1–W4 kept; in-page split removed in #175 step 10. See [ADR 159](adr/159-comparison-window.md) |
 | [#175](https://github.com/vchernoy/typebridge/issues/175) | Movable editor windows in one tab | **Shipped (closed).** Replaced the #159 split. `/` is the multi-window host (cutover #205); each window is `/editor.html` with tab-style editing/ownership, free layout on desktop, stacked on phone, two-line Focus. Paused split/handoff PRs #164 and #174 are closed. [ADR 175](adr/175-editor-windows.md), [evidence/175](evidence/175/README.md) |
-| [#327](https://github.com/vchernoy/typebridge/issues/327) | Quiz attempt persistence | Implemented on a branch (not merged or deployed): attempts saved with editable/shared reader inputs and optionally in snapshot links, via ActiveMD 0.21 quiz state; edited quizzes start over. See [SHARING.md](SHARING.md#quiz-attempts-327) |
+| [#327](https://github.com/vchernoy/typebridge/issues/327) | Quiz attempt persistence | Merged: attempts saved with editable/shared reader inputs and optionally in snapshot links, via ActiveMD 0.21 quiz state; edited quizzes start over. See [SHARING.md](SHARING.md#quiz-attempts-327) |
+| [#425](https://github.com/vchernoy/typebridge/issues/425) / [#435](https://github.com/vchernoy/typebridge/issues/435) | Short links and encrypted account | Encrypted short links (optional Worker) and an invite-only, end-to-end encrypted account for documents are merged; see [SHARING.md](SHARING.md#short-links-425) and [UI.md](UI.md#account-435-optional-and-invite-only). #435 stays open for later steps |
 | [#257](https://github.com/vchernoy/typebridge/issues/257) / [#255](https://github.com/vchernoy/typebridge/issues/255) | Private documents and local-data clearing | Closed; two privacy levels, four document fields, new-private no-trace gates and confirmed per-document/global clearing merged through #270. Global clear reloads every editor/host after successful cleanup; partial failure permits retry |
 
 ## Next (after PR #288)
@@ -79,7 +80,7 @@ This document is a snapshot. A merged implementation and a production-verified r
 - Never overwrite recipient documents or auto-save an incoming document before explicit fork.
 - Show URL length and compatibility warnings; impose encoded/decompressed size limits; reject corrupt input safely.
 - Test share/open/fork, Unicode, long documents, browser compatibility and offline app-shell behavior.
-- A true short URL requires persistent server-side mapping or a third-party shortener; **defer backend/shortener** until measurements justify it.
+- Long links need no server. Optional short links keep an encrypted copy on the TypeBridge server ([#425](https://github.com/vchernoy/typebridge/issues/425), shipped).
 
 ### Universal writing editor
 - Plain-text editing and the remembered transliteration toggle are implemented (#42). Keep them first-class while adding optional modes.
@@ -89,12 +90,10 @@ This document is a snapshot. A merged implementation and a production-verified r
 ## P2 — Further exploration
 
 - Versioned document snapshots / restore previous versions (distinct from undo history).
-- Markdown authoring and optional preview, without making plain-text writing slower.
 - Smart paste / clean text formatting.
 - Copy for Facebook: preserve line breaks and consider optional Unicode formatting.
-- Light/dark themes, typography and accessibility preferences.
+- Typography and accessibility preferences (System/Light/Dark appearance is shipped).
 - Workspace configuration export/import and multiple custom profiles.
-- Investigate whether short-link service (e.g. Cloudflare Worker + KV/D1) is worthwhile, including privacy and deletion policy.
 - Mobile polish, including iOS Safari native Undo limitations; desktop experience remains primary.
 
 ## UI/UX research checklist
