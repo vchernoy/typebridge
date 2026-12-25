@@ -1,10 +1,10 @@
 /**
- * Enter keeps the line's indentation (#639); Tab and Shift+Tab indent lines (#56). Keyboard users are never trapped: the "Tab indents"
+ * Tab and Shift+Tab indent lines (#56). Keyboard users are never trapped: the "Tab indents"
  * setting turns this off, and Shift+Tab on a line with nothing to outdent moves focus as usual.
  * The indent rule itself is the pure indentEdit in editor/indent.ts.
  */
 import type { Editor } from '../editor/editor';
-import { indentEdit, indentedNewline } from '../editor/indent';
+import { indentEdit } from '../editor/indent';
 import { SHORTCUTS } from '../editor/keyboard-shortcuts';
 import { notifyPrefsChanged } from '../view/prefs-sync';
 
@@ -41,17 +41,7 @@ export function setupTabIndent(deps: TabIndentDeps) {
       applyingRemote = false;
     }
   }
-  function handleEnter(event: KeyboardEvent, surface: HTMLTextAreaElement, surfaceEditor: Editor): void {
-    // Modified Enter (Shift+Enter is a plain newline) and IME confirmation stay with the browser.
-    if (event.defaultPrevented || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.keyCode === 229) return;
-    if (surface.readOnly || !deps.canIndent()) return;
-    const insertion = indentedNewline(surface.value, surface.selectionStart);
-    if (insertion === undefined) return;
-    event.preventDefault();
-    surfaceEditor.insertAndReveal(insertion);
-  }
   function handleKeydown(event: KeyboardEvent, surface: HTMLTextAreaElement, surfaceEditor: Editor): void {
-    if (event.key === 'Enter') return handleEnter(event, surface, surfaceEditor);
     if (event.key !== SHORTCUTS.indent.key || !checkbox.checked || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || surface.readOnly || !deps.canIndent()) return;
     const change = indentEdit(surface.value, surface.selectionStart, surface.selectionEnd, event.shiftKey);
     // Only Shift+Tab with nothing to outdent leaves the editor; a forward Tab that changes nothing stays put.

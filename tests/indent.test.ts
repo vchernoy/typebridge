@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INDENT_UNIT as U, indentEdit, indentedNewline } from '../src/editor/indent';
+import { INDENT_UNIT as U, indentEdit, leadingIndent } from '../src/editor/indent';
 
 function run(value: string, start: number, end: number, outdent: boolean) {
   const edit = indentEdit(value, start, end, outdent);
@@ -37,17 +37,17 @@ describe('indentEdit', () => {
   });
 });
 
-describe('indentedNewline', () => {
+describe('leadingIndent', () => {
   it.each([
-    ['  abc|', '\n  '],
-    ['\t  abc|', '\n\t  '],
-    ['  ab|cd', '\n  '],
-    ['  |  xyz', '\n  '],
-    ['previous\n\t|next', '\n\t'],
-    ['  previous\n|', undefined],
-    ['|    x', undefined],
-    ['no indent|', undefined],
-  ])('inherits the indentation before the caret: %j', (marked, expected) => {
-    expect(indentedNewline(marked.replace('|', ''), marked.indexOf('|'))).toBe(expected);
+    ['  abc|', '  '],
+    ['\t  abc|', '\t  '],
+    ['  ab|cd', '  '],
+    ['  |  xyz', '  '],
+    ['previous\n\t|next', '\t'],
+    ['  previous\n|', ''],
+    ['|    x', ''],
+    ['no indent|', ''],
+  ])('takes the indentation before the caret: %j', (marked, expected) => {
+    expect(leadingIndent(marked.replace('|', ''), marked.indexOf('|'))).toBe(expected);
   });
 });

@@ -87,3 +87,35 @@ test('Enter on an indented last line keeps the caret in view (#639)', async ({ p
   await editor.press('Enter');
   expect(await editor.evaluate((el: HTMLTextAreaElement) => el.scrollTop)).toBeGreaterThan(0);
 });
+
+test('Enter on an indented line scrolls like typing, not to the middle of the view (#639)', async ({ page }) => {
+  const editor = page.locator('#editor');
+  await editor.fill(Array.from({ length: 300 }, (_, i) => '  line ' + i).join('\n'));
+  // Caret at the end of a line in the middle of the document, at the bottom edge of the view.
+  const { before, lineHeight } = await editor.evaluate((el: HTMLTextAreaElement) => {
+    const lineHeight = parseFloat(getComputedStyle(el).lineHeight);
+    const lines = el.value.split('\n');
+    const at = lines.slice(0, 151).join('\n').length;
+    el.focus();
+    el.setSelectionRange(at, at);
+    el.scrollTop = 151 * lineHeight - el.clientHeight + parseFloat(getComputedStyle(el).paddingTop);
+    return { before: el.scrollTop, lineHeight };
+  });
+  await editor.press('Enter');
+  const after = await editor.evaluate((el: HTMLTextAreaElement) => el.scrollTop);
+  expect(after - before).toBeGreaterThan(0);
+  expect(after - before).toBeLessThan(lineHeight * 3);
+});
+
+test('Enter after typing is its own undo step with transliteration off (#639)', async ({ page }) => {
+  const editor = page.locator('#editor');
+  await editor.fill('');
+  await editor.pressSequentially('  ab');
+  await editor.press('Enter');
+  await editor.pressSequentially('cd');
+  await expect(editor).toHaveValue('  ab\n  cd');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor).toHaveValue('  ab\n  ');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor).toHaveValue('  ab');
+});

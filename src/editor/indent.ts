@@ -48,12 +48,10 @@ export function indentEdit(value: string, selStart: number, selEnd: number, outd
 }
 
 /**
- * Text for Enter in a textarea (which normalizes line endings to LF): a newline plus the
- * current line's leading spaces and tabs before the selection (#639). Undefined when there
- * is no indentation, so that Enter stays with the browser.
+ * The current line's leading spaces and tabs before the selection, which Enter carries to the
+ * new line (#639). Text is as a textarea has it, with LF line endings.
  */
-export function indentedNewline(value: string, selStart: number): string | undefined {
+export function leadingIndent(value: string, selStart: number): string {
   const lineStart = selStart === 0 ? 0 : value.lastIndexOf('\n', selStart - 1) + 1;
-  const indent = /^[ \t]*/.exec(value.slice(lineStart, selStart))![0];
-  return indent ? '\n' + indent : undefined;
+  return /^[ \t]*/.exec(value.slice(lineStart, selStart))![0];
 }

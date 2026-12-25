@@ -417,6 +417,8 @@ const tabIndent = setupTabIndent({
 });
 const applyTabIndentFromStorage = tabIndent.applyFromStorage;
 field.addEventListener('keydown', event => { tabIndent.handleKeydown(event, field, editor); });
+// Enter keeps the line's indentation (#639).
+editor.autoIndent = () => canMutatePrimary();
 function updateStats(): void {
   count.textContent = formatDocumentStats(field.value);
   updateCaretPosition();
