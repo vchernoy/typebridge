@@ -109,8 +109,16 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
       });
   };
 
+  /** Ends the sign-in service's session too, as `run` does on a 401: signing in again would otherwise reuse it. */
+  const expired = async () => {
+    await account.signOut();
+    return 'Your sign-in expired. Sign in again.';
+  };
   const signIn = (opener: HTMLElement) =>
-    run(opener, async () => ((await account.signInAndLoad()) ? undefined : 'Sign-in did not finish. Try again.'));
+    run(opener, async () => {
+      if (!(await account.signInAndLoad())) return 'Sign-in did not finish. Try again.';
+      if (account.state.kind === 'signed-out') return expired(); // The first account check refused it (#631).
+    });
   const signOut = (opener: HTMLElement) => run(opener, async () => account.signOut());
 
   const setUp = (opener: HTMLElement) =>
@@ -119,10 +127,7 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
       await account.refresh();
       if (account.state.kind === 'unlocked') return SET_UP_TEXT;
       if (account.state.kind === 'locked') return ALREADY_SET_UP_TEXT;
-      if (account.state.kind === 'signed-out') {
-        await account.signOut(); // Ends the sign-in service's session too, as `run` does on a 401.
-        return 'Your sign-in expired. Sign in again.';
-      }
+      if (account.state.kind === 'signed-out') return expired();
       if (account.state.kind !== 'needs-setup') return;
       const pending = await account.startSetUp();
       if (!(await showRecoveryCode(pending.recoveryCode, 'Set up encryption', opener))) return 'Encryption was not set up. Nothing was stored.';
@@ -130,7 +135,8 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
         await account.finishSetUp(pending);
       } catch (error) {
         if (error instanceof AlreadySetUpError) {
-          await account.refresh();
+          // The person must learn that the saved code is useless even if the account cannot be read now.
+          await account.refresh().catch(() => {});
           return 'Another device set this account up meanwhile. The code you just saved does not open it; use the one saved there.';
         }
         throw error;

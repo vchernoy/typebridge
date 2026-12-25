@@ -137,6 +137,7 @@ export class Account {
   /** Signs in and reads the account's state; false when sign-in was cancelled or failed. */
   async signInAndLoad(): Promise<boolean> {
     if (!(await this.signIn.signIn())) return false;
+    this.setPending(null); // Possibly another person than the one who started a set-up.
     this.limits = null; // Possibly another user than before.
     await this.refresh();
     return true;
