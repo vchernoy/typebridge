@@ -184,3 +184,34 @@ test('the reading page offers sign-in for the plan\'s expiries and contacts noth
   const rows = [...(server.deps.store as MemoryStore).rows.values()];
   expect(rows.map((row) => row.meta.ownerId)).toEqual(['owner']);
 });
+
+test('the reading page ends a sign-in that the account refuses and says so (#642)', async ({ page, context }) => {
+  await serveAccount(context);
+  await context.route('https://api.typebridge.test/api/v1/account/**', (route) =>
+    route.fulfill({ status: 401, headers: { 'Access-Control-Allow-Origin': ORIGIN, 'Access-Control-Allow-Headers': 'authorization', 'Content-Type': 'application/json' }, body: '{"error":"unauthorized"}' }),
+  );
+  await page.addInitScript(() => {
+    Object.assign(window, { __typebridgeTestClerk: { email: 'me@example.com', code: '424242' } });
+  });
+  const made = await encodeSharePayload({ title: 'Reader', text: 'privet', format: 'plain', view: 'source', edit: false });
+  if (!made.ok) throw new Error('Could not make test link');
+  await page.goto('/read.html#doc=' + made.payload);
+  await page.locator('#read-share').click();
+  await page.locator('#share-short-toggle').click();
+  const signInButton = share(page).getByRole('button', { name: 'Sign in for longer links' });
+  const signInWithCode = async () => {
+    await signInButton.click();
+    await dialog(page, 'Sign in').getByRole('textbox', { name: 'Email address' }).fill('me@example.com');
+    await dialog(page, 'Sign in').getByRole('button', { name: 'Send code' }).click();
+    await dialog(page, 'Enter the code').getByRole('textbox', { name: 'Code' }).fill('424242');
+    await dialog(page, 'Enter the code').getByRole('button', { name: 'Sign in' }).click();
+    await expect(share(page)).toBeVisible();
+  };
+
+  await signInWithCode();
+  await expect(share(page).locator('.share-short-sign-in-status')).toHaveText('Your sign-in expired. Sign in again.');
+  await expect(signInButton).toBeFocused();
+  // The refused session was ended, so signing in again asks for the email and code.
+  await signInWithCode();
+  await expect(share(page).locator('.share-short-sign-in-status')).toHaveText('Your sign-in expired. Sign in again.');
+});

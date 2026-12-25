@@ -91,8 +91,10 @@ export interface ShortLinkAccountApi {
   /**
    * Signs in from the Share dialog (reading page, which has no Settings). Returns at once when
    * this browser already has a session. Absent where Settings → Account does the signing in.
+   * False when sign-in did not finish; 'expired' when the account refused the new session,
+   * which has then been signed out.
    */
-  signIn?(): Promise<boolean>;
+  signIn?(): Promise<boolean | 'expired'>;
 }
 
 export type TestKnobs = {
