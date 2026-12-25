@@ -185,3 +185,37 @@ test('a passkey without PRF is refused and nothing is stored', async ({ page, co
   await expect(group(page).locator('#account-status')).toHaveText('This passkey or browser cannot unlock encryption. Use the recovery code or a passphrase instead. No passkey was added.');
   expect((await server.store.keys('user_a')).map((key) => key.method)).toEqual(['recovery-code']);
 });
+
+test('says that the sign-in expired when the first account check refuses it (#631)', async ({ page, context }) => {
+  await serveAccount(context);
+  await context.route('https://api.typebridge.test/api/v1/account/keys', (route) =>
+    route.fulfill({ status: 401, headers: { 'Access-Control-Allow-Origin': ORIGIN, 'Content-Type': 'application/json' }, body: '{"error":"unauthorized"}' }),
+  );
+  await signIn(page);
+  await expect(group(page).locator('#account-status')).toHaveText('Your sign-in expired. Sign in again.');
+  await expect(group(page).locator('#account-summary')).toHaveText('Not signed in.');
+});
+
+test('says that the saved code is useless when the connection drops after another device set up (#631)', async ({ page, context, browser }) => {
+  const { server } = await serveAccount(context);
+  await signIn(page);
+  await group(page).getByRole('button', { name: 'Set up encryption…' }).click();
+  const setUpDialog = dialog(page, 'Set up encryption');
+  await expect(setUpDialog).toBeVisible();
+
+  const other = await browser.newContext({ serviceWorkers: 'block' });
+  await serveAccount(other, 'user_a', ORIGIN, server);
+  const otherPage = await other.newPage();
+  await signIn(otherPage, `${ORIGIN}/editor.html`);
+  await setUp(otherPage);
+  await other.close();
+
+  // Saving reads the keys and finds the other device's; the read after that fails.
+  let reads = 0;
+  await context.route('https://api.typebridge.test/api/v1/account/keys', async (route) => {
+    if (route.request().method() === 'GET' && ++reads > 1) return route.abort('connectionfailed');
+    return route.fallback();
+  });
+  await setUpDialog.getByRole('button', { name: 'I saved this code' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText(/^Another device set this account up meanwhile\./);
+});
