@@ -69,6 +69,20 @@ test.describe('without the offline cache', () => {
   // Requests answered by the service worker would not reach the route below.
   test.use({ serviceWorkers: 'block' });
 
+  test('the status says that an example is loading (#597)', async ({ page }) => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(/example-texts/, async route => { await held; await route.continue(); });
+    await page.goto('/editor.html');
+    await expect(page.locator('#editor')).toBeEnabled();
+    await documentAction(page, '#new-from-template');
+    await page.locator('#template-quick-quiz').click();
+    await expect(page.locator('#status')).toHaveText(/Loading “Quick quiz”/);
+    release();
+    await expect(page.locator('#status')).toHaveText(/New document “Quick quiz”/);
+    await expect(page.locator('#draft-title')).toHaveValue('Quick quiz');
+  });
+
   test('example texts load only when chosen; a failed load says so and creates nothing', async ({ page }) => {
     let requests = 0;
     await page.route(/example-texts/, route => { requests += 1; return route.abort(); });
