@@ -1234,6 +1234,8 @@ document.querySelector<HTMLButtonElement>('#new-from-template')!.addEventListene
   void chooseTemplate(document.querySelector<HTMLButtonElement>('#doc-menu-open')).then(async template => {
     if (!template) return;
     let text: string;
+    // Examples' text is loaded when chosen (#597): say so while that takes.
+    if (typeof template.text !== 'string') announceAction(`Loading “${template.title}”…`, { keepConflict: true });
     try {
       text = typeof template.text === 'string' ? template.text : await template.text();
     } catch {
