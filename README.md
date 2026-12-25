@@ -45,7 +45,7 @@ are not provided by this upgrade.
 
 ## Workspace
 
-The top bar holds the editable document title with its per-document Autosave checkbox, ▾ Documents menu, compact save state, Edit/Preview, Share, Latin/Кириллица typing switch, Focus and Settings. The editing toolbar offers Undo/Redo, selected-text conversion, Find and Copy; its ⋯ menu contains Go to line, Clear text and Keyboard shortcuts. Find/Replace and Go to line open on demand. Settings groups the shortcut, mapping rules, Saving (Private session), Editor, Appearance and Defaults.
+The top bar holds the editable document title with its per-document Autosave checkbox, ▾ Documents menu, compact save state, Edit/Preview, Share, Latin/Кириллица typing switch, Focus and Settings. The editing toolbar offers Undo/Redo, selected-text conversion, Find and Copy; its ⋯ menu contains Go to line, Clear text and Keyboard shortcuts. Find/Replace and Go to line open on demand. Settings groups the account and short links (where the build configures them), the shortcut, mapping rules, Saving (Private session), Editor, Appearance, Layout (main page) and Defaults.
 
 Focus mode keeps the same title, document menu, save state and typing switch above the editor, plus Exit focus. On phones controls wrap to fit; larger text may need extra rows. The detailed status line under the editor retains storage and conflict warnings. See the [current UI](docs/UI.md).
 

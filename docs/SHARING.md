@@ -247,7 +247,7 @@ Rendered reading supports [numeric radio groups and dropdowns](examples/delivery
 The six callout kinds have distinct theme-aware borders, tinted backgrounds and title colours; details keep a neutral border. Shared-page Edit and TypeBridge attribution links use the theme accent, hover emphasis and keyboard focus outline. These presentation changes do not save reader input values or change the shared source.
 
 
-## Planned local shared library and reader state (#322)
+## Local shared library and reader state (#322)
 
 The [research design](adr/322-local-reader-state.md) proposes automatic local remembering,
 separate reader-input sidecars, privacy/opt-out and deletion rules, and safe editable-copy

@@ -32,13 +32,13 @@ More language packs, formal standards, shareable rule files, PWA/offline install
 Finalize mapping, shortcut and all mixed-case rules with user tests; resolve dual-panel transition semantics and undo behavior against actual browser APIs; assess supported browsers and data migration policy before release. Keep MVP intentionally limited while architecture remains extensible.
 
 
-## Planned local shared library and reader state (#322)
+## Local shared library and reader state (#322)
 
 The [research design](adr/322-local-reader-state.md) proposes automatic local remembering,
 separate reader-input sidecars, privacy/opt-out and deletion rules, and safe editable-copy
 reuse. It records current API limitations and the ordered #323–#326 acceptance matrix.
 The shared-library slice (#323) implements automatic remembering with an explicit opt-out;
-Shared rendered numeric inputs are persisted separately in #324 when permitted; editable-document numeric inputs are persisted separately in #326; quiz attempts (#327) remain later work.
+Shared rendered numeric inputs are persisted separately in #324 when permitted; editable-document numeric inputs are persisted separately in #326; quiz attempts are saved in the same records since #327.
 
 
 Received share links are automatically remembered on this browser/device unless opted out

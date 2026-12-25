@@ -131,7 +131,7 @@ invalidates an outstanding import. Share payloads carry the actual document form
 view, and Edit a copy stores source plus format. Reader inputs stay entirely inside the runtime.
 
 
-## Planned local shared library and reader state (#322)
+## Local shared library and reader state (#322)
 
 The [research design](adr/322-local-reader-state.md) proposes automatic local remembering,
 separate reader-input sidecars, privacy/opt-out and deletion rules, and safe editable-copy
