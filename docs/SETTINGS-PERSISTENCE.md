@@ -1,6 +1,6 @@
 # Settings and session state
 
-TypeBridge stores everything locally in the browser profile. Browser privacy settings, session restore, storage clearing and eviction can change lifetime. Document text leaves the browser only through an action the person takes: making an [encrypted short link](SHARING.md#short-links-425) or saving to the [optional account](UI.md#account-435-optional-and-invite-only).
+TypeBridge stores everything locally in the browser profile. Browser privacy settings, session restore, storage clearing and eviction can change lifetime. Document text is sent to a TypeBridge server only when the person makes a short link ([encrypted](SHARING.md#short-links-425); an optional public preview title and description are stored as plain text) or saves to the [optional account](UI.md#account-435-optional-and-invite-only) (encrypted). Copy, Export, full links and the share sheet can also take text out of the browser, when the person uses them.
 
 | Control or state | Storage | Lifetime and tab behavior |
 | --- | --- | --- |
