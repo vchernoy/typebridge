@@ -196,19 +196,22 @@ export function createShortLinkSection(deps: {
     if (!account?.signIn) return;
     const signIn = account.signIn.bind(account);
     deps.requestSignIn(async () => {
-      let authenticated = false;
+      let authenticated: boolean | 'expired' = false;
       let choices: ShortExpiry[] | null = null;
       try {
         authenticated = await signIn();
-        if (authenticated) choices = await account.expiries();
+        if (authenticated === true) choices = await account.expiries();
       } catch {
         // The restored dialog reports the outcome and lets the reader try again.
       }
       return () => {
         if (choices === null) {
-          signInStatus.textContent = authenticated
-            ? 'Signed in, but your plan could not be read. Try again.'
-            : 'Sign-in did not finish.';
+          signInStatus.textContent =
+            authenticated === 'expired'
+              ? 'Your sign-in expired. Sign in again.'
+              : authenticated
+                ? 'Signed in, but your plan could not be read. Try again.'
+                : 'Sign-in did not finish.';
           signInButton.focus();
           return;
         }
