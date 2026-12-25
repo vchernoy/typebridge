@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INDENT_UNIT as U, indentEdit } from '../src/editor/indent';
+import { INDENT_UNIT as U, indentEdit, leadingIndent } from '../src/editor/indent';
 
 function run(value: string, start: number, end: number, outdent: boolean) {
   const edit = indentEdit(value, start, end, outdent);
@@ -34,5 +34,20 @@ describe('indentEdit', () => {
   });
   it('keeps surrogate pairs and the last line intact', () => {
     expect(run('🙂\n🙂', 0, 5, false)?.value).toBe(U + '🙂\n' + U + '🙂');
+  });
+});
+
+describe('leadingIndent', () => {
+  it.each([
+    ['  abc|', '  '],
+    ['\t  abc|', '\t  '],
+    ['  ab|cd', '  '],
+    ['  |  xyz', '  '],
+    ['previous\n\t|next', '\t'],
+    ['  previous\n|', ''],
+    ['|    x', ''],
+    ['no indent|', ''],
+  ])('takes the indentation before the caret: %j', (marked, expected) => {
+    expect(leadingIndent(marked.replace('|', ''), marked.indexOf('|'))).toBe(expected);
   });
 });

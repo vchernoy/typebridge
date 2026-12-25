@@ -1,3 +1,4 @@
+import { leadingIndent } from './indent';
 import { SHORTCUTS } from './keyboard-shortcuts';
 import { createTransliterator } from '../core/transliterate';
 import { effectivePack, loadOverrides, type Overrides } from '../core/custom-rules';
@@ -72,6 +73,10 @@ export class Editor {
   private compositionStart: { value: string; selection: Selection } | null = null;
   private before: { value: string; selection: Selection } | null = null;
   private nativeHistory = false;
+  /** Set by the document editor: whether a new line may take the indentation of the one before (#639). */
+  autoIndent?: () => boolean;
+  private indent = ''; // To add after the line break the browser is making.
+  private literalBreak = false; // Enter with a modifier asks for a bare line break.
   private known: { value: string; selection: Selection };
   private lastEditAt = 0;
   private convert = createTransliterator(effectivePack(loadOverrides()));
@@ -135,6 +140,7 @@ export class Editor {
     this.field.addEventListener('keydown', event => {
       if (this.viewOnly) return;
       if (this.imeComposing || event.isComposing) return;
+      this.literalBreak = event.key === 'Enter' && (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey);
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === SHORTCUTS.undo.key) {
         event.preventDefault(); this.history(event.shiftKey ? 'redo' : 'undo');
       } else if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === SHORTCUTS.redoAlternate.key) {
@@ -242,6 +248,12 @@ export class Editor {
   }
   private onInput(event: Event): void {
     if (this.imeComposing || (event instanceof InputEvent && event.isComposing)) return;
+    // The browser has broken the line and scrolled to it; the indentation joins the same undo step.
+    if (this.indent && event instanceof InputEvent && event.inputType === 'insertLineBreak') {
+      const at = this.field.selectionStart ?? 0;
+      this.field.setRangeText(this.indent, at, at, 'end');
+    }
+    this.indent = '';
     const current = this.capture();
     if (this.nativeHistory) { this.undoStack = []; this.redoStack = []; this.pending = null; }
     else if (current.value !== this.known.value) {
@@ -255,6 +267,7 @@ export class Editor {
     this.nativeHistory = false; this.before = null; this.known = current; this.notifyHistory();
   }
   private beforeInput(event: InputEvent): void {
+    this.indent = '';
     if (this.viewOnly) { if (event.cancelable) event.preventDefault(); return; }
     if (this.imeComposing || event.isComposing || event.inputType.includes('Composition')) return;
     if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
@@ -268,6 +281,9 @@ export class Editor {
     }
     this.before = this.capture();
     const { selectionStart: start, selectionEnd: end } = this.field;
+    if (event.inputType === 'insertLineBreak' && !this.literalBreak && this.autoIndent?.()) {
+      this.indent = leadingIndent(this.field.value, start ?? 0);
+    }
     if (this.enabled && event.inputType === 'insertText' && event.data && /^[A-Za-z'#+]$/.test(event.data) && event.cancelable) {
       event.preventDefault();
       const active = start === end && this.pending && this.pending.end === start ? this.pending : null;
