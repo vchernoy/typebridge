@@ -22,6 +22,8 @@ The document title, Find and Replace, both searches in Documents (**Search docum
 
 ## Indentation
 
+Enter on an indented line starts the new line with the same leading spaces and tabs, taking only those before the caret or selection. It is one Undo step. Shift+Enter inserts a plain newline, and Enter on a line without indentation is left to the browser. This works in any line, fenced or not, whether "Tab indents" is on or off; it does not add a level after a brace or continue Markdown list markers (#639).
+
 With the "Tab indents" setting on (the default), Tab at a caret inserts four spaces, Tab with a selection indents every line it touches, and Shift+Tab removes up to one indentation unit (a tab or up to four spaces) from each touched line. A selection that ends at the start of a line does not include that line, and empty lines are not indented. Each operation is one Undo step. Tab is not intercepted during IME composition or with Ctrl, Cmd or Alt. To leave the editor with the keyboard, press Shift+Tab on a line with nothing to outdent, or turn "Tab indents" off so Tab moves focus as usual.
 
 ## History and IME

@@ -314,6 +314,12 @@ export class Editor {
     this.field.setSelectionRange(selectionStart, selectionEnd, this.field.selectionDirection ?? 'none');
     this.field.dispatchEvent(new Event('input', { bubbles: true }));
   }
+  /** Replace the selection with `text` as one undoable edit, and keep the caret in view as typing does. */
+  insertAndReveal(text: string): void {
+    const { selectionStart: start, selectionEnd: end } = this.field;
+    this.replaceAndSelect(start, end, text, start + text.length, start + text.length);
+    this.revealEdit(start + text.length);
+  }
   load(value: string): void {
     this.compositionStart = null; this.imeComposing = false;
     this.field.value = value; this.field.setSelectionRange(0, 0);

@@ -63,3 +63,27 @@ test('Tab over blank lines keeps focus in the editor', async ({ page }) => {
   await expect(editor).toBeFocused();
   await expect(editor).toHaveValue('a\n\n\nb');
 });
+
+test('Enter keeps the indentation as one undo step; Shift+Enter does not (#639)', async ({ page }) => {
+  const editor = page.locator('#editor');
+  await editor.fill('  один два\nтри');
+  await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(6, 7));
+  await editor.press('Enter');
+  await expect(editor).toHaveValue('  один\n  два\nтри');
+  expect(await editor.evaluate(selection)).toEqual([9, 9]);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(editor).toHaveValue('  один два\nтри');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(editor).toHaveValue('  один\n  два\nтри');
+  await editor.press('Shift+Enter');
+  await expect(editor).toHaveValue('  один\n  \nдва\nтри');
+});
+
+test('Enter on an indented last line keeps the caret in view (#639)', async ({ page }) => {
+  const editor = page.locator('#editor');
+  await editor.fill(Array.from({ length: 200 }, (_, i) => '  line ' + i).join('\n'));
+  await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length));
+  await editor.evaluate((el: HTMLTextAreaElement) => { el.scrollTop = 0; });
+  await editor.press('Enter');
+  expect(await editor.evaluate((el: HTMLTextAreaElement) => el.scrollTop)).toBeGreaterThan(0);
+});
