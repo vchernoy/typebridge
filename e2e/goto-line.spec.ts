@@ -26,7 +26,7 @@ test('Go to line moves the caret, reveals a distant line and updates the positio
   });
   expect(result).toMatchObject({ start: expected, end: expected, focused: true });
   expect(result.top).toBeGreaterThan(100);
-  await expect(page.locator('#caret-position')).toHaveText('Ln 241, Col 3');
+  await expect(page.locator('#caret-position')).toHaveText('Ln 241, Col 3 · 250 lines');
   await expect(page.locator('#goto-status')).toHaveText('Line 241, column 3');
 });
 
@@ -45,7 +45,7 @@ test('Cmd/Ctrl+G focuses Go to line and Enter jumps without changing text', asyn
   await expect(field).toHaveValue('one\ntwo\nthree');
   const start = await field.evaluate(el => (el as HTMLTextAreaElement).selectionStart);
   expect(start).toBe('one\n'.length);
-  await expect(page.locator('#caret-position')).toHaveText('Ln 2, Col 1');
+  await expect(page.locator('#caret-position')).toHaveText('Ln 2, Col 1 · 3 lines');
 });
 
 test('Go to line clamps past the end of the document', async ({ page }) => {
@@ -59,7 +59,7 @@ test('Go to line clamps past the end of the document', async ({ page }) => {
   const start = await field.evaluate(el => (el as HTMLTextAreaElement).selectionStart);
   expect(start).toBe('only\ntwo'.length);
   await expect(page.locator('#goto-status')).toHaveText('Clamped to line 2, column 4');
-  await expect(page.locator('#caret-position')).toHaveText('Ln 2, Col 4');
+  await expect(page.locator('#caret-position')).toHaveText('Ln 2, Col 4 · 2 lines');
 });
 
 test('Go to a column inside an emoji snaps to a safe boundary so typing cannot split it', async ({ page }) => {
@@ -71,7 +71,7 @@ test('Go to a column inside an emoji snaps to a safe boundary so typing cannot s
   await page.locator('#goto-line').fill('1:2');
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   await expect(page.locator('#goto-status')).toHaveText('Clamped to line 1, column 3');
-  await expect(page.locator('#caret-position')).toHaveText('Ln 1, Col 3');
+  await expect(page.locator('#caret-position')).toHaveText('Ln 1, Col 3 · 1 line');
   await field.press('a');
   await expect(field).toHaveValue('🙂аx');
 });
@@ -96,5 +96,5 @@ test('Enter during IME composition in Go to line does not navigate', async ({ pa
   await expect(goto).toBeFocused();
   const start = await field.evaluate(el => (el as HTMLTextAreaElement).selectionStart);
   expect(start).toBe(0);
-  await expect(page.locator('#caret-position')).toHaveText('Ln 1, Col 1');
+  await expect(page.locator('#caret-position')).toHaveText('Ln 1, Col 1 · 3 lines');
 });

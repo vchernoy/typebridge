@@ -1,5 +1,6 @@
 import { createEditableInputs, type EditableInputAccess } from './editable-inputs';
 import type { createEditDiagnostics } from './edit-diagnostics';
+import type { SourceGutter } from '../ui/source-gutter';
 import { lineStarts, offsetForLineColumn } from '../editor/goto-line';
 import { documentFormat } from '../editor/document-fields';
 import type { StoredDraft } from '../editor/indexeddb';
@@ -13,6 +14,7 @@ export function setupMarkdownView(deps: {
   canChangeView: () => boolean;
   revealSelection: () => void;
   createChecker: typeof createEditDiagnostics;
+  sourceGutter?: SourceGutter;
 }) {
   const switcher = document.querySelector<HTMLElement>('#document-view')!;
   const editButton = document.querySelector<HTMLButtonElement>('#document-view-edit')!;
@@ -42,6 +44,7 @@ export function setupMarkdownView(deps: {
       return;
     }
     const messages = reply.messages;
+    deps.sourceGutter?.messages(deps.text(), messages);
     if (!messages.length) return;
     const errors = messages.filter(message => message.severity === 'error').length;
     const warnings = messages.length - errors;
@@ -75,6 +78,7 @@ export function setupMarkdownView(deps: {
   function stopDiagnostics(): void {
     checker.stop();
     diagnosticSource = undefined;
+    deps.sourceGutter?.clear();
     editProblems.hidden = true;
     editList.replaceChildren();
     checkStatus.hidden = true;
