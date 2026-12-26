@@ -21,6 +21,7 @@ function makeField(initial = 'a'): HTMLTextAreaElement {
 beforeEach(() => {
   vi.stubGlobal('document', {
     querySelector: () => null,
+    querySelectorAll: () => [],
     addEventListener: () => undefined,
   });
   const self = { addEventListener: () => undefined, parent: null as Window | null } as unknown as Window;
@@ -113,6 +114,20 @@ describe('leave-guards discard consent (#37 R2c 2d-2 / #254)', () => {
     });
     await expect(guards.prepareWindowClose()).resolves.toBe(false);
     expect(discardUnsavedRecovery).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['close', { autosaveOn: false }], ['close after a failed save', {}], ['reload', { autosaveOn: false }],
+  ])('closes a modal dialog before the %s question, which would open beneath it (#37)', async (kind, options) => {
+    const order: string[] = [];
+    vi.stubGlobal('document', {
+      querySelector: () => null, addEventListener: () => undefined,
+      querySelectorAll: (selector: string) => selector === 'dialog[open]' ? [{ close: () => order.push('closed') }] : [],
+    });
+    vi.mocked(askConfirmChoice).mockImplementation(async () => { order.push('asked'); return false; });
+    const { guards } = harness(options);
+    await expect(kind === 'reload' ? guards.prepareUpdateReload() : guards.prepareWindowClose()).resolves.toBe(false);
+    expect(order).toEqual(['closed', 'asked']);
   });
 
   it('defers destructive clear until commit so cancel keeps recovery', async () => {

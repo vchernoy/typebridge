@@ -22,6 +22,8 @@ export type HistoryDialogDeps = {
 
 /** How much of a text that is too large to compare is shown. */
 const PLAIN_MAX_CHARS = 100_000;
+/** Comparing long texts takes a moment, so held arrow keys compare only the version they stop on. */
+const CHOICE_PAUSE_MS = 100;
 
 const when = (time: number): string => new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const characters = (count: number): string => `${count.toLocaleString()} ${count === 1 ? 'character' : 'characters'}`;
@@ -90,9 +92,11 @@ function showHistory(shown: Shown, versions: readonly VersionInfo[], read: (revi
       let selected: StoredVersion | undefined, request = 0;
       const open = button('history-open', 'Open as new document', () => selected && { open: selected });
       const remove = button('history-delete', 'Delete history…', () => 'delete');
-      const select = async (info: VersionInfo): Promise<void> => {
+      const select = async (info: VersionInfo, pause = 0): Promise<void> => {
         const current = ++request;
         selected = undefined; open.disabled = true;
+        if (pause) await new Promise(done => setTimeout(done, pause));
+        if (current !== request || !dialog.isConnected) return;
         const version = await read(info.revision).catch(() => undefined);
         if (current !== request || !dialog.isConnected) return;
         text.hidden = !version;
@@ -114,7 +118,7 @@ function showHistory(shown: Shown, versions: readonly VersionInfo[], read: (revi
       versions.forEach((info, index) => {
         const label = document.createElement('label');
         const radio = Object.assign(document.createElement('input'), { type: 'radio', name: 'history-version', value: String(info.revision), checked: index === 0 });
-        radio.addEventListener('change', () => { void select(info); });
+        radio.addEventListener('change', () => { void select(info, CHOICE_PAUSE_MS); });
         label.append(
           radio,
           Object.assign(document.createElement('strong'), { textContent: when(info.savedAt) }),
@@ -153,7 +157,8 @@ export function setupHistoryDialog(deps: HistoryDialogDeps): void {
       try {
         const versions = await listVersions(db, id);
         const shown = deps.shown();
-        if (shown.id !== id) return;
+        // The question before closing this window may have opened meanwhile; History would cover it.
+        if (shown.id !== id || document.querySelector('.confirm-backdrop')) return;
         choice = await showHistory(shown, versions, revision => getVersion(db, id, revision), returnFocus, focusDelete);
       } catch { deps.announce('Document history could not be read.', { kind: 'failure' }); return; }
       if (!choice) return;

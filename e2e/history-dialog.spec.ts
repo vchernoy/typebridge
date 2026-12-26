@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { putVersions, readVersions, type VersionRow } from './storage-helpers';
-import { currentDocumentId, documentAction, openDocuments, selectDocument, setAutosave, setSetting } from './settings-helpers';
+import { currentDocumentId, documentAction, fillHostEditor, openDocuments, selectDocument, setAutosave, setHostAutosave, setSetting } from './settings-helpers';
 
 // Documents → This document → History… (#37).
 const DAY = 24 * 60 * 60 * 1000;
@@ -60,6 +60,51 @@ test('lists versions newest first and compares the chosen one with the current t
   await expect(dialog).toBeHidden();
   await expect(opener(page)).toBeFocused();
   await expect(page.locator('#editor')).toHaveValue('Первая строка.\nНовый текст здесь.\n');
+});
+
+test('compares only the version that the arrow keys stop on', async ({ page }) => {
+  const id = await withHistory(page);
+  await putVersions(page, [version(id, 997, 'Совсем другое')]);
+  await page.clock.install();
+  await documentAction(page, '#open-history');
+  const dialog = dialogOf(page), choices = dialog.getByRole('radio');
+  await expect(dialog.locator('del')).toHaveText('Старый');
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await page.keyboard.press('ArrowDown');
+  await expect(choices.nth(1)).toBeChecked();
+  // A comparison started by the key would have read its version before this later read ends.
+  await readVersions(page);
+  await expect(dialog.locator('del')).toHaveText('Старый');
+  await expect(dialog.getByRole('button', { name: 'Open as new document' })).toBeDisabled();
+  await page.keyboard.press('ArrowDown');
+  await expect(choices.nth(2)).toBeChecked();
+  await page.clock.runFor(100);
+  await expect(dialog.locator('del')).toHaveText('Совсем другое');
+  await expect(dialog.getByRole('button', { name: 'Open as new document' })).toBeEnabled();
+});
+
+test('closing a host window closes its History or template dialog before asking about unsaved text', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.frameLocator('.host-window iframe').first().locator('#editor')).toBeEnabled({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New window' }).click();
+  const shell = page.locator('.host-window[data-window-id="w2"]'), frame = shell.frameLocator('iframe');
+  await expect(frame.locator('#editor')).toBeEnabled({ timeout: 30_000 });
+  await setHostAutosave(page, false);
+  await fillHostEditor(frame, 'Несохранённый текст');
+  await expect(frame.locator('#save-indicator')).toHaveText('Not saved');
+  for (const [action, name] of [['#open-history', 'History'], ['#new-from-template', 'New from template or example']] as const) {
+    if (await frame.locator('#doc-menu').isHidden()) await frame.locator('#doc-menu-open').click();
+    await frame.locator(action).click();
+    const dialog = frame.getByRole('dialog', { name, exact: true });
+    await expect(dialog).toBeVisible();
+    await shell.locator('.host-window-close').click();
+    const question = frame.getByRole('dialog', { name: 'Close without saving?' });
+    await expect.poll(() => frame.locator('body').evaluate(body => body.ownerDocument.activeElement?.textContent)).toBe('Keep editing');
+    await expect(dialog).toHaveCount(0);
+    await question.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(question).toHaveCount(0);
+    await expect(frame.locator('#editor')).toHaveValue('Несохранённый текст');
+  }
 });
 
 test('Open as new document leaves the original, its Undo and its revision as they were', async ({ page }) => {

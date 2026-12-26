@@ -83,7 +83,7 @@ Below the list, the chosen version is compared with the text in the window as it
 
 - **Open as new document** saves the version as a new document titled with its date, and opens it. The original keeps its text, Undo history and revision. There is no restore in place.
 - **Delete history…** asks first, then deletes all versions of this document. **Keep history** returns to the dialog.
-- **Close** or Escape closes the dialog, and focus returns to ▾.
+- **Close** or Escape closes the dialog, and focus returns to ▾. Closing the window with its × closes the dialog too, before the question about unsaved text.
 
 Without versions the dialog says that there are none yet and, when it applies, that the document is private or history is turned off. The read-only comparison window does not offer History….
 

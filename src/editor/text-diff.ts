@@ -1,6 +1,7 @@
 /**
  * Compare two texts for the History dialog (#37): by line first, then by word inside each changed
- * block, because a paragraph is one long line. Pure; the caller shows a text without highlighting
+ * block, because a paragraph is one long line. A block too long for that is compared by sentence,
+ * then by word inside each changed sentence. Pure; the caller shows a text without highlighting
  * when `diffText` finds the texts too large.
  */
 export type DiffPart = { kind: 'same' | 'old' | 'new'; text: string };
@@ -16,6 +17,8 @@ const TOTAL_CELLS = 12_000_000;
 
 const linesOf = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 const wordsOf = (text: string): string[] => text.match(/\p{L}[\p{L}\p{M}\p{N}'’-]*|\p{N}+|\s+|[^\p{L}\p{N}\s]/gu) ?? [];
+
+const sentencesOf = (text: string): string[] => text.match(/[^.!?…\n]*[.!?…\n]+\s*|[^.!?…\n]+$/g) ?? [];
 
 /** Longest common subsequence of two token lists, or undefined when its table would be too large. */
 function compare(a: readonly string[], b: readonly string[], budget: { cells: number }): Step[] | undefined {
@@ -59,8 +62,10 @@ function compare(a: readonly string[], b: readonly string[], budget: { cells: nu
 }
 
 /** Words inside one changed block; the whole block when it is too large or has little in common. */
-function refine(block: Step, budget: { cells: number }): Step[] {
-  const words = block.old && block.new ? compare(wordsOf(block.old), wordsOf(block.new), budget) : undefined;
+function refine(block: Step, budget: { cells: number }, sentence = false): Step[] {
+  if (!block.old || !block.new) return [block];
+  const words = compare(wordsOf(block.old), wordsOf(block.new), budget)
+    ?? (sentence ? undefined : compare(sentencesOf(block.old), sentencesOf(block.new), budget)?.flatMap(step => refine(step, budget, true)));
   if (!words) return [block];
   const letters = (text: string): number => text.replace(/\s+/g, '').length;
   const same = words.reduce((sum, step) => sum + letters(step.same), 0);

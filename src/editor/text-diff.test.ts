@@ -43,10 +43,29 @@ describe('diffText (#37)', () => {
     expect(diffText(lines('a', 5_000), lines('b', 5_000))).toBeUndefined();
     const long = lines('строка', 20_000);
     expect(marked(diffText(long + 'старый конец\n', long + 'новый конец\n')).slice(long.length)).toBe('[-старый-]{+новый+} конец\n');
-    // One very long line: too many words for a table, so the line is shown as a whole.
+    // One very long line without sentences: too many words for a table, so it is shown as a whole.
     const words = (start: string, end: string): string => start + ' слово разное'.repeat(3_000) + end;
     const parts = diffText(words('a', 'b'), words('c', 'd'));
     expect(parts!.map(part => part.kind)).toEqual(['old', 'new']);
+  });
+
+  it('marks the changed words of a paragraph too long for one word table', () => {
+    const middle = Array.from({ length: 600 }, (_, i) => `Это предложение номер ${i} без изменений. `).join('');
+    const parts = diffText(`Старое начало здесь. ${middle}Конец был такой.\n`, `Новое начало здесь. ${middle}Конец стал такой!\n`);
+    expect(marked(parts)).toBe(`[-Старое-]{+Новое+} начало здесь. ${middle}Конец [-был-]{+стал+} такой[-.-]{+!+}\n`);
+  });
+
+  it('contains long paragraphs exactly too, and stays within its tables', () => {
+    const pieces = ['слово ', 'два', '. ', '!', '…', ' 3.14 ', '\n', '🙂', '?! '];
+    let seed = 3;
+    const random = (n: number): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    const text = (length: number): string => Array.from({ length }, () => pieces[random(pieces.length)]).join('');
+    for (let i = 0; i < 10; i++) {
+      const long = text(6_000), before = text(20) + long + text(20), after = text(20) + long + text(20);
+      const parts = diffText(before, after);
+      expect(side(parts, 'old')).toBe(before);
+      expect(side(parts, 'new')).toBe(after);
+    }
   });
 });
 
