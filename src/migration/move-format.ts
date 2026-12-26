@@ -2,24 +2,17 @@ import type { InputValue } from '@vchernoy/calc';
 /**
  * Moving local data from the old address to typebridge.net (#426). Browsers keep documents and
  * settings per address, so the old page (served by vchernoy/typebridge-redirect) runs
- * `migration/source.js` to read them and hands them to `migrate.html` here, browser to browser.
+ * `migration/source.js` to read them into a backup file, which `migrate.html` here restores.
  * This module is the shared format and its validation; nothing in it touches storage.
  */
 import { readerInputs } from '../editor/reader-values';
 import { SHARE_PAYLOAD_MAX_CHARS } from '../editor/share-link';
 
-/** The only address a move is accepted from. */
-export const OLD_ORIGIN = 'https://typebridge.vchernoy.xyz';
-/** Where documents move to. */
+/** Where the old address forwards to and where backups are restored. */
 export const NEW_SITE = 'https://typebridge.net';
-/** Recorded on the old address after a move, so it forwards from then on. */
-export const MOVED_KEY = 'typebridge.movedTo.v1';
 
 export const MOVE_FORMAT = 'typebridge-move';
 export const MOVE_VERSION = 1;
-export const MOVE_READY = 'typebridge-move-ready';
-export const MOVE_DATA = 'typebridge-move-data';
-export const MOVE_DONE = 'typebridge-move-done';
 
 /** Settings worth carrying over: preferences people chose, not window layout or transient state. */
 export const MOVED_SETTINGS = [
@@ -59,8 +52,8 @@ export type MoveData = {
 };
 
 /**
- * `failed` counts what could not be saved here (storage full or failing, a link no longer valid);
- * the old address keeps offering the move while it is not zero. `notRemembered` counts received
+ * `failed` counts what could not be saved here (storage full or failing, a link no longer valid).
+ * `notRemembered` counts received
  * links left out on purpose because this address does not remember received links.
  * `inputConflicts` counts received links already here with other saved input values; the values
  * here are kept and the page says so.

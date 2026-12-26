@@ -183,7 +183,8 @@ export type DocumentField = 'title' | 'content';
  * Encrypt one field of a document with its DK. Bound to the document id, revision and field, so
  * the server cannot swap documents, relabel a revision or swap the title and content without the
  * browser noticing. It can still serve an older revision whole (its own wrapped key, title and
- * content): nothing here tells the browser which revision is the newest.
+ * content): nothing here tells the browser which revision is the newest. seen.ts warns when it
+ * is older than one this device saw (#446).
  */
 export async function sealDocument(documentKey: CryptoKey, documentId: string, revision: number, field: DocumentField, value: unknown): Promise<Sealed> {
   const plain = new TextEncoder().encode(JSON.stringify(value));

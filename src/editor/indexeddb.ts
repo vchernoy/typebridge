@@ -61,8 +61,9 @@ const DATABASE = 'typebridge';
  * Version 6 replaces the text/title log with field-tagged value-or-change records.
  * No log migration before v6: clear older changes during upgrade. Missing find/replace means empty.
  * Version 7 adds received shared links and reserved reader sidecars; preserve v6 change records.
+ * Version 8 adds the versions store (older texts of saved documents, #37); nothing else changes.
  */
-export const DATABASE_VERSION = 7;
+export const DATABASE_VERSION = 8;
 /** Store added by version 4 and removed by version 5. */
 const REMOVED_DISCARD_MARKERS = 'discardMarkers';
 const STORE = 'documents';
@@ -70,6 +71,13 @@ const OWNERSHIP = EDIT_OWNERSHIP_STORE;
 /** Change-log records, keyed [documentId, seq]. */
 export const CHANGES_STORE = 'changes';
 const CHANGES = CHANGES_STORE;
+/** Older texts of saved documents (versions.ts), keyed [documentId, revision]. */
+export const VERSIONS_STORE = 'versions';
+const VERSIONS = VERSIONS_STORE;
+/**
+ * Everything the version list needs, as an index key: a key cursor reads it without loading texts.
+ */
+export const VERSION_KEYS = 'keys';
 
 /**
  * After a save of `documentId` at `upTo`: delete every record another run wrote (it can never
@@ -112,14 +120,19 @@ function changesOf(documentId: string, upTo = Number.MAX_SAFE_INTEGER): IDBKeyRa
   return IDBKeyRange.bound([documentId, 0], [documentId, upTo]);
 }
 
-function request<T>(req: IDBRequest<T>): Promise<T> {
+/** All kept versions of `documentId`, by primary key or by `VERSION_KEYS`. */
+export function versionsOf(documentId: string): IDBKeyRange {
+  return IDBKeyRange.bound([documentId, 0], [documentId, Number.MAX_SAFE_INTEGER]);
+}
+
+export function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('IndexedDB request failed'));
   });
 }
 
-function finished(tx: IDBTransaction): Promise<void> {
+export function finished(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
@@ -148,6 +161,10 @@ export function openDraftDatabase(onVersionChange?: (cleared?: boolean) => void,
       else if (event.oldVersion < 6) open.transaction!.objectStore(CHANGES).clear();
       if (!db.objectStoreNames.contains('sharedItems')) db.createObjectStore('sharedItems', { keyPath: 'id' }).createIndex('digest', 'digest');
       if (!db.objectStoreNames.contains('readerStates')) db.createObjectStore('readerStates', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(VERSIONS)) {
+        db.createObjectStore(VERSIONS, { keyPath: ['documentId', 'revision'] })
+          .createIndex(VERSION_KEYS, ['documentId', 'revision', 'savedAt', 'keptAt', 'size']);
+      }
       if (db.objectStoreNames.contains(REMOVED_DISCARD_MARKERS)) db.deleteObjectStore(REMOVED_DISCARD_MARKERS);
     };
     open.onsuccess = () => {
@@ -364,6 +381,8 @@ async function assertEditOwner(tx: IDBTransaction, documentId: string, owner: Wr
  * Revision CAS still guards against app versions that do not take part in ownership.
  * A commit also deletes the document's change records up to its `upTo`, which the text now
  * contains (#37 R2c). A conflict copy is a new document with no change log (`upTo` 0).
+ * A commit that makes the document private also deletes its older versions. `replaced` is the row
+ * the commit overwrote, for the caller to keep as a version (versions.ts).
  */
 export async function commitOrCreateConflictCopy(
   db: IDBDatabase,
@@ -378,9 +397,10 @@ export async function commitOrCreateConflictCopy(
    * records up to `upTo` are removed.
    */
   changes?: { keepRun: string; recoveryId: string },
-): Promise<{ draft: StoredDraft; conflict: boolean; recovered?: StoredDraft }> {
+): Promise<{ draft: StoredDraft; conflict: boolean; recovered?: StoredDraft; replaced?: StoredDraft }> {
   if (!copyId || copyId === draft.id) throw new Error('Conflict copy requires a distinct ID');
-  const tx = db.transaction(owner ? [STORE, OWNERSHIP, CHANGES] : [STORE, CHANGES], 'readwrite');
+  const tx = db.transaction(
+    [STORE, CHANGES, ...(owner ? [OWNERSHIP] : []), ...(draft.private ? [VERSIONS] : [])], 'readwrite');
   const done = finished(tx);
   try {
     await assertEditOwner(tx, draft.id, owner);
@@ -406,6 +426,7 @@ export async function commitOrCreateConflictCopy(
     }
     else {
       await request(store.put(next));
+      if (next.private) await request(tx.objectStore(VERSIONS).delete(versionsOf(next.id)));
       if (changes) {
         // Other runs' lost state is kept as a copy before their records go, unless this very
         // commit stores all four fields (same transaction, so it is durable either way).
@@ -417,7 +438,7 @@ export async function commitOrCreateConflictCopy(
       } else if (next.upTo) await request(tx.objectStore(CHANGES).delete(changesOf(next.id, next.upTo)));
     }
     await done;
-    return recovered ? { draft: next, conflict, recovered } : { draft: next, conflict };
+    return { draft: next, conflict, ...(recovered ? { recovered } : {}), ...(current && !conflict ? { replaced: current } : {}) };
   } catch (error) {
     try { tx.abort(); } catch { /* Already finished or aborted. */ }
     void done.catch(() => undefined);
@@ -429,7 +450,8 @@ export async function commitOrCreateConflictCopy(
 /**
  * Ownership-fenced update of only the `private` flag (#257). Never changes text, title,
  * history or upTo. Never overrides a revision conflict (CAS). Used when the last full save
- * before going private failed but the flag must still become durable.
+ * before going private failed but the flag must still become durable. Setting the flag also
+ * deletes the document's older versions, like a full save that makes it private (#37).
  */
 export async function updateDocumentPrivateFlag(
   db: IDBDatabase,
@@ -442,7 +464,7 @@ export async function updateDocumentPrivateFlag(
   | { ok: false; reason: 'conflict' | 'missing'; current: StoredDraft | undefined }
 > {
   if (!owner?.instanceId || !Number.isSafeInteger(owner.fence)) throw new EditOwnershipLostError();
-  const tx = db.transaction([STORE, OWNERSHIP], 'readwrite');
+  const tx = db.transaction([STORE, OWNERSHIP, VERSIONS], 'readwrite');
   const done = finished(tx);
   try {
     await assertEditOwner(tx, documentId, owner);
@@ -462,6 +484,7 @@ export async function updateDocumentPrivateFlag(
     else delete next.private;
     withInputPolicy(next, current);
     await request(store.put(next));
+    if (privateFlag) await request(tx.objectStore(VERSIONS).delete(versionsOf(documentId)));
     await done;
     return { ok: true, draft: next };
   } catch (error) {
@@ -497,7 +520,7 @@ export async function clearDocumentChanges(
 }
 
 /**
- * Delete only the exact revision selected by the user, with its change log. With `owner`, the fence is verified in the
+ * Delete only the exact revision selected by the user, with its change log and older versions. With `owner`, the fence is verified in the
  * same transaction. `dropOwnership` also removes the fence record (the document is gone for good);
  * keep it when this window goes on editing the same id privately.
  */
@@ -508,7 +531,7 @@ export async function deleteStoredDraft(
   owner?: WriteFence,
   dropOwnership = false,
 ): Promise<boolean> {
-  const tx = db.transaction(owner ? [STORE, OWNERSHIP, CHANGES, 'readerStates'] : [STORE, CHANGES, 'readerStates'], 'readwrite');
+  const tx = db.transaction([STORE, CHANGES, VERSIONS, 'readerStates', ...(owner ? [OWNERSHIP] : [])], 'readwrite');
   const done = finished(tx);
   try {
     await assertEditOwner(tx, id, owner);
@@ -519,6 +542,7 @@ export async function deleteStoredDraft(
     await request(tx.objectStore('readerStates').delete('editable:' + id));
     // The change log continued the deleted text; it must never be replayed onto a later one.
     await request(tx.objectStore(CHANGES).delete(changesOf(id)));
+    await request(tx.objectStore(VERSIONS).delete(versionsOf(id)));
     if (owner && dropOwnership) await request(tx.objectStore(OWNERSHIP).delete(id));
     await done;
     return true;
