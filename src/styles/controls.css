@@ -118,7 +118,8 @@ button:disabled {
   color: var(--muted);
 }
 #caret-position {
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 #editable-input-state:not([hidden]) {

@@ -36,6 +36,7 @@ import { createTitleEditing } from './ui/title-edits';
 import { setupDeletedInput } from './view/deleted-input';
 import { setupMarkdownView } from './view/markdown-view';
 import { createEditDiagnostics } from './view/edit-diagnostics';
+import { setupSourceGutter } from './ui/source-gutter';
 import { chooseTemplate } from './ui/templates';
 import { documentFormat, type DocumentFormat } from './editor/document-fields';
 import { createHeldEdits } from './view/held-edits';
@@ -395,8 +396,8 @@ field.addEventListener('keydown', event => {
   editor.convertSelection(key === SHORTCUTS.convertCyrillic.key ? 'to-cyrillic' : 'to-latin');
 });
 function updateCaretPosition(): void {
-  const { line, column } = lineColumnAtOffset(field.value, field.selectionStart);
-  caretPosition.textContent = `Ln ${line}, Col ${column}`;
+  const { line, column, lineCount } = lineColumnAtOffset(field.value, field.selectionStart);
+  caretPosition.textContent = `Ln ${line}, Col ${column} · ${lineCount} line${lineCount === 1 ? '' : 's'}`;
 }
 /** Keep shared chrome routed to the primary pane; refresh Find totals when needed. */
 function activatePane(paneId: typeof PRIMARY_PANE_ID = PRIMARY_PANE_ID): void {
@@ -1190,6 +1191,7 @@ markdownView = setupMarkdownView({
   shown: () => state.active, text: () => field.value,
   revealSelection: () => editor.revealSelection(),
   createChecker: createEditDiagnostics,
+  sourceGutter: setupSourceGutter(field, scopeSessionKey('typebridge.editor.lineNumbers.v1', windowId)),
   canChangeView: () => ![editor, titleEditor, findEditor, replaceEditor].some(input => input.composing),
   changedView: rendered => {
     if (renderedMode === rendered) return;

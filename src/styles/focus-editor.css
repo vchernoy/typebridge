@@ -221,3 +221,64 @@ body.focus-mode .bottom {
 #edit-problems-status {
   flex-shrink: 0;
 }
+
+/* Integral CSS-pixel line height keeps the native textarea and a DOM text mirror
+   aligned even after thousands of wrapped rows; round preserves root text scaling. */
+#editor {
+  line-height: 29px;
+  line-height: round(1.84rem, 1px);
+}
+.editor-shell {
+  position: relative;
+}
+.editor-shell[data-line-numbers] #editor {
+  padding-left: calc(16px + 2.9em);
+}
+#source-decoration {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  border-radius: 8px;
+}
+.source-line {
+  position: absolute;
+  inset-inline: 0;
+  box-sizing: border-box;
+}
+.source-line[data-severity="error"] {
+  border-left: 3px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.source-line[data-severity="warning"] {
+  border-left: 3px dashed var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+}
+.source-line-number {
+  display: block;
+  width: 3.75em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.75em;
+  line-height: inherit;
+  color: var(--muted);
+}
+.source-line-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  min-width: 0;
+  font-weight: 400;
+}
+@media (any-pointer: coarse) {
+  .source-line-option {
+    min-height: 44px;
+  }
+}
+@media (forced-colors: active) {
+  .source-line[data-severity] {
+    border-left-color: CanvasText;
+    background: transparent;
+  }
+}

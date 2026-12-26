@@ -10,7 +10,7 @@ Escape in the editor, or with no control focused (for example after clicking the
 
 ## Go to line
 
-Cmd/Ctrl+G focuses **Go to line** (exiting Focus mode when needed). Enter or **Go** moves a collapsed caret to a 1-based `line` or `line:column`, clamps out-of-range values, reveals the line and leaves text/history unchanged. The footer shows `Ln N, Col M` for the caret. Details and limits: [navigation](NAVIGATION.md).
+Cmd/Ctrl+G focuses **Go to line** (exiting Focus mode when needed). Enter or **Go** moves a collapsed caret to a 1-based `line` or `line:column`, clamps out-of-range values, reveals the line and leaves text/history unchanged. The footer shows `Ln N, Col M · K lines` for the caret. Details and limits: [navigation](NAVIGATION.md).
 
 ## Writing view across reloads
 
