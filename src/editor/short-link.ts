@@ -457,8 +457,8 @@ export function writeOwnerKey(value: string, storage?: Pick<Storage, 'setItem' |
  * kept. `noPreview`: it has none. A record with neither was made before these were kept, so the link
  * may have a preview (#622).
  * `url` (with the key), `title` and `documentId` let the link be copied again (#568). They stay in
- * this browser, and are absent for private documents, for links made before they were kept, and
- * after local or saved data was cleared.
+ * this browser, and are absent for private documents, for links made before they were kept, after
+ * local or saved data was cleared, and when storage was too full for them.
  */
 export type CreatedShortLink = {
   id: string; deleteToken: string; expiresAt: number | null; createdAt: number; expiryUnconfirmed?: true; previewTitle?: string; noPreview?: true;
@@ -506,7 +506,8 @@ export function listCreatedShortLinks(now = Date.now(), storage?: Pick<Storage, 
 
 /**
  * Keeps the delete token of a link made here, so it can be deleted later, and the link itself when
- * the record has it. A record kept again after its link was cleared stays without it.
+ * the record has it. A record kept again after its link was cleared stays without it. When storage
+ * is too full for the link and title, the record is kept without them, so that Delete still works.
  */
 export function rememberCreatedShortLink(record: CreatedShortLink, storage?: Pick<Storage, 'getItem' | 'setItem'>): boolean {
   try {
@@ -514,7 +515,9 @@ export function rememberCreatedShortLink(record: CreatedShortLink, storage?: Pic
     if (!target) return false;
     const listed = listCreatedShortLinks(record.createdAt, target);
     const cleared = listed.some((item) => item.id === record.id && item.url === undefined);
-    target.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify([...listed.filter((item) => item.id !== record.id), cleared ? withoutLink(record) : record]));
+    const keep = (item: CreatedShortLink): void => target.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify([...listed.filter((other) => other.id !== record.id), item]));
+    if (cleared || record.url === undefined) keep(cleared ? withoutLink(record) : record);
+    else try { keep(record); } catch { keep(withoutLink(record)); }
     return true;
   } catch {
     return false;

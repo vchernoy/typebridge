@@ -108,10 +108,10 @@ When the short-link API is configured (`VITE_SHORT_LINK_API` at build time), the
 **Documents → Shared → Shared by me** lists the short links made in this browser, newest first, until they expire: title, creation time and expiry, with **Copy** and **Delete**. It reads localStorage `typebridge.shortLinks.v1`, so every editor window and the reading page add to one list. If clipboard access fails, the link is shown selected for manual copying.
 
 - **What is kept.** For each link: the id, delete token, creation time and expiry, the title of its [public preview](#opt-in-preview-with-the-documents-title-514) or that it has none, and since #568 also the whole link **with its key**, the document's title and its local id. This stays in this browser: the server still never gets the key. An old shared version can therefore outlive the document here, until the link expires or is deleted.
-- **Private.** For a private document, in Private session, and on the reading page also when remembering shared documents is off, none of the link, titles and document id is kept. Such a link offers only Delete (and Remove preview when it has one). The same happens when the document becomes private, or another one is opened in its window, before the upload ends.
+- **Private.** For a private document, in Private session, and on the reading page also when remembering shared documents is off, none of the link, titles and document id is kept. Such a link offers only Delete (and Remove preview when it has one). The same happens when the document becomes private, or another one is opened in its window, before the upload ends, and when browser storage is too full for the link and title.
 - **Clearing.** Clear local data removes the links, titles and document ids of the whole list; Clear saved data, or deleting the saved copy when a document goes private, does so for that document's links. The id and delete token stay, so Delete still works. Deleting a document keeps its links in the list.
 - **Expired** records are erased from storage when the list is read, which happens when an editor window starts and when Documents opens.
-- **Links made earlier**, private ones and cleared ones show their id and "Copy is not available for links made earlier, for private documents, or after saved data was cleared."
+- **Links made earlier**, private ones and cleared ones show their id and "Copy is not available for links made earlier, for private documents, after saved data was cleared, or when browser storage was full."
 
 ## Embedding
 

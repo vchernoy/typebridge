@@ -7,7 +7,7 @@ function storage(data: Record<string, string>, failingKey?: string): Storage {
   const value = { ...data };
   Object.defineProperties(value, {
     getItem: { value: (key: string) => value[key] ?? null },
-    setItem: { value: (key: string, raw: string) => { value[key] = raw; } },
+    setItem: { value: (key: string, raw: string) => { if (key === failingKey) throw new Error('Write denied'); value[key] = raw; } },
     removeItem: { value: (key: string) => { if (key === failingKey) throw new Error('Removal denied'); delete value[key]; } },
   });
   return value as unknown as Storage;
@@ -53,6 +53,14 @@ it('keeps short links deletable but erases their addresses and titles, and the l
   clearContentMetadata(data);
   expect(JSON.parse(data.getItem(key)!)).toEqual(['AAAAAAAAAA', 'BBBBBBBBBB'].map(id => ({ id, deleteToken: 'token', expiresAt: null, createdAt: 1, noPreview: true })));
   expect(data.getItem('typebridge.openedShortLink.v1')).toBeNull();
+});
+
+it('erases a document’s backups even when its short links cannot be rewritten (#568)', () => {
+  const key = 'typebridge.shortLinks.v1';
+  const data = storage({ 'typebridge.pendingDraft.v1': JSON.stringify({ id: 'a', text: 'secret' }), 'typebridge.recovery.v1.owner': JSON.stringify({ documentId: 'a' }),
+    [key]: JSON.stringify([{ id: 'AAAAAAAAAA', deleteToken: 'token', expiresAt: null, createdAt: 1, noPreview: true, url: 'link', title: 'title', documentId: 'a' }]) }, key);
+  expect(() => clearDocumentMetadata(data, 'a')).toThrow('Write denied');
+  expect(data.getItem('typebridge.pendingDraft.v1')).toBeNull(); expect(data.getItem('typebridge.recovery.v1.owner')).toBeNull();
 });
 
 it('database deletion waits through blocking and resolves only after actual deletion succeeds', async () => {

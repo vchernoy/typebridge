@@ -946,7 +946,9 @@ test('Clear saved data and Clear local data erase keys and titles, and Delete st
 
   await openShortLinkSettings(page);
   await page.locator('#clear-local-data').click();
-  await page.getByRole('dialog', { name: 'Clear local data?' }).getByRole('button', { name: 'Clear local data', exact: true }).click();
+  const clear = page.getByRole('dialog', { name: 'Clear local data?' });
+  await expect(clear).toContainText('Short links you made stay online until they expire; you can still delete them, but no longer copy them, in Documents → Shared by me.');
+  await clear.getByRole('button', { name: 'Clear local data', exact: true }).click();
   await expect(page.getByText('All local data was cleared', { exact: true })).toBeVisible();
   const stored = await storedLinks(page);
   expect(stored).not.toContain(first);
@@ -971,6 +973,7 @@ test('a link made on the reading page is listed with its title (#568)', async ({
   await reader.goto(full);
   await reader.locator('#read-share').click();
   await reader.locator('#share-short-toggle').click();
+  await expect(reader.locator('.share-short-manage')).toContainText('when remembering shared documents is off; those can only be deleted');
   await reader.locator('#share-short-create').click();
   await expect(reader.locator('#share-short-status')).toContainText('Short link ready');
   await page.keyboard.press('Escape');

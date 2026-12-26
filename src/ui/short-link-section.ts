@@ -289,7 +289,7 @@ export function createShortLinkSection(deps: {
   // Links made here are listed in Documents → Shared by me (#568).
   const manage = document.createElement('p');
   manage.className = 'share-short-manage';
-  manage.textContent = 'Short links you make are listed in Documents → Shared by me, where you can copy or delete them later. For that, this browser keeps the whole link and the title, except for private documents and in Private session; those can only be deleted.';
+  manage.textContent = 'Short links you make are listed in Documents → Shared by me, where you can copy or delete them later. For that, this browser keeps the whole link and the title, except for private documents, in Private session and, for a link made on a shared page, when remembering shared documents is off; those can only be deleted.';
   const deleteMade = async (id: string, deleteToken: string): Promise<void> => {
     remove.disabled = true;
     const deleted = await deleteShortLink(id, deleteToken);

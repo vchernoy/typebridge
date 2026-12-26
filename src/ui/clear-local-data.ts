@@ -1,4 +1,5 @@
 import { clearContentMetadata, deleteContentDatabase, notifyStorageClear, onStorageClear } from '../editor/clear-data';
+import { shortLinksAvailable } from '../editor/short-link';
 import { askConfirmChoice } from './confirm-dialog';
 export function setupClearLocalData(): void {
   const button = document.querySelector<HTMLButtonElement>('#clear-local-data');
@@ -13,7 +14,8 @@ export function setupClearLocalData(): void {
     if (active) return; active = true;
     try {
       if (!await askConfirmChoice({ title: 'Clear local data?',
-        message: 'Permanently delete all documents, their older versions, change records, crash and reload backups, window layout, Find/Replace text, and saved document positions on this device? This cannot be undone. Settings and offline access are kept. Every open TypeBridge window and tab will start with an empty document.',
+        message: 'Permanently delete all documents, their older versions, change records, crash and reload backups, window layout, Find/Replace text, and saved document positions on this device? This cannot be undone. Settings and offline access are kept. Every open TypeBridge window and tab will start with an empty document.'
+          + (shortLinksAvailable() ? ' Short links you made stay online until they expire; you can still delete them, but no longer copy them, in Documents → Shared by me.' : ''),
         confirmLabel: 'Clear local data', cancelLabel: 'Cancel', returnFocus: button })) return;
       button.disabled = true; incomplete = false;
       await deleteContentDatabase(() => { status.textContent = 'Waiting for other TypeBridge tabs to release storage. Close older tabs to continue.'; });

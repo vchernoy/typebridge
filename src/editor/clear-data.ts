@@ -19,7 +19,6 @@ export function clearContentMetadata(storage: Storage): void {
   clearCreatedShortLinkText(storage);
 }
 export function clearDocumentMetadata(storage: Storage, id: string): void {
-  clearCreatedShortLinkText(storage, id);
   for (const key of Object.keys(storage)) {
     const raw = storage.getItem(key);
     if (key.startsWith('typebridge.activeDraft.') && raw === id) storage.removeItem(key);
@@ -36,6 +35,8 @@ export function clearDocumentMetadata(storage: Storage, id: string): void {
       }
     }
   }
+  // Last: this write may be refused, and the backups above must be gone by then.
+  clearCreatedShortLinkText(storage, id);
 }
 export function parseStorageClear(value: unknown): StorageClear | undefined {
   if (!value || typeof value !== 'object') return;

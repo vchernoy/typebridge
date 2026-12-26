@@ -217,6 +217,20 @@ describe('links kept in this browser to copy again (#568)', () => {
     expect(listCreatedShortLinks(2, storage)).toEqual([{ ...bare(A), expiresAt: 500 }]);
   });
 
+  it('keeps the delete token without the link when storage is nearly full', () => {
+    const storage = memory();
+    const limited = { ...storage, setItem: (key: string, value: string) => { if (value.length > 400) throw new DOMException('full', 'QuotaExceededError'); storage.setItem(key, value); } };
+    expect(rememberCreatedShortLink(link(A, { title: 'long '.repeat(100) }), limited)).toBe(true);
+    expect(listCreatedShortLinks(2, limited)).toEqual([bare(A)]);
+    // The next link still fits whole, and does not disturb the first.
+    expect(rememberCreatedShortLink(link(B), limited)).toBe(true);
+    expect(listCreatedShortLinks(2, limited)).toHaveLength(2);
+    expect(listCreatedShortLinks(2, limited).find((item) => item.id === B)).toEqual(link(B));
+    // Without room for the token itself, nothing is claimed.
+    const full = { ...storage, setItem: () => { throw new DOMException('full', 'QuotaExceededError'); } };
+    expect(rememberCreatedShortLink(link('CCCCCCCCCC'), full)).toBe(false);
+  });
+
   it('removes a list it cannot read, and reports a refused clear', async () => {
     const { clearCreatedShortLinkText } = await import('./short-link');
     const storage = memory();

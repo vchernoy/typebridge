@@ -10,7 +10,7 @@ import {
 
 const ABOUT_TEXT = 'Short links you made in this browser, until they expire. Deleting one stops it from opening for anyone.';
 /** One text for every link without its address: the record does not say which of these it was. */
-export const NO_COPY_TEXT = 'Copy is not available for links made earlier, for private documents, or after saved data was cleared.';
+export const NO_COPY_TEXT = 'Copy is not available for links made earlier, for private documents, after saved data was cleared, or when browser storage was full.';
 
 const dateAndTime = (time: number): string => new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
