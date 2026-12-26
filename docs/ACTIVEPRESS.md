@@ -75,6 +75,6 @@ assets with a simple name and insert `<ActiveDocument source="../assets/model.md
 The fence format was run through course-platform's own MDX step (`remarkActiveBlocks` at `00896d9`,
 `@mdx-js/mdx` 3.1.1): each sample gave exactly one interactive document with unchanged source
 ([#508](https://github.com/vchernoy/typebridge/issues/508#issuecomment-7829594741)). TypeBridge's
-tests parse the same cases with ActiveMD 0.42.0. A pasted block in a running ActivePress has not
+tests parse the same cases with ActiveMD 0.42.1. A pasted block in a running ActivePress has not
 been tried yet. Embedding a TypeBridge page in an iframe is a different feature
 ([#385](https://github.com/vchernoy/typebridge/issues/385)).
