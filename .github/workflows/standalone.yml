@@ -2,6 +2,11 @@ name: Standalone HTML prototype
 on:
   pull_request:
   workflow_dispatch:
+# Only newer heads of the same PR supersede an earlier run. Non-PR runs, including
+# the reusable Pages quality gate, keep separate groups and are never cancelled here.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
