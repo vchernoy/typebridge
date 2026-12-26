@@ -177,11 +177,12 @@ export async function removeUnlockMethod(client: AccountClient, method: UnlockMe
 export async function saveDocument(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument, keepDeleted = false): Promise<number> {
   const seal = async (from: number) => {
     const documentKey = await generateKey();
-    return client.put(id, from, unlocked.keyId, {
+    await client.put(id, from, unlocked.keyId, {
       wrappedKey: await wrapDocumentKey(unlocked.masterKey, documentKey, id),
       sealedTitle: await sealDocument(documentKey, id, from + 1, 'title', document.title),
       content: await sealDocument(documentKey, id, from + 1, 'content', document.content),
     }, keepDeleted);
+    return from + 1; // What was sealed, whatever number the server answers (#446).
   };
   try {
     return await seal(base);
