@@ -1,4 +1,6 @@
 import { createEditableInputs, type EditableInputAccess } from './editable-inputs';
+import type { createEditDiagnostics } from './edit-diagnostics';
+import { lineStarts, offsetForLineColumn } from '../editor/goto-line';
 import { documentFormat } from '../editor/document-fields';
 import type { StoredDraft } from '../editor/indexeddb';
 
@@ -9,6 +11,8 @@ export function setupMarkdownView(deps: {
   text: () => string;
   changedView: (rendered: boolean) => void;
   canChangeView: () => boolean;
+  revealSelection: () => void;
+  createChecker: typeof createEditDiagnostics;
 }) {
   const switcher = document.querySelector<HTMLElement>('#document-view')!;
   const editButton = document.querySelector<HTMLButtonElement>('#document-view-edit')!;
@@ -18,6 +22,64 @@ export function setupMarkdownView(deps: {
   const problems = document.querySelector<HTMLElement>('#render-problems')!;
   const list = document.querySelector<HTMLElement>('#render-problem-list')!;
   const field = document.querySelector<HTMLTextAreaElement>('#editor')!;
+  const editProblems = document.querySelector<HTMLDetailsElement>('#edit-problems')!;
+  const editSummary = document.querySelector<HTMLElement>('#edit-problems-summary')!;
+  const editList = document.querySelector<HTMLElement>('#edit-problem-list')!;
+  const checkStatus = document.querySelector<HTMLElement>('#edit-problems-status')!;
+  let diagnosticSource: { id: string; text: string } | undefined;
+  let composing = false;
+  function isCurrent() {
+    const draft = deps.shown();
+    return pageActive && !renderedView() && !composing && documentFormat(draft) === 'markdown' &&
+      diagnosticSource?.id === draft.id && diagnosticSource.text === deps.text();
+  }
+  function renderedView() { return !root.hidden; }
+  const checker = deps.createChecker(reply => {
+    if (!isCurrent()) return;
+    if (reply.kind === 'unavailable') {
+      checkStatus.textContent = 'Live problems check unavailable for this source.';
+      checkStatus.hidden = false;
+      return;
+    }
+    const messages = reply.messages;
+    if (!messages.length) return;
+    const errors = messages.filter(message => message.severity === 'error').length;
+    const warnings = messages.length - errors;
+    editSummary.textContent = `Problems: ${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}`;
+    const checkedSource = diagnosticSource;
+    const lineCount = lineStarts(deps.text()).length;
+    for (const message of messages) {
+      const row = document.createElement('div');
+      const position = message.line !== undefined && Number.isSafeInteger(message.line) && message.line > 0 && message.line <= lineCount;
+      const column = message.column !== undefined && Number.isSafeInteger(message.column) && message.column > 0 ? message.column : 1;
+      const diagnostic = document.createElement(position ? 'button' : 'span');
+      diagnostic.className = 'edit-problem';
+      diagnostic.dataset.severity = message.severity;
+      diagnostic.textContent = `${message.severity === 'error' ? 'Error' : 'Warning'}${position ? ` ${message.line}:${column}` : ''} — ${message.message}`;
+      if (diagnostic instanceof HTMLButtonElement) {
+        diagnostic.type = 'button';
+        diagnostic.addEventListener('click', () => {
+          if (!isCurrent() || diagnosticSource !== checkedSource || !deps.canChangeView()) return;
+          field.focus();
+          // Focus may trigger document ownership handoff. Recheck before using coordinates.
+          if (!isCurrent() || diagnosticSource !== checkedSource) return;
+          const { offset } = offsetForLineColumn(deps.text(), message.line!, column);
+          field.setSelectionRange(offset, offset);
+          deps.revealSelection();
+        });
+      }
+      row.append(diagnostic); editList.append(row);
+    }
+    editProblems.hidden = false;
+  });
+  function stopDiagnostics(): void {
+    checker.stop();
+    diagnosticSource = undefined;
+    editProblems.hidden = true;
+    editList.replaceChildren();
+    checkStatus.hidden = true;
+    checkStatus.textContent = '';
+  }
   let focusInputs: string | undefined;
   const inputState = createEditableInputs(deps.inputAccess, () => { focusInputs = deps.shown().id; previous = ''; sync(); });
   let attachment: Awaited<ReturnType<typeof inputState.prepare>> | undefined;
@@ -29,7 +91,7 @@ export function setupMarkdownView(deps: {
   let acceptedSource: { id: string; text: string; quizSeeds: ReadonlySet<string | undefined> } | undefined;
   let pageActive = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const stop = (): void => { generation++; clearTimeout(timer); attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; };
+  const stop = (): void => { generation++; clearTimeout(timer); stopDiagnostics(); attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; };
   function edit(): void {
     preferred = 'edit';
     try { sessionStorage.setItem(deps.key, preferred); } catch { /* Per-window preference is optional. */ }
@@ -92,11 +154,17 @@ export function setupMarkdownView(deps: {
     source.hidden = rendered; root.hidden = !rendered;
     deps.changedView(rendered);
     const text = deps.text();
-    const key = JSON.stringify([draft.id, rendered, text]);
+    const key = JSON.stringify([draft.id, markdown, rendered, composing, text]);
     if (key === previous) return;
     previous = key; stop(); problems.hidden = true;
     if (rendered) timer = setTimeout(() => { void render(text); }, 120);
-    else { root.replaceChildren(); problems.replaceChildren(list); list.replaceChildren(); }
+    else {
+      root.replaceChildren(); problems.replaceChildren(list); list.replaceChildren();
+      if (pageActive && markdown && !composing) {
+        diagnosticSource = { id: draft.id, text };
+        checker.check({ text, locale: navigator.language });
+      }
+    }
   }
   for (const [button, view] of [[editButton, 'edit'], [previewButton, 'rendered']] as const) {
     button.addEventListener('click', () => {
@@ -107,6 +175,8 @@ export function setupMarkdownView(deps: {
     });
   }
   for (const event of ['input', 'historychange']) field.addEventListener(event, sync);
+  field.addEventListener('compositionstart', () => { composing = true; sync(); });
+  field.addEventListener('compositionend', () => { composing = false; sync(); });
   window.addEventListener('pagehide', () => { pageActive = false; stop(); });
   window.addEventListener('pageshow', event => { if (event.persisted) { pageActive = true; previous = ''; sync(); } });
   function currentSource() {

@@ -528,6 +528,11 @@
           <label for="editor">Your text</label>
           <textarea id="editor" disabled spellcheck="false" placeholder="Type privet to write привет"></textarea>
         </div>
+        <details id="edit-problems" open hidden>
+          <summary id="edit-problems-summary" aria-live="polite">Problems</summary>
+          <div id="edit-problem-list"></div>
+        </details>
+        <p id="edit-problems-status" class="viewer-notice" role="status" hidden></p>
         <button
           id="resize-editor"
           class="resize-grip"

@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, defaultClientConditions, type Plugin } from 'vite';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -89,6 +89,9 @@ function offlineServiceWorker(): Plugin {
       }
       await visit(root);
       assets.sort();
+      // Module Worker is emitted outside Rollup's main bundle. Like the preview
+      // renderer, cache it when first used, not for plain-text-only visitors.
+      for (const path of assets) if (/\/edit-diagnostics-worker-[^/]+\.js$/.test(path)) lazyAssets.add(path.slice(BASE.length));
       const hash = createHash('sha256');
       for (const path of assets) {
         hash.update(path);
@@ -156,6 +159,9 @@ self.addEventListener('fetch', event => {
 
 export default defineConfig({
   base: BASE,
+  // The Markdown parser's named-character decoder has a DOM-free worker export.
+  // Apply this condition in dev (dependency optimization) and build.
+  resolve: { conditions: ['worker', ...defaultClientConditions] },
   plugins: [standaloneTemplate(), offlineServiceWorker()],
   build: {
     rollupOptions: {
