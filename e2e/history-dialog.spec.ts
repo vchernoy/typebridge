@@ -176,7 +176,8 @@ test('a very large version is shown without highlighting and still opens whole',
   await expect(dialog.locator('del, ins')).toHaveCount(0);
   expect((await dialog.getByRole('region').textContent())!.length).toBe(100_000);
   await dialog.getByRole('button', { name: 'Open as new document' }).click();
-  await expect.poll(async () => (await storedRow(page, await currentDocumentId(page)))?.text === text).toBe(true);
+  // WebKit needs several seconds to lay out one line of 630,000 characters in the editor.
+  await expect.poll(async () => (await storedRow(page, await currentDocumentId(page)))?.text === text, { timeout: 20_000 }).toBe(true);
 });
 
 test('fits a phone, and long unchanged parts are folded', async ({ page }) => {
