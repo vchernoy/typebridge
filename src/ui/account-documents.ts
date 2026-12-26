@@ -52,7 +52,9 @@ function saveProblem(result: Exclude<SaveResult, { ok: true }>): string {
     case 'rate_limited':
       return `Not saved to your account. ${TOO_MANY_REQUESTS}`;
     case 'conflict':
-      return 'Not saved: the account copy changed. Try again.';
+      return result.current === null
+        ? 'Not saved: this document was deleted from your account. Choose Save to account again to decide.'
+        : 'Not saved: the account copy changed. Try again.';
     case 'failed':
       return 'Not saved to your account: the account service could not be reached. Try again.';
   }
@@ -200,7 +202,8 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
         returnFocus: opener,
       });
       if (!replace) return deps.announce('Not saved to your account.');
-      result = await api.save(shown.localId, shown.content, { revision: result.current ?? result.deletedRevision ?? 0, keyId: result.keyId });
+      const base = { revision: result.current ?? result.deletedRevision ?? 0, keyId: result.keyId };
+      result = await api.save(shown.localId, shown.content, deleted ? base : { ...base, replace: true });
     }
     deps.announce(result.ok ? 'Saved to your account, encrypted.' : saveProblem(result));
   });

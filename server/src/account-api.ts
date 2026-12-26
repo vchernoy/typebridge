@@ -7,10 +7,13 @@
  *   DELETE /api/v1/account/keys/<method>?version=<v>&key=<keyId> → 204; 409 last_key, wrong_key
  *   GET    /api/v1/account/docs                    → 200 {docs, usedBytes, quotaBytes}
  *   GET    /api/v1/account/docs/<id>               → 200 {id, revision, wrappedKey, sealedTitle, content}
- *   PUT    /api/v1/account/docs/<id>?base=<rev>&key=<keyId>  {wrappedKey, sealedTitle, content}
+ *   PUT    /api/v1/account/docs/<id>?base=<rev>&key=<keyId>[&keepDeleted=1]  {wrappedKey, sealedTitle, content}
  *                                                  → 200 {revision}; 409 {error: conflict, revision};
  *                                                    413 quota_exceeded; 403 document_limit (not when saving a live document)
  *   DELETE /api/v1/account/docs/<id>?revision=<rev>&key=<keyId> → 204; 409 {error: conflict, revision}
+ *
+ * A write at the revision a document was deleted at creates it again, unless it says
+ * `keepDeleted=1`: then it is a conflict like any other write to a deleted document.
  *
  * Any route answers 429 {error: rate_limited} to a user who sends too many requests (api.ts).
  *
@@ -177,7 +180,7 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       if (!wrappedKey || !sealedTitle || !content) return ctx.reply(400, { error: 'bad_document' });
       const bytes = new TextEncoder().encode(content);
       const limits = unlimited ? { quotaBytes: null, maxDocuments: null } : { quotaBytes: ctx.config.quotaBytes, maxDocuments: ctx.config.maxDocuments };
-      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits);
+      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits, url.searchParams.get('keepDeleted') === '1');
       // Nothing was saved: the upload outlived its claim (over an hour) and was cleaned up, or a
       // limit refused it and another request has made room since.
       if (!result.ok && result.tryAgain) return ctx.reply(503, { error: 'try_again' });

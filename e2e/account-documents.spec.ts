@@ -185,6 +185,55 @@ test('deletes account documents from the list after a question and keeps the loc
   await expect(status(page)).toContainText('Saved to your account, encrypted.');
 });
 
+test('asks before saving back a document that another device deleted', async ({ page, context }) => {
+  const { server } = await serveAccount(context);
+  await page.goto('/editor.html');
+  await signIn(page);
+  await setUp(page);
+  await closeSettings(page);
+  await write(page, 'Gone', 'Kept here');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+  const [saved] = await server.store.list('user_a');
+  await server.store.delete('user_a', saved!.id, saved!.revision, Date.now());
+
+  await documentAction(page, '#account-save');
+  await dialog(page, 'Deleted from your account').getByRole('button', { name: 'Cancel' }).click();
+  await expect(status(page)).toContainText('Not saved to your account.');
+  expect(await server.store.list('user_a')).toEqual([]);
+  await expect(page.locator('#editor')).toHaveValue('Kept here');
+  await documentAction(page, '#account-save');
+  await dialog(page, 'Deleted from your account').getByRole('button', { name: 'Save again' }).click();
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+  expect(await server.store.list('user_a')).toMatchObject([{ id: saved!.id, revision: 2 }]);
+});
+
+test('replacing a newer copy does not bring back one deleted while asking', async ({ page, context }) => {
+  const { server } = await serveAccount(context);
+  await page.goto('/editor.html');
+  await signIn(page);
+  await setUp(page);
+  await closeSettings(page);
+  await write(page, 'Race', 'Kept here');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+  const [saved] = await server.store.list('user_a');
+  // Another device saves a newer copy, then deletes it while the question is open.
+  const found = (await server.store.get('user_a', saved!.id))!;
+  await server.store.put('user_a', saved!.id, saved!.revision, found.doc, found.content, Date.now(), { quotaBytes: null, maxDocuments: null });
+
+  await documentAction(page, '#account-save');
+  const question = dialog(page, 'Account copy changed');
+  await expect(question).toBeVisible();
+  await server.store.delete('user_a', saved!.id, saved!.revision + 1, Date.now());
+  await question.getByRole('button', { name: 'Replace account copy' }).click();
+  await expect(status(page)).toContainText('Not saved: this document was deleted from your account.');
+  expect(await server.store.list('user_a')).toEqual([]);
+  await expect(page.locator('#editor')).toHaveValue('Kept here');
+  await documentAction(page, '#account-save');
+  await expect(dialog(page, 'Deleted from your account')).toBeVisible();
+});
+
 test('says why an account document was not deleted', async ({ browser }) => {
   let allowed = true;
   const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, limiter: { allow: async () => allowed } });

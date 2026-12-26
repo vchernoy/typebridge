@@ -59,8 +59,10 @@ export interface AccountDocumentsApi {
   /**
    * Saves on top of the linked revision, or on top of `base` when the person chose to replace
    * after a conflict. A `base` from another account (the page switched since) is refused as locked.
+   * A deleted document is a conflict, unless `base` is the choice to save it again: `replace`
+   * marks a base chosen over a newer copy, which must not bring back one deleted since (#616).
    */
-  save(localId: string, content: AccountDocumentContent, base?: { revision: number; keyId: string }): Promise<SaveResult>;
+  save(localId: string, content: AccountDocumentContent, base?: { revision: number; keyId: string; replace?: true }): Promise<SaveResult>;
   list(): Promise<ListResult>;
   open(accountId: string): Promise<OpenResult>;
   /**
@@ -159,13 +161,13 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
       const key = unlocked.keyId;
       const link = getLink(localId);
       const accountId = link?.accountId ?? localId;
-      // The server lets a save at the deleted revision create the document again, so ask here.
+      // This browser deleted it, so ask without sending anything.
       if (link?.deleted && !base) return { ok: false, reason: 'conflict', current: null, deletedRevision: link.revision, keyId: key };
       try {
         const revision = await saveDocument(account.client, unlocked, accountId, base?.revision ?? link?.revision ?? 0, {
           title: content.title,
           content: { text: content.text, format: content.format },
-        });
+        }, !base || base.replace === true);
         setLink(localId, accountId, revision, key);
         return { ok: true, revision };
       } catch (error) {
