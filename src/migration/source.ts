@@ -1,8 +1,8 @@
 /**
  * Runs on the OLD address (typebridge.vchernoy.xyz), loaded by the redirect page of
  * vchernoy/typebridge-redirect as one classic script (#426). It reads this address's documents,
- * received links and settings with the app's own storage code, offers to move them to
- * typebridge.net (browser to browser through postMessage; nothing is uploaded), and forwards.
+ * received links and settings with the app's own storage code, offers them as a backup file to
+ * restore on typebridge.net/migrate.html (nothing is uploaded), and forwards.
  */
 import { replayDocument } from '../editor/change-log';
 import { listChanges, listStoredDrafts, openDraftDatabase } from '../editor/indexeddb';
@@ -11,7 +11,7 @@ import { parsePendingDraft } from '../view/reload-backup';
 import { readSavedInputs } from './saved-inputs';
 import { listSharedItems } from '../editor/shared-library';
 import { UNTITLED_TITLE } from '../editor/drafts';
-import { MOVE_DATA, MOVE_DONE, MOVE_FORMAT, MOVE_READY, MOVE_VERSION, MOVED_KEY, MOVED_SETTINGS, NEW_SITE, type MoveData, type MoveSummary, type MovedDocument } from './move-format';
+import { MOVE_FORMAT, MOVE_VERSION, MOVED_SETTINGS, NEW_SITE, type MoveData, type MovedDocument } from './move-format';
 
 type PageConfig = { site?: string; target?: string; go?: () => void; started?: boolean };
 const config: PageConfig = (window as unknown as { TYPEBRIDGE_MIGRATION?: PageConfig }).TYPEBRIDGE_MIGRATION ?? {};
@@ -30,7 +30,7 @@ async function databaseExists(): Promise<boolean> {
 /**
  * Everything this address holds that typebridge.net should get. `unreadable` is set when the
  * database could not be read (an old editor tab blocking it, say): browser backups are still
- * collected, but the collection is not complete and the move must not be marked done.
+ * collected, but the collection is not complete and the page must say so.
  */
 export async function collectMoveData(): Promise<{ data: MoveData; unreadable: boolean }> {
   let unreadable = false;
@@ -107,10 +107,6 @@ export async function collectMoveData(): Promise<{ data: MoveData; unreadable: b
 
 function plural(n: number, one: string, many: string): string { return `${n} ${n === 1 ? one : many}`; }
 
-function markMoved(): void {
-  try { localStorage.setItem(MOVED_KEY, new Date().toISOString()); } catch { /* the page offers again next time */ }
-}
-
 function downloadBackup(data: MoveData): void {
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const link = document.createElement('a');
@@ -120,28 +116,6 @@ function downloadBackup(data: MoveData): void {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
-}
-
-/** Open typebridge.net/migrate.html and hand it the data once it says it is ready. */
-function move(data: MoveData, status: HTMLElement, onDone: (summary: MoveSummary) => void): void {
-  const receiver = window.open(site + '/migrate.html', 'typebridge-move');
-  if (!receiver) {
-    status.textContent = 'The browser blocked the new tab. Allow pop-ups for this page and try again, or download a backup and open it on typebridge.net/migrate.html.';
-    return;
-  }
-  status.textContent = 'Moving…';
-  const siteOrigin = new URL(site).origin;
-  const onMessage = (event: MessageEvent) => {
-    if (event.origin !== siteOrigin || event.source !== receiver) return;
-    const message = event.data as { type?: string; summary?: MoveSummary; reason?: string } | null;
-    if (message?.type === MOVE_READY) receiver.postMessage({ type: MOVE_DATA, data }, siteOrigin);
-    else if (message?.type === MOVE_DONE) {
-      window.removeEventListener('message', onMessage);
-      if (message.summary) onDone(message.summary);
-      else status.textContent = `The move did not finish: ${message.reason ?? 'unknown reason'}. Nothing was removed here.`;
-    }
-  };
-  window.addEventListener('message', onMessage);
 }
 
 function button(label: string, primary = false): HTMLButtonElement {
@@ -171,47 +145,25 @@ async function start(): Promise<void> {
   const unreadNote = document.createElement('p');
   if (unreadable) {
     // Never forward past data that may still be here: explain, and let the person retry.
-    unreadNote.textContent = 'Some of what this browser saved on the old address could not be read just now. Close any other TypeBridge tabs on the old address, then try again.' + (what ? ` Meanwhile you can move or back up what could be read (${what}).` : '');
+    unreadNote.textContent = 'Some of what this browser saved on the old address could not be read just now. Close any other TypeBridge tabs on the old address, then try again.' + (what ? ` Meanwhile you can back up what could be read (${what}).` : '');
   }
-  intro.textContent = !what ? '' : `This browser has ${what} saved on the old address. Browsers keep them separately for each address, so typebridge.net cannot see them until you move them. They go straight from this browser to the new site: nothing is uploaded, and nothing is removed here.`;
+  if (what) {
+    const restore = document.createElement('a');
+    restore.href = site + '/migrate.html';
+    restore.textContent = 'typebridge.net/migrate.html';
+    intro.append(`This browser has ${what} saved on the old address. Browsers keep them separately for each address, so typebridge.net cannot see them. To bring them over, download a backup and restore the file on `, restore, '. Nothing is uploaded, and nothing is removed here.');
+  }
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
-  const moveButton = button('Move to typebridge.net', true);
-  const backupButton = button('Download a backup');
-  const skipButton = button('Continue without moving');
+  const backupButton = button('Download a backup', true);
+  const skipButton = button('Continue to typebridge.net');
   const retryButton = button('Try again', !what);
   retryButton.addEventListener('click', () => location.reload());
-  moveButton.addEventListener('click', () => move(data, status, summary => {
-    const parts = [plural(summary.documents, 'document', 'documents') + ' moved'];
-    if (summary.skippedDocuments) parts.push(plural(summary.skippedDocuments, 'document was', 'documents were') + ' already there');
-    if (summary.shared) parts.push(plural(summary.shared, 'received link', 'received links'));
-    if (summary.notRemembered) parts.push(plural(summary.notRemembered, 'received link was', 'received links were') + ' not kept because typebridge.net is set not to remember received links');
-    if (summary.failed) {
-      // Incomplete: keep offering the move here, so nothing is left behind silently.
-      status.textContent = `${parts.join(', ')}. ${plural(summary.failed, 'item', 'items')} could not be saved on typebridge.net and ${summary.failed === 1 ? 'stays' : 'stay'} here. Free some space there and move again, or download a backup.`;
-      return;
-    }
-    if (unreadable) {
-      status.textContent = parts.join(', ') + '. The rest could not be read here yet: close other TypeBridge tabs on the old address and try again.';
-      return;
-    }
-    markMoved();
-    if (summary.inputConflicts) {
-      // Not silent: the values on the old address were not applied there. Let the person read it.
-      status.textContent = `${parts.join(', ')}. ${plural(summary.inputConflicts, 'received link', 'received links')} already had other saved input values on typebridge.net; those were kept. Download a backup first if you need the values from here.`;
-      const go = button('Open typebridge.net', true);
-      go.addEventListener('click', forward);
-      status.after(go);
-      return;
-    }
-    status.textContent = parts.join(', ') + '. Opening typebridge.net…';
-    setTimeout(forward, 1500);
-  }));
-  backupButton.addEventListener('click', () => { downloadBackup(data); status.textContent = 'Backup downloaded. Open it on typebridge.net/migrate.html to restore it.'; });
+  backupButton.addEventListener('click', () => { downloadBackup(data); status.textContent = 'Backup downloaded. Restore the file on typebridge.net/migrate.html.'; });
   skipButton.addEventListener('click', forward);
   if (unreadable && !what) main.append(heading, unreadNote, retryButton, skipButton, status);
-  else main.append(heading, ...(unreadable ? [unreadNote] : []), intro, moveButton, backupButton, ...(unreadable ? [retryButton] : []), skipButton, status);
-  (unreadable && !what ? retryButton : moveButton).focus();
+  else main.append(heading, ...(unreadable ? [unreadNote] : []), intro, backupButton, ...(unreadable ? [retryButton] : []), skipButton, status);
+  (unreadable && !what ? retryButton : backupButton).focus();
 }
 
 void start();

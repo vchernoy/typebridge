@@ -1,8 +1,7 @@
 /**
- * typebridge.net/migrate.html (#426): receives documents, received links and settings from the
- * old address, either from the old page that opened this tab (postMessage, accepted only from
- * that window and only from OLD_ORIGIN) or from a backup file. Everything is validated again and
- * added; nothing that is already here is overwritten.
+ * typebridge.net/migrate.html (#426): restores documents, received links and settings from a
+ * backup file downloaded on the old address. Everything is validated again and added; nothing
+ * that is already here is overwritten. No other page can hand data over (#449).
  */
 import { importRules, RULES_KEY } from '../core/custom-rules';
 import { replayDocument } from '../editor/change-log';
@@ -10,13 +9,13 @@ import { commitDraft, deleteStoredDraft, listChanges, listStoredDrafts, openDraf
 import { AUTOSAVE_PREF_KEY } from '../editor/drafts';
 import { listSharedItems, rememberShared, REMEMBER_SHARED_KEY } from '../editor/shared-library';
 import { addSavedInputs, readSavedInputs } from './saved-inputs';
-import { MOVE_DATA, MOVE_DONE, MOVE_READY, OLD_ORIGIN, MAX_BACKUP_BYTES, parseMoveData, type MoveData, type MoveSummary, type MovedInputs } from './move-format';
+import { MAX_BACKUP_BYTES, parseMoveData, type MoveData, type MoveSummary, type MovedInputs } from './move-format';
 
 /** Identity for "already here": the source, its privacy and its saved input values (#427 review). */
 const sameDocument = (doc: { title: string; text: string; format?: string; private?: boolean }, inputs: MovedInputs | undefined) =>
   JSON.stringify([doc.format ?? 'plain', doc.title, doc.text, doc.private === true, inputs ?? null]);
 
-/** Add moved data to this address. Settings first, so privacy choices apply to what follows. */
+/** Add a backup's data to this address. Settings first, so privacy choices apply to what follows. */
 export async function importMoveData(data: MoveData): Promise<MoveSummary> {
   const summary: MoveSummary = { documents: 0, skippedDocuments: 0, shared: 0, notRemembered: 0, settings: 0, failed: 0, inputConflicts: 0 };
   // An incoming "don't keep received links" choice that cannot be written here must not be
@@ -92,7 +91,7 @@ function describe(summary: MoveSummary): string {
   if (summary.notRemembered) parts.push(`${summary.notRemembered} received ${summary.notRemembered === 1 ? 'link' : 'links'} not kept (this browser is set not to remember received links)`);
   if (summary.inputConflicts) parts.push(`${summary.inputConflicts} received ${summary.inputConflicts === 1 ? 'link keeps' : 'links keep'} the input values already saved here`);
   const text = parts.join(', ') + '.';
-  return summary.failed ? `${text} ${summary.failed} could not be saved here; they stay on the old address.` : text;
+  return summary.failed ? `${text} ${summary.failed} could not be saved here; your backup file still has everything.` : text;
 }
 
 function setup(): void {
@@ -100,43 +99,24 @@ function setup(): void {
   const open = document.getElementById('move-open') as HTMLAnchorElement;
   const fileInput = document.getElementById('move-file') as HTMLInputElement;
   let busy = false;
-  const run = async (value: unknown, reply?: (message: unknown) => void): Promise<void> => {
+  const run = async (value: unknown): Promise<void> => {
     if (busy) return;
     const parsed = parseMoveData(value);
-    if (!parsed.ok) {
-      status.textContent = parsed.reason;
-      reply?.({ type: MOVE_DONE, reason: parsed.reason });
-      return;
-    }
+    if (!parsed.ok) { status.textContent = parsed.reason; return; }
     busy = true;
     status.textContent = 'Adding your documents…';
     try {
-      const summary = await importMoveData(parsed.data);
-      status.textContent = describe(summary);
+      status.textContent = describe(await importMoveData(parsed.data));
       open.hidden = false;
-      reply?.({ type: MOVE_DONE, summary });
     } catch {
-      const reason = 'This browser could not save the documents here.';
-      status.textContent = reason + ' Nothing was removed on the old address.';
-      reply?.({ type: MOVE_DONE, reason });
+      status.textContent = 'This browser could not save the documents here. Your backup file is unchanged.';
     } finally { busy = false; }
   };
 
-  const opener = window.opener as Window | null;
-  if (opener) {
-    window.addEventListener('message', event => {
-      // Only the old TypeBridge page that opened this tab may hand over data.
-      if (event.origin !== OLD_ORIGIN || event.source !== opener) return;
-      const message = event.data as { type?: string; data?: unknown } | null;
-      if (message?.type !== MOVE_DATA) return;
-      void run(message.data, reply => opener.postMessage(reply, OLD_ORIGIN));
-    });
-    status.textContent = 'Waiting for the old address…';
-    try { opener.postMessage({ type: MOVE_READY }, OLD_ORIGIN); } catch { /* the opener is gone; use a backup file */ }
-  }
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
     if (!file) return;
+    fileInput.value = ''; // The same file can be chosen again, say after freeing some space.
     if (file.size > MAX_BACKUP_BYTES) { status.textContent = 'This file is too large to be a TypeBridge backup.'; return; }
     let value: unknown;
     try { value = JSON.parse(await file.text()); } catch { status.textContent = 'This file is not a TypeBridge backup.'; return; }

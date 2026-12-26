@@ -8,7 +8,8 @@ export type StorageClear = { nonce: string; documentId?: string; failed?: true }
 const prefixes = ['typebridge.recovery.v1.', 'typebridge.pendingDraft.', 'typebridge.activeDraft.',
   'typebridge.writingPosition.v1.', 'typebridge.find.query.v1', 'typebridge.find.replace.v1', 'typebridge.drafts.v1', 'typebridge.reloadDiscard.', 'typebridge.reloadDiscardPending.',
   // Which local documents were saved to or opened from the account (#435); ids and revisions only.
-  'typebridge.accountLinks.v1',
+  // …and the newest account revisions seen here (#446).
+  'typebridge.accountLinks.v1', 'typebridge.accountSeen.v1',
   // The short link a tab opened, with its key and document (#568).
   OPENED_SHORT_STORAGE];
 export function clearContentMetadata(storage: Storage): void {

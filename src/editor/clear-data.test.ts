@@ -18,7 +18,7 @@ describe('content erasure', () => {
       'typebridge.rules.v1': 'rules', unrelated: 'keep', 'typebridge.host.windows.v1': 'layout',
       'typebridge.recovery.v1.tab': 'secret', 'typebridge.pendingDraft.v1::w:main': 'secret', 'typebridge.activeDraft.v1::w:main': 'id',
       'typebridge.writingPosition.v1.w:main.id': 'position', 'typebridge.find.query.v1': 'query', 'typebridge.find.replace.v1::w:main': 'replacement',
-      'typebridge.drafts.v1': 'old content' });
+      'typebridge.drafts.v1': 'old content', 'typebridge.accountLinks.v1': 'ids', 'typebridge.accountSeen.v1': 'ids' });
     clearContentMetadata(data);
     expect(Object.keys(data).sort()).toEqual(['typebridge.autosave.v1', 'typebridge.find.matchCase.v1', 'typebridge.find.regex.v1', 'typebridge.rules.v1', 'unrelated'].sort());
   });
