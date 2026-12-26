@@ -217,7 +217,8 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
   const remove = (opener: HTMLElement, method: UnlockMethod) =>
     run(opener, async () => {
       const label = METHOD_LABELS[method];
-      if (!(await askConfirmChoice({ title: `Remove ${label.toLowerCase()}?`, message: `${label} will no longer unlock this account through this server. ${NOT_REVOKED_TEXT}`, confirmLabel: 'Remove', cancelLabel: 'Keep', returnFocus: opener }))) return;
+      const final = method === 'passphrase' ? ' You cannot add a passphrase again. Before you remove it, make sure you have your recovery code; if not, choose New recovery code… first.' : '';
+      if (!(await askConfirmChoice({ title: `Remove ${label.toLowerCase()}?`, message: `${label} will no longer unlock this account through this server. ${NOT_REVOKED_TEXT}${final}`, confirmLabel: 'Remove', cancelLabel: 'Keep', returnFocus: opener }))) return;
       await account.removeMethod(method);
       return `${label} removed.`;
     });

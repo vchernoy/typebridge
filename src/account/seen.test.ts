@@ -103,6 +103,52 @@ describe('newest revisions seen (#446)', () => {
     expect(await listed(docs)).toEqual([{ id: 'local-1', revision: 3 }]);
   });
 
+  it('does not call a document deleted when it was made again after a restored older copy was deleted', async () => {
+    const server = accountTestServer({ now: NOW });
+    const { docs, keyId, recoveryCode } = await device(server);
+    const phone = await device(server, recoveryCode);
+    await docs.save('local-1', doc('first'));
+    const restore = server.backUp();
+    await docs.save('local-1', doc('second'));
+    await docs.save('local-1', doc('third'));
+    restore();
+    const restoreAgain = server.backUp();
+    expect(await docs.delete('local-1', 1, keyId)).toEqual({ ok: true });
+    // Deleted at 1, not at the 3 seen earlier: the copy at 1 is out of date, a new one at 2 is not.
+    restoreAgain();
+    expect(await listed(docs)).toEqual([{ id: 'local-1', revision: 1, stale: { seen: 1, deleted: true } }]);
+    await docs.delete('local-1', 1, keyId);
+    expect(await phone.docs.save('local-1', doc('again'), { revision: 1, keyId })).toEqual({ ok: true, revision: 2 });
+    expect(await listed(docs)).toEqual([{ id: 'local-1', revision: 2 }]);
+  });
+
+  it('does not call a document deleted when it was made again before the answer to the delete came', async () => {
+    const server = accountTestServer({ now: NOW });
+    let hold: Promise<void> | null = null;
+    let landed = () => {};
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await server.fetch(input, init);
+      if (init?.method === 'DELETE' && hold) {
+        landed();
+        await hold;
+      }
+      return response;
+    }) as typeof globalThis.fetch;
+    const { docs, keyId, recoveryCode } = await device({ fetch });
+    const phone = await device(server, recoveryCode);
+    await docs.save('local-1', doc('first'));
+    let release = () => {};
+    hold = new Promise((resolve) => (release = resolve));
+    const deleted = new Promise<void>((resolve) => (landed = resolve));
+    const slowDelete = docs.delete('local-1', 1, keyId);
+    await deleted;
+    expect(await phone.docs.save('local-1', doc('again'), { revision: 1, keyId })).toEqual({ ok: true, revision: 2 });
+    expect(await listed(docs)).toEqual([{ id: 'local-1', revision: 2 }]);
+    release();
+    expect(await slowDelete).toEqual({ ok: true });
+    expect(await listed(docs)).toEqual([{ id: 'local-1', revision: 2 }]);
+  });
+
   it('does not take a revision from a number the server only claims', async () => {
     const server = accountTestServer({ now: NOW });
     let claim = false;

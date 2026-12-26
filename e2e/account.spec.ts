@@ -122,7 +122,10 @@ test('offers no new passphrase, still unlocks with an older one and removes it, 
   await expect(group(page).locator('#account-summary')).toContainText('Unlocked on this page.');
 
   await group(page).getByRole('button', { name: 'Remove passphrase…' }).click();
-  await dialog(page, 'Remove passphrase?').getByRole('button', { name: 'Remove' }).click();
+  const removal = dialog(page, 'Remove passphrase?');
+  await expect(removal).toContainText('You cannot add a passphrase again.');
+  await expect(removal).toContainText('make sure you have your recovery code; if not, choose New recovery code… first.');
+  await removal.getByRole('button', { name: 'Remove' }).click();
   await expect(group(page).locator('#account-summary')).toHaveText('Unlocked on this page. Unlock methods: Recovery code.');
   await expect(passphraseButtons).toHaveCount(0);
 

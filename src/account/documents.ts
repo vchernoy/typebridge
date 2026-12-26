@@ -15,7 +15,7 @@
 import type { Account } from './account';
 import { AccountError, ConflictError } from './client';
 import { readRecords, writeRecords, type RecordStorage } from './device-records';
-import { newestSeen, seenRevisions, staleAt, type Stale } from './seen';
+import { newestSeen, seenRevisions, staleAt, type Marks, type Stale } from './seen';
 import { deleteStoredDocument, listDocuments, openStoredDocument, saveDocument } from './session';
 
 export const ACCOUNT_LINKS_STORAGE = 'typebridge.accountLinks.v1';
@@ -125,8 +125,9 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
     else unstored[key] = { ...unstored[key], [localId]: { accountId, revision } };
   };
 
-  const markDeleted = (accountId: string, revision: number, key: string) => {
-    seen.deleted(key, accountId, revision);
+  /** `before`: the account's seen marks, read before the request that showed the delete. */
+  const markDeleted = (accountId: string, revision: number, key: string, before: Marks) => {
+    seen.deleted(key, accountId, revision, before);
     const mark = (links: Links | undefined): Links | undefined => {
       const at = Object.entries(links ?? {}).filter(([, link]) => link.accountId === accountId && link.revision === revision);
       return at.length > 0 ? { ...links, ...Object.fromEntries(at.map(([localId, link]) => [localId, { ...link, deleted: true as const }])) } : undefined;
@@ -199,7 +200,7 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         const revisions = new Map(listed.docs.map(({ id, revision }) => [id, revision]));
         unanswered = unanswered.filter(({ accountId, revision, key }) => {
           if (key !== unlocked.keyId) return true;
-          if (!revisions.has(accountId)) markDeleted(accountId, revision, key);
+          if (!revisions.has(accountId)) markDeleted(accountId, revision, key, marks);
           return revisions.get(accountId) === revision; // Still there: the delete may yet land.
         });
         seen.saw(unlocked.keyId, listed.docs);
@@ -234,6 +235,7 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
     async delete(accountId, revision, key) {
       const unlocked = account.unlocked;
       if (!unlocked || unlocked.keyId !== key) return { ok: false, reason: 'locked' };
+      const marks = seen.marks(key);
       let result: DeleteResult = { ok: true };
       try {
         await deleteStoredDocument(account.client, unlocked, accountId, revision);
@@ -247,7 +249,7 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         }
         result = { ok: false, reason: 'missing' }; // Perhaps an earlier try landed and its answer was lost.
       }
-      markDeleted(accountId, revision, key);
+      markDeleted(accountId, revision, key, marks);
       return result;
     },
   };
