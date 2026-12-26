@@ -527,6 +527,7 @@
         <div class="editor-shell">
           <label for="editor">Your text</label>
           <textarea id="editor" disabled spellcheck="false" placeholder="Type privet to write привет"></textarea>
+          <div id="source-decoration" aria-hidden="true" hidden></div>
         </div>
         <details id="edit-problems" open hidden>
           <summary id="edit-problems-summary" aria-live="polite">Problems</summary>
@@ -542,7 +543,10 @@
         ></button>
         <div class="bottom">
           <span id="count">0 characters · 0 words · 0 min read</span
-          ><span id="caret-position" aria-live="polite">Ln 1, Col 1</span
+          ><span id="caret-position" aria-live="polite">Ln 1, Col 1 · 1 line</span
+          ><label id="line-numbers-label" class="source-line-option"
+            ><input type="checkbox" id="line-numbers" /> Line numbers</label
+          ><span id="source-gutter-note" role="status" hidden>Line decoration unavailable for this large document.</span
           ><span id="mode-announcement" aria-live="polite" aria-atomic="true"></span
           ><span id="preference-warning" class="preference-warning" aria-live="polite" hidden></span
           ><span id="status-line"

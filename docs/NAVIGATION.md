@@ -13,7 +13,7 @@ Incremental keyboard navigation for long documents ([#60](https://github.com/vch
 
 ## Caret position
 
-The footer shows `Ln N, Col M` for the current caret (selection start). It updates on typing, caret moves, Find, Go to line and Undo/Redo reveal. It is visible in Focus mode.
+The footer shows `Ln N, Col M · K lines` for the current caret (selection start). It updates on typing, caret moves, Find, Go to line and Undo/Redo reveal. It is visible in Focus mode.
 
 ## Shortcut map (navigation)
 
