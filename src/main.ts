@@ -63,6 +63,7 @@ import { nextUntitledTitle } from './editor/untitled-title';
 import { askConfirmChoice } from './ui/confirm-dialog';
 import { listStoredDrafts, getStoredDraft, commitOrCreateConflictCopy, appendChange, salvageChanges, clearDocumentChanges, type StoredDraft } from './editor/indexeddb';
 import { createVersionKeeper, keepHistory } from './editor/versions';
+import { setupHistoryDialog } from './ui/history-dialog';
 import { setupHistorySetting } from './ui/history-setting';
 import { installFocusHandoff, type FocusHandoffController } from './view/focus-handoff';
 import { createSinglePaneWorkspace, PRIMARY_PANE_ID } from './view/workspace';
@@ -1266,6 +1267,15 @@ document.querySelector<HTMLButtonElement>('#new-from-template')!.addEventListene
       announceAction('Could not create the document: browser storage cannot be used.');
     }
   });
+});
+// Documents → History… (#37): an older version opens as a new document, like Import.
+setupHistoryDialog({
+  database: () => state.db,
+  shown: () => ({ id: state.active.id, title: draftTitle.value.trim() || UNTITLED_TITLE, text: field.value, format: documentFormat(state.active), private: privateNow(state.active) }),
+  isViewMode: () => viewMode,
+  createDocument: createDocumentFrom,
+  announce: announceAction,
+  returnFocus: () => document.querySelector<HTMLButtonElement>('#doc-menu-open')!,
 });
 // Share document: the shown title and text, like Export. Documents no longer repeats it (#459).
 document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('click', event => {

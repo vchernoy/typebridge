@@ -83,6 +83,7 @@ Database version 8 adds the `versions` store, keyed `[documentId, revision]`; up
 - **Thinning.** Adding a version keeps the newest 10, then the last of each earlier day (local time), at most 30 and about 5 MB of text per document (2 bytes per character). The newest is always kept. The index `keys` holds everything these rules need, so texts are not loaded.
 - **Deletion.** Deleting the row (Delete…, Delete saved copy, Clear saved data) and committing `private: true` (full save or flag only) delete the document's versions in the same transaction, whether or not the saved copy is kept. Clear local data deletes the database. A Private session adds no versions and keeps the existing ones, like the documents.
 - **Setting.** Settings → Saving → Keep document history, read before every write. Turning it off offers to delete all existing versions.
+- **Showing.** `src/ui/history-dialog.ts` only reads versions, creates a new document from one through the Import path, or deletes them. It has no way to write the shown document. `src/editor/text-diff.ts` compares by line, then by word inside each changed block. Its tables are limited to 4 million cells each and 12 million together; beyond that a block is shown as a whole, or the version without highlighting.
 
 An open tab with an older build closes its connection at the upgrade and asks to be reloaded, as at earlier upgrades. An older build cannot open version 8, so a problem is fixed forward, not by rolling back.
 

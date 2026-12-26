@@ -15,7 +15,7 @@ Each feature has its own [GitHub Issue](https://github.com/vchernoy/typebridge/i
 | [#34](https://github.com/vchernoy/typebridge/issues/34) | Custom mappings | Merged in PR #25; production checks recorded separately |
 | [#35](https://github.com/vchernoy/typebridge/issues/35) | Regex replace | Merged in PR #26; production checks recorded separately |
 | [#36](https://github.com/vchernoy/typebridge/issues/36) | Word statistics | Merged in PR #28; production checks recorded separately |
-| [#37](https://github.com/vchernoy/typebridge/issues/37) | Document recovery / version history | Change-log recovery and fallback journal merged (R2c through #254); four-field model/log extended in #265. Older versions of saved documents are now stored ([architecture](ARCHITECTURE.md#document-history-37)); the dialog that shows them is next, and Undo on the log is not planned for now; see [recovery evidence](evidence/37/README.md) |
+| [#37](https://github.com/vchernoy/typebridge/issues/37) | Document recovery / version history | Change-log recovery and fallback journal merged (R2c through #254); four-field model/log extended in #265. Older versions of saved documents are kept and shown in Documents → History… ([architecture](ARCHITECTURE.md#document-history-37)). Undo on the log is not planned for now; see [recovery evidence](evidence/37/README.md) |
 | [#38](https://github.com/vchernoy/typebridge/issues/38) | Customizable UI/UX | Research |
 | [#39](https://github.com/vchernoy/typebridge/issues/39) | Portable share links | **v1 shipped (closed).** Plain-text `#doc=` links, read-only page, Edit a copy, Documents → Share link… (PRs #245–#247). Markdown format/view links and live rendered reading merged in #288 ([#244](https://github.com/vchernoy/typebridge/issues/244)); see [SHARING.md](SHARING.md) |
 | [#40](https://github.com/vchernoy/typebridge/issues/40) | Universal editor | Plain-text preference merged (#42); per-window Markdown Edit/Rendered view merged (#287). Broader universal-editor scope remains open |
@@ -59,7 +59,7 @@ This document is a snapshot. A merged implementation and a production-verified r
 | Custom transliteration mappings | Local persistence, validation, import/export; do not mutate existing text when mappings change. | [PR #25](https://github.com/vchernoy/typebridge/pull/25) — merged; verify production separately |
 | Regex Find & Replace | Optional regex, capture groups, invalid-pattern feedback, undo support and browser tests. | [PR #26](https://github.com/vchernoy/typebridge/pull/26) — merged; verify production separately |
 | Live word count / reading time | Correct Unicode word boundaries and updates during editing. | [PR #28](https://github.com/vchernoy/typebridge/pull/28) — merged; verify production separately |
-| Document recovery hardening | Continue real-device/crash verification and design retained snapshots separately from emergency recovery. | IndexedDB #45 and emergency journal #53 merged; #37 remains open |
+| Document recovery hardening | Continue real-device/crash verification. | IndexedDB #45, emergency journal #53, change-log recovery and document history (#37) |
 
 ## P1 — Product UX and sharing
 

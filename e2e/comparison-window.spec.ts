@@ -80,7 +80,7 @@ test('opens a read-only companion for the saved document while the source stays 
   await expect(field).toHaveValue('Saved original');
   await expect(viewer.locator('#save-indicator')).toBeHidden();
   await expect(viewer.locator('#autosave')).toBeDisabled();
-  for (const id of ['undo', 'redo', 'convert-cyrillic', 'convert-latin', 'new-draft', 'import-draft', 'delete-draft', 'open-comparison']) {
+  for (const id of ['undo', 'redo', 'convert-cyrillic', 'convert-latin', 'new-draft', 'import-draft', 'delete-draft', 'open-comparison', 'open-history']) {
     await expect(viewer.locator('#' + id)).toBeDisabled();
   }
 
