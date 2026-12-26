@@ -124,7 +124,10 @@ export async function unlock(client: AccountClient, method: UnlockMethod, secret
   return { masterKey: await unwrapMasterKey(stored.wrapped, secret), keyId: stored.keyId };
 }
 
-/** Adds an unlock method, or replaces the one already there (a new passphrase or passkey). */
+/**
+ * Adds an unlock method, or replaces the one already there. The app no longer sets a passphrase
+ * (#448); accounts that have one keep it until it is removed.
+ */
 export async function setUnlockMethod(client: AccountClient, unlocked: Unlocked, method: UnlockMethod, secret: string | Uint8Array): Promise<void> {
   const wrapped = await wrapMasterKey(unlocked.masterKey, method, secret);
   const current = (await client.keys()).find((key) => key.method === method);

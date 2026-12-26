@@ -6,7 +6,7 @@
  * - Every document has its own random document key (DK).
  * - Every user has one random master key (MK) that wraps each DK.
  * - MK is stored only wrapped, once per unlock method: a recovery code, a passkey PRF output,
- *   or an optional passphrase. Losing every unlock method loses the documents, by design.
+ *   or a passphrase set before #448, which the app no longer offers. Losing every unlock method loses the documents, by design.
  *
  * Envelopes are versioned JSON-safe objects so the wire format can change later.
  */
