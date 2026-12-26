@@ -891,7 +891,8 @@ autosaveToggle = createAutosaveToggle(state, statusLine, {
   loseOwnership: () => { loseOwnership(); },
   postSignal: (type, documentId, revision) => { postSignal(type, documentId, revision); },
   clearDocumentBackups: documentId => {
-    try { clearCreatedShortLinkText(localStorage, documentId); } catch { /* Clear saved data reports it. */ }
+    let linksCleared = true;
+    try { clearCreatedShortLinkText(localStorage, documentId); } catch { linksCleared = false; }
     try {
       const pending = reloadBackup.read();
       if (pending?.id === documentId) reloadBackup.remove();
@@ -907,6 +908,7 @@ autosaveToggle = createAutosaveToggle(state, statusLine, {
       try { clearRecovery(localStorage, current); } catch { /* Optional. */ }
       recovery.takeCurrentJournal();
     }
+    return linksCleared;
   },
   syncAutosaveControl: () => { syncAutosaveControl(); },
 });

@@ -27,6 +27,8 @@ import type { LastBeforePrivacyOptions, SaveResult } from './saver';
 import type { DocumentSignal } from './signals';
 import type { Workspace } from './workspace';
 
+export const SHORT_LINKS_NOT_CLEARED = 'Saved copy deleted, but its short links could not be cleared from this browser. Try Clear local data.';
+
 export type AutosaveToggleDeps = {
   syncIdentity?: () => void;
   documentCleared?: (id: string) => void;
@@ -61,8 +63,11 @@ export type AutosaveToggleDeps = {
   renderDrafts: () => void;
   loseOwnership: () => void;
   postSignal: (type: DocumentSignal['type'], documentId: string, revision: number) => void;
-  /** Drop journal and reload-backup entries for this document after Delete saved copy. */
-  clearDocumentBackups: (documentId: string) => void;
+  /**
+   * Drop journal and reload-backup entries for this document after Delete saved copy, and the
+   * short links that open it. False when those links are still in this browser.
+   */
+  clearDocumentBackups: (documentId: string) => boolean;
   /** Re-evaluate disabled state after a toggle (session / ownership / transitioning). */
   syncAutosaveControl: () => void;
 };
@@ -322,7 +327,7 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
       if (!await deleteStoredDraft(state.db, targetId, targetRevision, await targetOwnership.writeFence())) {
         throw new Error('Draft changed');
       }
-      deps.clearDocumentBackups(targetId);
+      const linksCleared = deps.clearDocumentBackups(targetId);
       if (targetRevision >= 1) deps.postSignal('deleted', targetId, targetRevision);
       if (state.active.id === targetId) {
         state.active = { ...state.active, revision: 0, private: true };
@@ -331,9 +336,13 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
       status.clearNotices();
       if (confirmed) deps.documentCleared?.(targetId);
       // Deletion is durable; list refresh failure must not look like a failed delete (#260 Codex P2).
-      try {
-        await deps.refreshDrafts();
-      } catch {
+      const refreshed = await deps.refreshDrafts().then(() => true, () => false);
+      // Clear saved data checks what is left and says so itself.
+      if (!linksCleared && !confirmed) {
+        status.announceAction(SHORT_LINKS_NOT_CLEARED, { kind: 'failure', keepConflict: true });
+        return { skipAutosaveOff: true };
+      }
+      if (!refreshed) {
         status.announceAction('Saved copy deleted, but the document list could not be refreshed', { keepConflict: true });
         return { skipAutosaveOff: true };
       }

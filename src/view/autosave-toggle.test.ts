@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEditorState } from './editor-state';
-import { createAutosaveToggle } from './autosave-toggle';
+import { createAutosaveToggle, SHORT_LINKS_NOT_CLEARED } from './autosave-toggle';
 import { PRIVATE_SWITCH_FLAG_FAILED, PRIVATE_SWITCH_SAVE_FAILED } from '../editor/privacy';
 import type { StatusLine } from '../ui/status-line';
 import type { Workspace } from './workspace';
@@ -135,7 +135,7 @@ function harness(options: {
   const renderDrafts = vi.fn();
   const syncAutosaveControl = vi.fn();
   const postSignal = vi.fn();
-  const clearDocumentBackups = vi.fn();
+  const clearDocumentBackups = vi.fn(() => true);
   const setDirty = vi.fn();
   const workspace = makeWorkspace(options.dirty === true || options.sessionDirty === true, revision);
   workspace.setDirty = setDirty;
@@ -319,6 +319,14 @@ describe('createAutosaveToggle going private (#257)', () => {
     expect(setDirty).toHaveBeenCalledWith(true);
   });
 
+  it('says when the short links of a deleted copy are still in this browser', async () => {
+    const { toggle, announceAction, setSaveStatus, clearDocumentBackups } = harness({ deleteSaved: true });
+    clearDocumentBackups.mockReturnValue(false);
+    await toggle.applyDocumentChange(false);
+    expect(announceAction.mock.calls.at(-1)).toEqual([SHORT_LINKS_NOT_CLEARED, { kind: 'failure', keepConflict: true }]);
+    expect(setSaveStatus.mock.calls.every(call => !String(call[0]).includes('Autosave off'))).toBe(true);
+  });
+
   it('keeps delete-failure feedback instead of Autosave off (#260 Codex P1)', async () => {
     const { toggle, announceAction, setSaveStatus } = harness({ deleteSaved: true });
     vi.mocked(deleteStoredDraft).mockResolvedValue(false);
@@ -372,7 +380,7 @@ describe('createAutosaveToggle going private (#257)', () => {
       renderDrafts: () => undefined,
       loseOwnership: () => undefined,
       postSignal: () => undefined,
-      clearDocumentBackups: () => undefined,
+      clearDocumentBackups: () => true,
       syncAutosaveControl: () => undefined,
     });
     await toggle.applyDocumentChange(false);
