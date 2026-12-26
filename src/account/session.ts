@@ -171,21 +171,22 @@ export async function removeUnlockMethod(client: AccountClient, method: UnlockMe
 /**
  * Encrypts and saves a document as revision `base + 1` (0 for a new one). A ConflictError means
  * the stored revision moved on; its `current` names it. Creating an id that was deleted earlier
- * continues from the deleted revision, since nothing is there to overwrite.
+ * continues from the deleted revision, since nothing is there to overwrite. With `keepDeleted`
+ * a deleted document is a ConflictError instead, for the person to decide (#616).
  */
-export async function saveDocument(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument): Promise<number> {
+export async function saveDocument(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument, keepDeleted = false): Promise<number> {
   const seal = async (from: number) => {
     const documentKey = await generateKey();
     return client.put(id, from, unlocked.keyId, {
       wrappedKey: await wrapDocumentKey(unlocked.masterKey, documentKey, id),
       sealedTitle: await sealDocument(documentKey, id, from + 1, 'title', document.title),
       content: await sealDocument(documentKey, id, from + 1, 'content', document.content),
-    });
+    }, keepDeleted);
   };
   try {
     return await seal(base);
   } catch (error) {
-    if (base === 0 && error instanceof ConflictError && error.current === null && error.deletedRevision !== undefined) return seal(error.deletedRevision);
+    if (!keepDeleted && base === 0 && error instanceof ConflictError && error.current === null && error.deletedRevision !== undefined) return seal(error.deletedRevision);
     throw error;
   }
 }

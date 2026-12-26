@@ -172,6 +172,20 @@ describe('account API (#435)', () => {
     expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 3, content: sealed(5) });
   });
 
+  it('keeps a deleted document deleted for a write that says so (#616)', async () => {
+    const { call, r2 } = await setup();
+    const put = (base: number, keepDeleted = true) => call('a', 'PUT', `docs/doc-1?base=${base}${keepDeleted ? '&keepDeleted=1' : ''}`, docBody(5));
+    // It still creates a new document and saves a live one.
+    expect((await put(0)).body).toEqual({ revision: 1 });
+    expect((await put(1)).body).toEqual({ revision: 2 });
+    await call('a', 'DELETE', 'docs/doc-1?revision=2');
+    for (const base of [0, 1, 2]) expect((await put(base)).body).toEqual({ error: 'conflict', revision: null, deletedRevision: 2 });
+    expect((await call('a', 'GET', 'docs/doc-1')).status).toBe(404);
+    expect(r2.objects.size).toBe(0);
+    // Without it, as older sites send, the document is created again.
+    expect((await put(2, false)).body).toEqual({ revision: 3 });
+  });
+
   it('round-trips real browser encryption, including a recreated document', async () => {
     const { call } = await setup();
     const masterKey = await generateKey();
