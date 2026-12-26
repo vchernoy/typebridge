@@ -151,10 +151,11 @@ export class AccountClient {
   /**
    * Writes revision `base + 1`, sealed under master key `keyId`; throws ConflictError when the
    * stored revision is not `base`, and AccountError `wrong_key` when `keyId` is not the signed-in
-   * account's key (say, the person switched accounts meanwhile).
+   * account's key (say, the person switched accounts meanwhile). A deleted document is created
+   * again from the revision it was deleted at, unless `keepDeleted` makes that a conflict too.
    */
-  async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }): Promise<number> {
-    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}`, body)).revision;
+  async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }, keepDeleted = false): Promise<number> {
+    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, body)).revision;
   }
 
   /** Deletes revision `revision`, only from the account whose master key is `keyId`. */

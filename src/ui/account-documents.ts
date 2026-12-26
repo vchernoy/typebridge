@@ -200,7 +200,8 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
         returnFocus: opener,
       });
       if (!replace) return deps.announce('Not saved to your account.');
-      result = await api.save(shown.localId, shown.content, { revision: result.current ?? result.deletedRevision ?? 0, keyId: result.keyId });
+      const base = { revision: result.current ?? result.deletedRevision ?? 0, keyId: result.keyId };
+      result = await api.save(shown.localId, shown.content, deleted ? base : { ...base, replace: true });
     }
     deps.announce(result.ok ? 'Saved to your account, encrypted.' : saveProblem(result));
   });

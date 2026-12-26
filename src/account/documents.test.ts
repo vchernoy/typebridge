@@ -134,6 +134,32 @@ describe('account documents (#435)', () => {
     expect(await laptop.docs.save('local-1', doc('again'))).toEqual({ ok: false, reason: 'conflict', current: 2, keyId });
   });
 
+  it('asks before bringing back a document that another device deleted (#616)', async () => {
+    const server = accountTestServer({ now: NOW });
+    const laptop = await device(server);
+    const phone = await device(server, laptop.recoveryCode);
+    const keyId = laptop.account.unlocked!.keyId;
+    await laptop.docs.save('local-1', doc('first'));
+    // Both devices are at the revision the phone is about to delete.
+    phone.docs.link('phone-copy', 'local-1', 1, keyId);
+    expect(await phone.docs.delete('local-1', 1, keyId)).toEqual({ ok: true });
+    const asks = { ok: false, reason: 'conflict', current: null, deletedRevision: 1, keyId };
+    expect(await laptop.docs.save('local-1', doc('again'))).toEqual(asks);
+    expect(await laptop.docs.save('local-1', doc('again'))).toEqual(asks);
+    // Replacing what was once a newer copy is not a choice to bring a deleted one back.
+    expect(await laptop.docs.save('local-1', doc('again'), { revision: 1, keyId, replace: true })).toEqual(asks);
+    expect(await laptop.docs.list()).toMatchObject({ ok: true, docs: [] });
+    expect(await laptop.docs.save('local-1', doc('again'), { revision: 1, keyId })).toEqual({ ok: true, revision: 2 });
+    expect(await laptop.docs.save('local-1', doc('and again'))).toEqual({ ok: true, revision: 3 });
+
+    // A device that kept no link for the document (its save's answer was lost, say) asks too.
+    expect(await laptop.docs.delete('local-1', 3, keyId)).toEqual({ ok: true });
+    const unlinked = await device(server, laptop.recoveryCode);
+    expect(await unlinked.docs.save('local-1', doc('unlinked'))).toEqual({ ok: false, reason: 'conflict', current: null, deletedRevision: 3, keyId });
+    expect(await unlinked.docs.list()).toMatchObject({ ok: true, docs: [] });
+    expect(await unlinked.docs.save('local-1', doc('unlinked'), { revision: 3, keyId })).toEqual({ ok: true, revision: 4 });
+  });
+
   it('refuses to delete a newer copy, tells a deleted one apart, and says why a delete failed', async () => {
     let allowed = true;
     let answer: 'server' | 'lost' | 'offline' = 'server';

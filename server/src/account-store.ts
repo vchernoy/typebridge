@@ -152,8 +152,10 @@ export class AccountStore {
    * goes to a fresh R2 key first, claimed in account_orphans until a row takes it.
    * The new revision is always `base + 1`: `base` 0 creates a document that never existed, and a
    * deleted one is created again from the revision it was deleted at (a conflict names it).
+   * With `keepDeleted` a deleted one stays deleted and the write is a conflict, so a browser can
+   * tell an ordinary save from one that means to bring the document back (#616).
    */
-  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits): Promise<PutResult> {
+  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits, keepDeleted = false): Promise<PutResult> {
     const revision = base + 1;
     // Everything stored for the document counts: content, wrapped key and sealed title.
     const size = content.length + new TextEncoder().encode(meta.wrappedKey + meta.sealedTitle).length;
@@ -179,7 +181,9 @@ export class AccountStore {
     const live = '(SELECT COUNT(*) FROM account_docs WHERE owner_id = ?)';
     const hasRoom = `(? IS NULL OR (${live} < ? AND (EXISTS (SELECT 1 FROM account_tombstones WHERE owner_id = ? AND id = ?) OR ${live} + (SELECT COUNT(*) FROM account_tombstones WHERE owner_id = ?) < ?)))`;
     const roomValues = [maxDocuments, userId, maxDocuments, userId, id, userId, userId, maxTotal];
-    won ??= await this.db
+    // Past revision 0 an insert can only bring back a deleted document.
+    const mayInsert = base === 0 || !keepDeleted;
+    if (mayInsert) won ??= await this.db
       .prepare(
         `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) = ? AND ${hasRoom} AND ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
       )
@@ -192,7 +196,7 @@ export class AccountStore {
     const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ? AND since > 0').bind(objectKey).first();
     await this.release(objectKey);
     if (!claimed) return { ok: false, ...state, tryAgain: true };
-    if ((state.revision ?? state.deletedRevision ?? 0) !== base) return { ok: false, ...state };
+    if ((state.revision ?? state.deletedRevision ?? 0) !== base || (!mayInsert && state.revision === null)) return { ok: false, ...state };
     // Not a conflict, so a limit refused it. Name the one that is reached; of both document limits
     // the total, since deleting a document would not make room then (#623).
     const { live: liveNow, deleted, bytes, otherBytes } = await this.usage(userId, id);
