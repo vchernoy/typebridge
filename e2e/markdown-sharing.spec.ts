@@ -37,6 +37,24 @@ test('Markdown link is live, has minimal chrome, remembers source and accepted i
   await expect(editor.locator('#document-view')).toBeVisible();
 });
 
+test('shared Python fences stay literal and never run while Calc remains interactive', async ({ page }) => {
+  const code = 'import js\njs.window.fetch("https://example.test/should-not-run")\nprint("<script>demo</script>")';
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).hostname === 'example.test') requests.push(request.url());
+  });
+  await page.goto(await link(markdown + '\n\n```python\n' + code + '\n```'));
+  const root = page.locator('#read-text');
+  const fence = root.locator('pre > code.language-python');
+  await expect.poll(() => fence.textContent()).toBe(code + '\n');
+  await expect(fence.locator('span, script')).toHaveCount(0);
+  await root.locator('input').fill('5');
+  await expect(root.locator('output')).toHaveText('15');
+  await expect.poll(() => fence.textContent()).toBe(code + '\n');
+  await expect(fence.locator('span, script')).toHaveCount(0);
+  expect(requests).toEqual([]);
+});
+
 test('source hint delivers source without a reading toolbar', async ({ page }) => {
   await page.goto(await link(markdown, 'source'));
   await expect(page.locator('#read-text')).toHaveText(markdown);
