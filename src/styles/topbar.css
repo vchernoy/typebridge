@@ -627,15 +627,15 @@
   min-width: 0;
   box-sizing: border-box;
 }
-/* The shared lists sit in the Shared group as one row each until opened (#459); they keep their 44 px target. */
 #shared-by-me > p {
   margin-block: 4px;
   padding-inline: 10px;
   font-size: 0.9rem;
   color: var(--muted);
 }
+/* Not display: none, which would keep the status from being announced. */
 #shared-by-me > p:empty {
-  display: none;
+  margin: 0;
 }
 #shared-by-me > ul {
   margin: 0;
@@ -649,6 +649,7 @@
 #shared-by-me li button {
   margin-inline-end: 6px;
 }
+/* The shared lists sit in the Shared group as one row each until opened (#459); they keep their 44 px target. */
 :is(#shared-library, #shared-by-me) > summary {
   padding-inline: 10px;
   border-radius: 6px;
