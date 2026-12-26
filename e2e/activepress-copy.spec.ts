@@ -164,6 +164,8 @@ test('each editor window copies its own document', async ({ page }) => {
   await stubClipboard(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'New window', exact: true }).click();
+  await expect(page.frameLocator('.host-window[data-window-id="w2"] iframe').locator('#editor')).toBeEnabled();
+  await page.getByRole('button', { name: 'Tile side by side' }).click();
   for (const [id, text] of [['main', 'First window'], ['w2', 'Second window']] as const) {
     const frame = page.frameLocator(`.host-window[data-window-id="${id}"] iframe`);
     await expect(frame.locator('#editor')).toBeEnabled();
