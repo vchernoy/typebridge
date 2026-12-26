@@ -9,7 +9,7 @@
  * saving it later continues from that revision. The same list deletes account documents (#593);
  * documents on this device are never touched.
  */
-import type { AccountDocumentContent, AccountDocumentsApi, DeleteResult, ListResult, SaveResult } from '../account/documents';
+import type { AccountDocumentContent, AccountDocumentsApi, DeleteResult, ListResult, OpenResult, SaveResult } from '../account/documents';
 import { askConfirmChoice } from './confirm-dialog';
 
 export interface AccountDocumentsDeps {
@@ -29,6 +29,8 @@ export interface AccountDocumentsDeps {
 }
 
 const NEEDS_UNLOCK = 'Sign in and unlock your account in Settings → Account first.';
+/** Why the account may answer with an older copy (#446) when nothing is wrong. */
+const RESTORED = 'This can happen when the account service was restored from a backup.';
 const TOO_MANY_REQUESTS = 'Too many account requests in a short time. Wait a minute and try again.';
 
 function formatBytes(bytes: number): string {
@@ -60,6 +62,22 @@ function saveProblem(result: Exclude<SaveResult, { ok: true }>): string {
   }
 }
 
+/** What to ask when the account copy is not the one this device last saved or opened. */
+function conflictQuestion({ current, seen }: Extract<SaveResult, { reason: 'conflict' }>): { title: string; message: string; confirmLabel: string } {
+  if (current === null) {
+    return { title: 'Deleted from your account', message: 'This document was deleted from your account after this device last saved it. Save it to your account again?', confirmLabel: 'Save again' };
+  }
+  const what =
+    seen === undefined
+      ? 'The copy in your account was saved from another device after this device last saved or opened it.'
+      : `The copy in your account (revision ${current}) is older than the one this device last saw there (revision ${seen}). ${RESTORED}`;
+  return {
+    title: seen === undefined ? 'Account copy changed' : 'Account copy is older',
+    message: `${what} Replace it with the document shown here? To keep both, cancel, open the account copy with Open from account…, and compare.`,
+    confirmLabel: 'Replace account copy',
+  };
+}
+
 type ListedDocument = Extract<ListResult, { ok: true }>['docs'][number];
 type ListControl = 'open' | 'delete';
 
@@ -74,7 +92,24 @@ const DELETE_PROBLEMS: Record<Extract<DeleteResult, { ok: false }>['reason'], st
   failed: 'Could not delete the account document. Try again.',
 };
 
-const titleOf = (doc: ListedDocument): string => doc.title || 'Untitled document';
+const titleOf = (doc: { title: string }): string => doc.title || 'Untitled document';
+
+/** Beside a listed document that is older than this device saw it. */
+const staleNote = ({ stale }: ListedDocument): string => (!stale ? '' : stale.deleted ? ' · This device deleted it from your account' : ' · Older than the copy this device saw');
+
+/** Asks before opening a copy that is older than this device saw it (#446). */
+function openAnyway({ content, revision }: Extract<OpenResult, { ok: true }>, stale: NonNullable<ListedDocument['stale']>, returnFocus: HTMLElement): Promise<boolean> {
+  const what = stale.deleted
+    ? `This device deleted “${titleOf(content)}” from your account, but your account returned it (revision ${revision}; deleted at ${stale.seen}).`
+    : `Your account returned an older version of “${titleOf(content)}” (revision ${revision}; this device saw ${stale.seen}).`;
+  return askConfirmChoice({
+    title: stale.deleted ? 'Deleted account copy' : 'Older account copy',
+    message: `${what} ${RESTORED} Open it anyway? It opens as a new document, and nothing here is replaced.`,
+    confirmLabel: 'Open anyway',
+    cancelLabel: 'Cancel',
+    returnFocus,
+  });
+}
 
 /**
  * Lists the account's documents; resolves with the chosen one and what to do with it, or
@@ -108,7 +143,7 @@ function chooseAccountDocument(
     for (const doc of docs) {
       const choice = Object.assign(document.createElement('button'), { type: 'button', className: 'template-choice' });
       const name = Object.assign(document.createElement('strong'), { textContent: titleOf(doc) });
-      const detail = Object.assign(document.createElement('span'), { textContent: `Saved ${new Date(doc.updatedAt).toLocaleString()} · ${formatBytes(doc.size)}` });
+      const detail = Object.assign(document.createElement('span'), { textContent: `Saved ${new Date(doc.updatedAt).toLocaleString()} · ${formatBytes(doc.size)}${staleNote(doc)}` });
       choice.append(name, detail);
       choose('open', choice, doc);
       const remove = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Delete…' });
@@ -192,15 +227,7 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
     let result = await api.save(shown.localId, shown.content);
     if (!result.ok && result.reason === 'conflict') {
       const deleted = result.current === null;
-      const replace = await askConfirmChoice({
-        title: deleted ? 'Deleted from your account' : 'Account copy changed',
-        message: deleted
-          ? 'This document was deleted from your account after this device last saved it. Save it to your account again?'
-          : 'The copy in your account was saved from another device after this device last saved or opened it. Replace it with the document shown here? To keep both, cancel, open the account copy with Open from account…, and compare.',
-        confirmLabel: deleted ? 'Save again' : 'Replace account copy',
-        cancelLabel: 'Cancel',
-        returnFocus: opener,
-      });
+      const replace = await askConfirmChoice({ ...conflictQuestion(result), cancelLabel: 'Cancel', returnFocus: opener });
       if (!replace) return deps.announce('Not saved to your account.');
       const base = { revision: result.current ?? result.deletedRevision ?? 0, keyId: result.keyId };
       result = await api.save(shown.localId, shown.content, deleted ? base : { ...base, replace: true });
@@ -223,7 +250,13 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
       const chosen = await chooseAccountDocument(docs, usage, opener, notice, focus);
       if (!chosen) return;
       const { doc, control } = chosen;
-      if (control === 'open') return openCopy(api, doc.id);
+      if (control === 'open') {
+        const opened = await api.open(doc.id);
+        if (!opened.ok || !opened.stale || (await openAnyway(opened, opened.stale, opener))) return createCopy(api, opened);
+        notice = '';
+        focus = { id: doc.id, control: 'open' };
+        continue;
+      }
       const confirmed = await askConfirmChoice({
         title: `Delete “${titleOf(doc)}” from your account?`,
         message: 'This removes it from the account for all your devices. Copies saved on your devices stay.',
@@ -250,8 +283,7 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
     }
   });
 
-  const openCopy = async (api: AccountDocumentsApi, id: string): Promise<void> => {
-    const opened = await api.open(id);
+  const createCopy = async (api: AccountDocumentsApi, opened: OpenResult): Promise<void> => {
     if (!opened.ok) {
       const problems = {
         locked: NEEDS_UNLOCK,
@@ -271,6 +303,7 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
     if (!created) return deps.announce('Could not open the account document here.');
     // The copy is saved in Documents either way, so it is linked either way.
     api.link(created.id, opened.id, opened.revision, opened.keyId);
+    if (opened.stale) api.acceptStale(opened.id, opened.revision, opened.keyId);
     deps.announce(
       created.opened ? `Opened a copy of “${opened.content.title}” from your account.` : `A copy of “${opened.content.title}” from your account was saved in Documents; current text was kept.`,
       { keepConflict: created.conflict },
