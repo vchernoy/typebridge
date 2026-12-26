@@ -50,10 +50,23 @@ test('optional gutter preserves selection and follows native wrapping, scroll, r
   await edit(page, text);
   const field = page.locator('#editor');
   const option = page.locator('#line-numbers');
+  // Native insertion can preserve CRLF (WebKit) or normalize it to LF. Verify
+  // the accepted source, then require its exact bytes to survive decoration.
+  const accepted = await field.inputValue();
+  expect([text, normalized]).toContain(accepted);
+  // Reload restores the saved source via the native textarea value setter,
+  // which can normalize line endings differently from native insertion.
+  const restored = await field.evaluate((_el, value) => {
+    const probe = document.createElement('textarea');
+    probe.value = value;
+    return probe.value;
+  }, accepted);
+  expect([text, normalized]).toContain(restored);
   await expect(option).not.toBeChecked();
   await expect(page.locator('#source-decoration')).toBeHidden();
   await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(2, 2));
   await option.check();
+  await expect(field).toHaveValue(accepted);
   await field.scrollIntoViewIfNeeded();
   await field.evaluate((el: HTMLTextAreaElement) => { el.scrollTop = 0; });
   await expect(row(page, 1)).toBeVisible();
@@ -62,22 +75,25 @@ test('optional gutter preserves selection and follows native wrapping, scroll, r
   const height = await row(page, 2).evaluate(el => el.getBoundingClientRect().height);
   expect(height).toBeGreaterThan(await field.evaluate(el => Number.parseFloat(getComputedStyle(el).lineHeight)));
   await clickNativeRow(page, 1);
+  await expect(field).toHaveValue(accepted);
   // The fourth line may start below the visible area after the long wrap.
   await field.evaluate((el: HTMLTextAreaElement) => { el.scrollTop = 230; });
   await expect(row(page, 4)).toBeVisible();
   await clickNativeRow(page, 4);
+  await expect(field).toHaveValue(accepted);
   await page.setViewportSize({ width: 800, height: 900 });
   await field.evaluate((el: HTMLTextAreaElement) => { el.scrollTop = 0; });
   await expect.poll(async () => { const h = (await row(page, 2).boundingBox())?.height ?? 0; return h > 0 && h < height; }).toBe(true);
   await clickNativeRow(page, 3);
-  await expect(field).toHaveValue(normalized);
+  await expect(field).toHaveValue(accepted);
   await expect(page.locator('#caret-position')).toContainText('· ' + normalized.split('\n').length + ' lines');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(800);
   await expect(page.locator('#save-indicator')).toHaveText('Saved');
   await page.reload();
   await expect(option).toBeChecked();
-  await expect(field).toHaveValue(normalized);
+  await expect(field).toHaveValue(restored);
   await option.uncheck();
+  await expect(field).toHaveValue(restored);
   await expect(page.locator('#source-decoration')).toBeHidden();
 });
 
@@ -125,18 +141,26 @@ for (const count of [3001, 20000]) test('native line geometry remains aligned th
   await field.scrollIntoViewIfNeeded();
   for (const fraction of [0.51, 1]) {
     await field.evaluate((el: HTMLTextAreaElement, fraction) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * fraction; }, fraction);
-    // Wait for a connected row whose first visual line lies strictly inside the textarea.
-    await expect.poll(async () => page.locator('#source-decoration .source-line').evaluateAll(rows => {
-      const field = document.querySelector<HTMLTextAreaElement>('#editor')!;
-      const box = field.getBoundingClientRect();
-      return rows.filter(row => { const r = row.getBoundingClientRect(); return r.top > box.top + 20 && r.top < box.bottom - 50; }).length;
-    })).toBeGreaterThan(0);
-    const target = await page.locator('#source-decoration .source-line').evaluateAll(rows => {
-      const field = document.querySelector<HTMLTextAreaElement>('#editor')!;
-      const box = field.getBoundingClientRect();
-      const candidates = rows.filter(row => { const r = row.getBoundingClientRect(); return r.top > box.top + 20 && r.top < box.bottom - 50; });
-      return Number((candidates.at(-1) as HTMLElement).dataset.line);
-    });
+    // Scrolling updates the native field before its scroll event and the next
+    // decoration frame. Old visible rows (e.g. line 8 at the top) are not
+    // evidence that the deep scroll was painted. This regular deterministic
+    // fixture must show middle or final logical lines, respectively.
+    const min = fraction === 1 ? count - 100 : Math.floor(count * 0.4);
+    const max = fraction === 1 ? count : Math.ceil(count * 0.65);
+    let target = 0;
+    await expect.poll(async () => {
+      target = await page.locator('#source-decoration .source-line').evaluateAll((rows, range) => {
+        const field = document.querySelector<HTMLTextAreaElement>('#editor')!;
+        const box = field.getBoundingClientRect();
+        const candidates = rows.filter(row => {
+          const line = Number((row as HTMLElement).dataset.line);
+          const r = row.getBoundingClientRect();
+          return line >= range.min && line <= range.max && r.top > box.top + 20 && r.top < box.bottom - 50;
+        });
+        return Number((candidates.at(-1) as HTMLElement | undefined)?.dataset.line ?? 0);
+      }, { min, max });
+      return target;
+    }).toBeGreaterThanOrEqual(min);
     await clickNativeRow(page, target);
     expect(await page.locator('#source-decoration .source-line').count()).toBeLessThan(500);
   }
