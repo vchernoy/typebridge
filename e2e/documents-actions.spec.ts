@@ -69,11 +69,13 @@ test('Export… opens a keyboard menu that closes alone on Escape', async ({ pag
   await page.keyboard.press('ArrowDown');
   await expect(menu).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  const items = ['TXT', 'Markdown', 'JSON', 'Interactive HTML'];
+  const items = ['TXT', 'Markdown', 'JSON', 'Interactive HTML', 'Copy for ActivePress'];
   await expect(menu.getByRole('menuitem')).toHaveText(items);
   await expect(menu.getByRole('menuitem', { name: 'TXT', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(menu.getByRole('menuitem', { name: 'Markdown', exact: true })).toBeFocused();
+  // Copy for ActivePress is for Markdown documents: disabled here, and skipped by the arrow keys.
+  await expect(menu.getByRole('menuitem', { name: 'Copy for ActivePress', exact: true })).toBeDisabled();
   await page.keyboard.press('ArrowUp');
   await page.keyboard.press('ArrowUp');
   await expect(menu.getByRole('menuitem', { name: 'Interactive HTML', exact: true })).toBeFocused();

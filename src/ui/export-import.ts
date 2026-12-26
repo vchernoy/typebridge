@@ -2,6 +2,7 @@ import { documentFormat, type DocumentFormat } from '../editor/document-fields';
 import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
 import { olderQuizValuesText, quizStartValues, storedQuizState, type StoredQuizState } from '../editor/quiz-state';
 import { DATA_SLOT, exportStandalone, supportsInputs } from '../standalone/document';
+import { setupActivePressCopy } from './activepress-copy';
 import { askConfirmChoice } from './confirm-dialog';
 
 const STANDALONE_TEMPLATE_URL = '/standalone-template.html';
@@ -293,6 +294,7 @@ export function setupExportImport(deps: ExportImportDeps): void {
       exportHtml.disabled = false;
     }
   });
+  setupActivePressCopy(deps);
   const importFile = document.querySelector<HTMLInputElement>('#import-file')!;
   document.querySelector<HTMLButtonElement>('#import-draft')!.addEventListener('click', () => { if (!deps.isViewMode()) importFile.click(); });
   importFile.addEventListener('change', async () => {
