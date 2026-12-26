@@ -40,4 +40,10 @@ describe('parseMoveData (#426)', () => {
     expect(parsed.data.shared).toEqual([{ payload: '3.abc', inputs: [['r', 2]] }, { payload: '2.def' }, { payload: '3.reset', inputs: [] }]);
     expect(parsed.data.settings).toEqual({ 'typebridge.appearance.v1': 'dark' });
   });
+
+  // Written out rather than built from the constants: files already downloaded must stay readable (#449).
+  it('reads a backup file from December 2026', () => {
+    const file = '{"format":"typebridge-move","version":1,"documents":[{"title":"Старый","text":"Текст","format":"plain","private":false,"updatedAt":1796169600000,"inputs":[["price",42]]}],"shared":[{"payload":"3.abc"}],"settings":{"typebridge.appearance.v1":"dark"}}';
+    expect(parseMoveData(JSON.parse(file))).toEqual({ ok: true, data: JSON.parse(file) });
+  });
 });
