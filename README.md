@@ -70,3 +70,5 @@ Rendered Markdown bundles [Fira Math 0.3.4](src/view/fonts/README.md), licensed 
 
 Documents → Export… → **Interactive HTML** downloads a self-contained page with the
 document and its live controls; see [standalone export](docs/STANDALONE-EXPORT.md).
+**Copy for ActivePress** in the same menu copies a Markdown document as one block for a
+lesson or site page; see [Copy for ActivePress](docs/ACTIVEPRESS.md).
