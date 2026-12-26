@@ -120,7 +120,7 @@ test('the ownership fence gates commits and deletes in the same transaction (#15
     return { stores, first, second, saved: saved.draft.revision, staleCommit, wrongWindow, staleDelete, afterStale, copyCount: copies.length,
       conflict: { flag: conflict.conflict, id: conflict.draft.id }, notMine, released, afterRelease, deleted, droppedRecord, unsavedRecord };
   });
-  expect(result.stores).toEqual(['changes', 'documents', 'editOwnership', 'readerStates', 'sharedItems']);
+  expect(result.stores).toEqual(['changes', 'documents', 'editOwnership', 'readerStates', 'sharedItems', 'versions']);
   expect([result.first, result.second]).toEqual([1, 2]);
   expect(result.saved).toBe(1);
   expect(result.staleCommit).toBe('EditOwnershipLostError');
@@ -154,7 +154,7 @@ test('upgrading a version 1 database keeps documents and adds the ownership and 
     open.onsuccess = () => { const db = open.result; resolve({ version: db.version, names: [...db.objectStoreNames].sort() }); db.close(); };
     open.onerror = () => reject(open.error);
   }));
-  expect(stores).toEqual({ version: DATABASE_VERSION, names: ['changes', 'documents', 'editOwnership', 'readerStates', 'sharedItems'] });
+  expect(stores).toEqual({ version: DATABASE_VERSION, names: ['changes', 'documents', 'editOwnership', 'readerStates', 'sharedItems', 'versions'] });
 });
 
 
@@ -186,7 +186,7 @@ test('a version 4 database from #256 opens, keeps its documents, clears its old 
     open.onerror = () => reject(open.error);
   }));
   expect(stores.version).toBe(DATABASE_VERSION);
-  expect(stores.names).toEqual(['changes', 'documents', 'editOwnership', 'readerStates', 'sharedItems']);
+  expect(stores.names).toEqual(['changes', 'documents', 'editOwnership', 'readerStates', 'sharedItems', 'versions']);
   expect(stores.documents).toBeGreaterThanOrEqual(1);
 });
 

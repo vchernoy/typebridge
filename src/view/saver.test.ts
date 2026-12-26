@@ -120,7 +120,7 @@ describe('persistLastBeforePrivate (#257)', () => {
         upToForSave: () => ({ upTo: 0, keepRun: 'run' }),
         saved: () => undefined,
       },
-      onRecovered: () => undefined,
+      keepVersion: () => {}, onRecovered: () => undefined,
       rememberActive,
       updateSaveIndicator: () => undefined,
       syncTitleTooltip: () => undefined,
@@ -197,7 +197,7 @@ describe('persistLastBeforePrivate (#257)', () => {
         upToForSave: () => ({ upTo: 0, keepRun: 'run' }),
         saved: () => undefined,
       },
-      onRecovered: () => undefined,
+      keepVersion: () => {}, onRecovered: () => undefined,
       rememberActive: () => undefined,
       updateSaveIndicator: () => undefined,
       syncTitleTooltip: () => undefined,
@@ -252,7 +252,7 @@ it.each([false, true, 'released'])('claims a new document before its first save,
     suppressEditTracking: () => false, readOnlyNow: () => false, preparePendingClear: () => () => {},
     clearVersionNotice: () => {}, postSignal: () => {}, journalEdit: () => {},
     changes: { edit: () => {}, idle: async () => {}, upToForSave: () => ({ upTo: 0, keepRun: 'run' }), saved: () => {} },
-    onRecovered: () => {}, rememberActive: () => { order.push('identity'); }, updateSaveIndicator: () => {},
+    keepVersion: () => {}, onRecovered: () => {}, rememberActive: () => { order.push('identity'); }, updateSaveIndicator: () => {},
     syncTitleTooltip: () => {}, takeOwnership, loseOwnership: () => {}, refreshDrafts: async () => {}, renderDrafts: () => {},
   });
   expect(await saver.persist()).toEqual({ saved: !cancel, conflict: false });
@@ -283,7 +283,7 @@ it.each([
     suppressEditTracking: () => false, readOnlyNow: () => false, preparePendingClear: () => () => {},
     clearVersionNotice: () => {}, postSignal: () => {}, journalEdit: () => {},
     changes: { edit: () => {}, idle: async () => {}, upToForSave: () => ({ upTo: 0, keepRun: 'run' }), saved: () => {} },
-    onRecovered: () => {}, rememberActive: () => {}, updateSaveIndicator: () => {}, syncTitleTooltip: () => {},
+    keepVersion: () => {}, onRecovered: () => {}, rememberActive: () => {}, updateSaveIndicator: () => {}, syncTitleTooltip: () => {},
     takeOwnership: async () => {
       // This callback may await: the status must already describe the durable commit.
       expect(updateStatus).toHaveBeenLastCalledWith({ primary, risk }, transitioning ? 'progress' : 'conflict');
@@ -318,7 +318,7 @@ it('retains a newer format action across an older commit, including going privat
     suppressEditTracking: () => false, readOnlyNow: () => false, preparePendingClear: () => () => {},
     clearVersionNotice: () => {}, postSignal: () => {}, journalEdit: () => {},
     changes: { edit: () => {}, idle: async () => {}, upToForSave: () => ({ upTo: 0, keepRun: 'run' }), saved: () => {} },
-    onRecovered: () => {}, rememberActive: () => {}, updateSaveIndicator: () => {}, syncTitleTooltip: () => {},
+    keepVersion: () => {}, onRecovered: () => {}, rememberActive: () => {}, updateSaveIndicator: () => {}, syncTitleTooltip: () => {},
     takeOwnership: async () => {}, loseOwnership: () => {}, refreshDrafts: async () => {}, renderDrafts: () => {},
   });
   await saver.persist();
@@ -326,4 +326,33 @@ it('retains a newer format action across an older commit, including going privat
   expect(writes[0].format).toBe('plain');
   expect(state.active.format).toBe('markdown');
   expect(dirty).toBe(true);
+});
+
+it.each(['replaced', 'new', 'failed'] as const)('offers the replaced row as a version only after the commit (#37): %s', async outcome => {
+  const state = createEditorState();
+  state.db = {} as IDBDatabase;
+  const old: StoredDraft = { id: 'doc', title: 'T', text: 'old', revision: outcome === 'new' ? 0 : 1, updatedAt: 1 };
+  state.active = { ...old, text: 'new' };
+  state.ownership = { documentId: 'doc', peekFence: () => undefined, writeFence: async () => ({ instanceId: 'i', fence: 1 }), release: async () => {} };
+  let dirty = true;
+  const keepVersion = vi.fn();
+  vi.mocked(commitOrCreateConflictCopy).mockImplementation(async (_db, saved) => {
+    expect(keepVersion).not.toHaveBeenCalled();
+    if (outcome === 'failed') throw new Error('Quota');
+    return { draft: { ...saved, revision: old.revision + 1 }, conflict: false, ...(outcome === 'replaced' ? { replaced: old } : {}) };
+  });
+  const saver = createSaver(state, {
+    showSaving: () => {}, kind: () => 'action', riskText: () => '', message: () => ({ primary: '' }), setRiskStatus: () => {}, shouldAttachDraftListRefreshFailure: () => false,
+  } as unknown as StatusLine, {
+    viewMode: false, mayWrite: () => true, draftTitle: { value: 'T' } as HTMLInputElement,
+    workspace: { ...makeWorkspace(), dirty: () => dirty, setDirty: (value: boolean) => { dirty = value; } },
+    writingPosition: { save: () => {} }, snapshot: () => ({ ...state.active }), currentJournal: () => undefined,
+    suppressEditTracking: () => false, readOnlyNow: () => false, preparePendingClear: () => () => {},
+    clearVersionNotice: () => {}, postSignal: () => {}, journalEdit: () => {},
+    changes: { edit: () => {}, idle: async () => {}, upToForSave: () => ({ upTo: 0, keepRun: 'run' }), saved: () => {} },
+    keepVersion, onRecovered: () => {}, rememberActive: () => {}, updateSaveIndicator: () => {}, syncTitleTooltip: () => {},
+    takeOwnership: async () => {}, loseOwnership: () => {}, refreshDrafts: async () => {}, renderDrafts: () => {},
+  });
+  expect(await saver.persist()).toEqual({ saved: outcome !== 'failed', conflict: false });
+  expect(keepVersion.mock.calls).toEqual({ replaced: [['doc', old]], new: [['doc', undefined]], failed: [] }[outcome]);
 });

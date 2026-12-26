@@ -1,5 +1,6 @@
 import { setupRememberSharedPreference } from '../ui/shared-library';
 import { setupClearLocalData } from '../ui/clear-local-data';
+import { setupHistorySetting } from '../ui/history-setting';
 import { setupShortLinkSettings } from '../ui/short-link-settings';
 /**
  * #175 step 7: one Settings panel on the host page.
@@ -47,6 +48,7 @@ export function installHostSettings(deps: {
   if (import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN) void import('../ui/account-settings').then((module) => module.installAccountSettings());
   setupClearLocalData();
   setupRememberSharedPreference();
+  setupHistorySetting();
   // Settings → Short links (#481): the links made in this browser and the owner key.
   setupShortLinkSettings();
 

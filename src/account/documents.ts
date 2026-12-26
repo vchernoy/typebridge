@@ -8,11 +8,14 @@
  * revision (`typebridge.accountLinks.v1`, per account key). A save writes on top of that
  * revision, so a newer save from another device is reported as a conflict, never overwritten
  * silently. Deleting an account document keeps the local ones and their links, marked, so the
- * next save asks before it puts the document back (#593). Nothing here runs unless the person
- * chooses Save to account or Open from account.
+ * next save asks before it puts the document back (#593). It also remembers the newest revision
+ * it has seen of each account document, to say when the account returns an older one (#446).
+ * Nothing here runs unless the person chooses Save to account or Open from account.
  */
 import type { Account } from './account';
 import { AccountError, ConflictError } from './client';
+import { readRecords, writeRecords, type RecordStorage } from './device-records';
+import { newestSeen, seenRevisions, staleAt, type Stale } from './seen';
 import { deleteStoredDocument, listDocuments, openStoredDocument, saveDocument } from './session';
 
 export const ACCOUNT_LINKS_STORAGE = 'typebridge.accountLinks.v1';
@@ -28,9 +31,10 @@ export type SaveResult =
   | { ok: false; reason: 'locked' }
   /**
    * The account copy moved on (`current`) or was deleted (`current` null) since this device's
-   * last save. `keyId` names the account it happened in, for a deliberate replace.
+   * last save. `keyId` names the account it happened in, for a deliberate replace. `seen` is set
+   * when the account copy is not newer but older than revision `seen`, which this device saw.
    */
-  | { ok: false; reason: 'conflict'; current: number | null; deletedRevision?: number; keyId: string }
+  | { ok: false; reason: 'conflict'; current: number | null; deletedRevision?: number; seen?: number; keyId: string }
   | { ok: false; reason: 'quota'; usedBytes: number | null; quotaBytes: number | null }
   | { ok: false; reason: 'too_large' }
   /** The account has as many documents as it may; those already in it can still be saved. */
@@ -38,14 +42,17 @@ export type SaveResult =
   | { ok: false; reason: 'rate_limited' }
   | { ok: false; reason: 'failed'; status: number | null };
 
-/** `keyId` names the account that was listed; pass it back to `delete`. */
+/**
+ * `keyId` names the account that was listed; pass it back to `delete`. `stale` marks a document
+ * the account returned older than this device saw it, or after this device deleted it.
+ */
 export type ListResult =
-  | { ok: true; keyId: string; docs: { id: string; title: string; revision: number; updatedAt: number; size: number }[]; usedBytes: number; quotaBytes: number | null }
+  | { ok: true; keyId: string; docs: { id: string; title: string; revision: number; updatedAt: number; size: number; stale?: Stale }[]; usedBytes: number; quotaBytes: number | null }
   | { ok: false; reason: 'locked' | 'rate_limited' | 'failed' };
 
-/** `keyId` names the account the document came from; pass it back to `link`. */
+/** `keyId` names the account the document came from; pass it back to `link`. `stale` as in a list: ask before using it. */
 export type OpenResult =
-  | { ok: true; id: string; revision: number; keyId: string; content: AccountDocumentContent } | { ok: false; reason: 'locked' | 'missing' | 'unreadable' | 'rate_limited' | 'failed' };
+  | { ok: true; id: string; revision: number; keyId: string; content: AccountDocumentContent; stale?: Stale } | { ok: false; reason: 'locked' | 'missing' | 'unreadable' | 'rate_limited' | 'failed' };
 
 /** `conflict`: another device saved it since `revision`. `missing`: it was already deleted. */
 export type DeleteResult = { ok: true } | { ok: false; reason: 'locked' | 'conflict' | 'missing' | 'rate_limited' | 'failed' };
@@ -72,6 +79,8 @@ export interface AccountDocumentsApi {
   delete(accountId: string, revision: number, keyId: string): Promise<DeleteResult>;
   /** Remembers that `localId` is a local copy of `accountId` at `revision`, in the account `keyId`. */
   link(localId: string, accountId: string, revision: number, keyId: string): void;
+  /** The person took a `stale` copy anyway: this device stops warning about that revision. */
+  acceptStale(accountId: string, revision: number, keyId: string): void;
 }
 
 /** Why a request that needs only sign-in failed. */
@@ -84,26 +93,6 @@ function requestProblem(error: unknown): 'locked' | 'rate_limited' | 'failed' {
 type Link = { accountId: string; revision: number; deleted?: true };
 type Links = Record<string, Link>;
 
-type LinkStorage = Pick<Storage, 'getItem' | 'setItem'>;
-
-function readLinks(storage: () => LinkStorage): Record<string, Links> {
-  try {
-    const parsed: unknown = JSON.parse(storage().getItem(ACCOUNT_LINKS_STORAGE) ?? '{}');
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, Links>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeLinks(storage: () => LinkStorage, links: Record<string, Links>): boolean {
-  try {
-    storage().setItem(ACCOUNT_LINKS_STORAGE, JSON.stringify(links));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function isContent(value: unknown): value is Omit<AccountDocumentContent, 'title'> {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
@@ -114,37 +103,39 @@ function isContent(value: unknown): value is Omit<AccountDocumentContent, 'title
  * `given` keeps the links; this page's localStorage unless a test gives its own. It is read
  * only when a link is used, because merely touching a blocked localStorage throws.
  */
-export function accountDocuments(account: Account, given?: LinkStorage): AccountDocumentsApi {
+export function accountDocuments(account: Account, given?: RecordStorage): AccountDocumentsApi {
   const storage = () => given ?? localStorage;
   const keyId = () => account.unlocked?.keyId ?? null;
   // Links that could not be stored (storage full or blocked) are kept for this page, so saves
   // still go to the account document that was opened or saved.
   const unstored: Record<string, Links> = {};
+  const seen = seenRevisions(storage);
   // Deletes that may have landed although their answer was lost; the next list settles them.
   let unanswered: { accountId: string; revision: number; key: string }[] = [];
   const getLink = (localId: string) => {
     const key = keyId();
-    const link = key ? (unstored[key]?.[localId] ?? readLinks(storage)[key]?.[localId]) : undefined;
+    const link = key ? (unstored[key]?.[localId] ?? readRecords<Link>(storage, ACCOUNT_LINKS_STORAGE)[key]?.[localId]) : undefined;
     return link && typeof link.accountId === 'string' && typeof link.revision === 'number' ? link : null;
   };
   // Always under the key that made the request: the page may have switched accounts since.
   const setLink = (localId: string, accountId: string, revision: number, key: string) => {
-    const links = readLinks(storage);
+    const links = readRecords<Link>(storage, ACCOUNT_LINKS_STORAGE);
     links[key] = { ...links[key], [localId]: { accountId, revision } };
-    if (writeLinks(storage, links)) delete unstored[key]?.[localId];
+    if (writeRecords(storage, ACCOUNT_LINKS_STORAGE, links)) delete unstored[key]?.[localId];
     else unstored[key] = { ...unstored[key], [localId]: { accountId, revision } };
   };
 
   const markDeleted = (accountId: string, revision: number, key: string) => {
+    seen.deleted(key, accountId, revision);
     const mark = (links: Links | undefined): Links | undefined => {
       const at = Object.entries(links ?? {}).filter(([, link]) => link.accountId === accountId && link.revision === revision);
       return at.length > 0 ? { ...links, ...Object.fromEntries(at.map(([localId, link]) => [localId, { ...link, deleted: true as const }])) } : undefined;
     };
     const kept = mark(unstored[key]);
     if (kept) unstored[key] = kept;
-    const links = readLinks(storage);
+    const links = readRecords<Link>(storage, ACCOUNT_LINKS_STORAGE);
     const marked = mark(links[key]);
-    if (marked && !writeLinks(storage, { ...links, [key]: marked })) unstored[key] = { ...marked, ...unstored[key] };
+    if (marked && !writeRecords(storage, ACCOUNT_LINKS_STORAGE, { ...links, [key]: marked })) unstored[key] = { ...marked, ...unstored[key] };
   };
 
   return {
@@ -154,12 +145,14 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
       return link && { accountId: link.accountId, revision: link.revision };
     },
     link: setLink,
+    acceptStale: (accountId, revision, key) => seen.accept(key, accountId, revision),
 
     async save(localId, content, base) {
       const unlocked = account.use();
       if (!unlocked || (base && base.keyId !== unlocked.keyId)) return { ok: false, reason: 'locked' };
       const key = unlocked.keyId;
       const link = getLink(localId);
+      const marks = seen.marks(key);
       const accountId = link?.accountId ?? localId;
       // This browser deleted it, so ask without sending anything.
       if (link?.deleted && !base) return { ok: false, reason: 'conflict', current: null, deletedRevision: link.revision, keyId: key };
@@ -169,12 +162,17 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
           content: { text: content.text, format: content.format },
         }, !base || base.replace === true);
         setLink(localId, accountId, revision, key);
+        // Replacing or saving again was a choice, made knowing where the account was.
+        if (base) seen.accept(key, accountId, revision);
+        else seen.saw(key, [{ id: accountId, revision }]);
         return { ok: true, revision };
       } catch (error) {
         if (error instanceof ConflictError) {
           // Another device changed it after the delete: drop the mark, so the next save asks the server.
           if (link?.deleted) setLink(localId, accountId, link.revision, key);
-          return { ok: false, reason: 'conflict', current: error.current, keyId: key, ...(error.deletedRevision !== undefined ? { deletedRevision: error.deletedRevision } : {}) };
+          const newest = Math.max(link?.revision ?? 0, newestSeen(marks[accountId]));
+          const older = error.current !== null && error.current < newest ? { seen: newest } : {};
+          return { ok: false, reason: 'conflict', current: error.current, keyId: key, ...older, ...(error.deletedRevision !== undefined ? { deletedRevision: error.deletedRevision } : {}) };
         }
         if (error instanceof AccountError && error.code === 'quota_exceeded') {
           const used = error.body.usedBytes;
@@ -195,6 +193,7 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
     async list() {
       const unlocked = account.use();
       if (!unlocked) return { ok: false, reason: 'locked' };
+      const marks = seen.marks(unlocked.keyId);
       try {
         const listed = await listDocuments(account.client, unlocked);
         const revisions = new Map(listed.docs.map(({ id, revision }) => [id, revision]));
@@ -203,7 +202,12 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
           if (!revisions.has(accountId)) markDeleted(accountId, revision, key);
           return revisions.get(accountId) === revision; // Still there: the delete may yet land.
         });
-        return { ok: true, keyId: unlocked.keyId, ...listed, docs: listed.docs.map(({ id, title, revision, updatedAt, size }) => ({ id, title, revision, updatedAt, size })) };
+        seen.saw(unlocked.keyId, listed.docs);
+        const docs = listed.docs.map((doc) => {
+          const stale = staleAt(marks[doc.id], doc.revision);
+          return stale ? { ...doc, stale } : doc;
+        });
+        return { ok: true, keyId: unlocked.keyId, ...listed, docs };
       } catch (error) {
         return { ok: false, reason: requestProblem(error) };
       }
@@ -212,11 +216,14 @@ export function accountDocuments(account: Account, given?: LinkStorage): Account
     async open(accountId) {
       const unlocked = account.use();
       if (!unlocked) return { ok: false, reason: 'locked' };
+      const marks = seen.marks(unlocked.keyId);
       try {
         const stored = await openStoredDocument(account.client, unlocked, accountId);
         if (!stored) return { ok: false, reason: 'missing' };
         if (typeof stored.title !== 'string' || !isContent(stored.content)) return { ok: false, reason: 'unreadable' };
-        return { ok: true, id: accountId, revision: stored.revision, keyId: unlocked.keyId, content: { title: stored.title, text: stored.content.text, format: stored.content.format } };
+        seen.saw(unlocked.keyId, [{ id: accountId, revision: stored.revision }]);
+        const stale = staleAt(marks[accountId], stored.revision);
+        return { ok: true, id: accountId, revision: stored.revision, keyId: unlocked.keyId, content: { title: stored.title, text: stored.content.text, format: stored.content.format }, ...(stale ? { stale } : {}) };
       } catch (error) {
         if (error instanceof AccountError) return { ok: false, reason: requestProblem(error) };
         // Opening failed in the browser: a key or envelope that does not decrypt.
