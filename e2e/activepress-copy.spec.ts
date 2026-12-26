@@ -109,7 +109,10 @@ test('in Private session it copies without a request or a write to storage', asy
   await expect(page.locator('#editor')).toBeEnabled();
   await setPrivateSession(page, true);
   await page.locator('#editor').fill(source);
+  // Edit's own check of the new Markdown loads its worker after a short pause; let it end first.
+  const checked = page.waitForEvent('worker').then((worker) => worker.waitForEvent('close'));
   await markdown(page);
+  await checked;
   const stored = () => page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
   const before = await stored();
   const requests: string[] = [];
