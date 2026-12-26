@@ -2,6 +2,8 @@ import { installEditorSharedReuse } from './view/editor-shared-reuse';
 import { sharedCopyRecoveryExclusions } from './read/shared-copy-recovery';
 import { setupSharedLibrary, setupRememberSharedPreference } from './ui/shared-library';
 import { setupShortLinkSettings } from './ui/short-link-settings';
+import { setupSharedByMe } from './ui/shared-by-me';
+import { clearCreatedShortLinkText } from './editor/short-link';
 import { clearedNoticeText, installStorageClearReload, takeClearedNotice } from './ui/storage-clear-reload';
 import { clearDocumentMetadata, notifyStorageClear, onStorageClear } from './editor/clear-data';
 import { setupClearLocalData } from './ui/clear-local-data';
@@ -233,10 +235,11 @@ const { setFocusMode, restoreFocusMode, resetLayout, applyFocusModeOnly } = setu
 setupSettings({ embedded });
 // Embedded windows use the host page's Settings, which owns the account (#435).
 if (!embedded && import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN) void import('./ui/account-settings').then((module) => module.installAccountSettings());
-// Settings → Short links (#481): the links made in this browser and the owner key.
+// Settings → Short links (#481): the owner key.
 if (!embedded) setupShortLinkSettings();
 let docSearchQuery = '';
 setupSharedLibrary(() => state.db);
+setupSharedByMe();
 setupRememberSharedPreference();
 setupHistorySetting();
 // One document list, in the ▾ menu; Focus mode shows the same title bar (#104, #459).
@@ -888,6 +891,8 @@ autosaveToggle = createAutosaveToggle(state, statusLine, {
   loseOwnership: () => { loseOwnership(); },
   postSignal: (type, documentId, revision) => { postSignal(type, documentId, revision); },
   clearDocumentBackups: documentId => {
+    let linksCleared = true;
+    try { clearCreatedShortLinkText(localStorage, documentId); } catch { linksCleared = false; }
     try {
       const pending = reloadBackup.read();
       if (pending?.id === documentId) reloadBackup.remove();
@@ -903,6 +908,7 @@ autosaveToggle = createAutosaveToggle(state, statusLine, {
       try { clearRecovery(localStorage, current); } catch { /* Optional. */ }
       recovery.takeCurrentJournal();
     }
+    return linksCleared;
   },
   syncAutosaveControl: () => { syncAutosaveControl(); },
 });
@@ -1271,6 +1277,7 @@ document.querySelector<HTMLButtonElement>('#new-from-template')!.addEventListene
 document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('click', event => {
   const opener = event.currentTarget as HTMLElement;
   const stopFollowing: Array<() => void> = [];
+  const documentId = state.active.id;
   void openShareDialog({
     followTyping: input => { stopFollowing.push(typingSettings.follow(new Editor(input))); },
     surface: () => ({
@@ -1283,6 +1290,8 @@ document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('clic
     base: () => new URL('/', location.href).toString(),
     returnFocus: () => opener,
     explainMissingInputs: true,
+    // Another document may be open here by the time an upload ends; then only Delete stays available.
+    keepShortLink: () => (state.active.id === documentId && mayWrite() && !state.viewMissing && !state.deletedElsewhere ? { documentId } : undefined),
     // The account lives on the page that owns Settings, like Save to account (#435).
     shortLinkAccount: () => (embedded ? hostPageApi() : (window as HostWindow))?.__typebridgeShortLinkAccount?.() ?? null,
   }).finally(() => { for (const stop of stopFollowing) stop(); });

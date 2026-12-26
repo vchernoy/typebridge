@@ -10,8 +10,8 @@ import type { DocumentList } from './document-list';
 import { registerEscapeLayer } from './escape-layers';
 import { setupPopupMenu } from './popup-menu';
 
-/** Buttons that act and close the panel: not a submenu toggle (Export…) nor Shared with me's own controls. */
-const CLOSING_ACTION = '#new-draft, .doc-actions button:not([aria-haspopup], #shared-library *)';
+/** Buttons that act and close the panel: not a submenu toggle (Export…) nor the shared lists' own controls. */
+const CLOSING_ACTION = '#new-draft, .doc-actions button:not([aria-haspopup], #doc-group-shared details *)';
 
 export function setupDocumentMenu(list: DocumentList, deps?: {
   /** Re-render the list when the search query changes (#175 step 8). */

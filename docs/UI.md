@@ -73,7 +73,7 @@ A new private document that has never saved appears only in its window’s Docum
 
 **Documents → Danger zone → Clear saved data…** removes the shown saved document’s local data after a confirmation naming the saved copy, older versions, change records, backups and view metadata. Its text stays privately in the clearing window as an unsaved scratch document. Other copies show the existing deleted-elsewhere state. The action is disabled when there is no saved copy or this window cannot clear it.
 
-**Settings → Clear local data…** removes all saved documents, their older versions, records, backups, saved window layout and search/view metadata in this browser. It is separate from **Reset settings**: settings, Private session and offline access are kept. Confirmation says the operation cannot be undone and **every open TypeBridge window and tab will start with an empty document**. On success every page reloads (the host reloads all its iframes). The initiating window says **All local data was cleared**; others say **Storage was cleared in another tab**. The notice is consumed once on boot. Text, title, Find/Replace and their histories are discarded. Partial failure leaves pages open for retry. Blocked deletion stays pending, and partial erasure reports **Some local data could not be cleared** across open windows.
+**Settings → Clear local data…** removes all saved documents, their older versions, records, backups, saved window layout and search/view metadata in this browser. It is separate from **Reset settings**: settings, Private session and offline access are kept. Confirmation says the operation cannot be undone and **every open TypeBridge window and tab will start with an empty document**. Where short links are available, it also says that links made here stay online until they expire and can still be deleted, but no longer copied, in Documents → Shared by me. On success every page reloads (the host reloads all its iframes). The initiating window says **All local data was cleared**; others say **Storage was cleared in another tab**. The notice is consumed once on boot. Text, title, Find/Replace and their histories are discarded. Partial failure leaves pages open for retry. Blocked deletion stays pending, and partial erasure reports **Some local data could not be cleared** across open windows.
 
 ### Markdown document view (#244)
 
@@ -134,6 +134,10 @@ Settings and the reader's Local shared library disclosure expose “Remember sha
 and reader inputs on this device”; shared-reader input state is separate from source. Private session overrides remembering. Saved local
 items remain until removal; turning remembering back on requires explicit Remember for
 the current page. Failure/full/private status is honest and never blocks reading.
+
+Documents → Shared by me (#568), under Shared with me and only where short links are available,
+lists the short links made in this browser with title and expiry, and Copy, Delete and, for a link
+with a public preview, Remove preview ([details](SHARING.md#shared-by-me-568)).
 
 
 Rendered editable Markdown with inputs shows a separate input-save status and Reset inputs to defaults. These controls do not modify source or its Undo/Redo. A revision conflict preserves current controls in memory and offers Load saved inputs; it does not replace values automatically. Private, unsaved and failed-storage cases remain usable with a temporary-input status. Read-only source does not make Rendered inputs read-only: permitted Rendered/comparison windows save inputs independently while another window may edit source.

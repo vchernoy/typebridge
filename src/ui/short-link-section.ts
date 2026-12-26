@@ -10,7 +10,8 @@ import {
   DEFAULT_EXPIRY_DAYS, FREE_EXPIRY_DAYS, PREVIEW_DESCRIPTION_MAX, PREVIEW_TITLE_MAX, SHORT_LINK_PREVIEW_BASE,
   type CreateFailure, type LinkPreviewText, type ShortExpiry,
 } from '../editor/short-link';
-import { describeShortLinkExpiry as describeExpiry, UNCONFIRMED_EXPIRY_TEXT } from './short-link-settings';
+import { sharedRemovalToken } from '../editor/shared-invalidation';
+import { describeShortLinkExpiry as describeExpiry, UNCONFIRMED_EXPIRY_TEXT } from './shared-by-me';
 import { renderPreviewCard } from './preview-card';
 
 export const SHORT_LINK_PRIVACY_TEXT = 'Uploads an encrypted copy of this document, kept on the TypeBridge server until it expires or you delete it. The server has no key to read it; anyone with the link can. Opening needs the internet.';
@@ -37,6 +38,11 @@ export function createShortLinkSection(deps: {
   requestSignIn: (run: () => Promise<() => void>) => void;
   /** The document title, offered as the public preview title (#514). */
   title?: () => string;
+  /**
+   * What this browser may keep so that the link can be copied later (#568): its title and document.
+   * Nothing for a private document or in Private session; then only the id and delete token are kept.
+   */
+  keep?: () => { title: string; documentId?: string } | undefined;
   /** Ties the preview's title and description to the page's typing mode (#632). */
   followTyping?: (field: HTMLInputElement) => void;
 }): { element: HTMLElement; invalidate: () => void; activate: () => void } {
@@ -155,7 +161,7 @@ export function createShortLinkSection(deps: {
   previewDescription.addEventListener('input', showCard);
   preview.append(previewLabel, previewNote, previewFields);
   // A preview link must stay deletable, so it is offered only where this browser can keep the
-  // link's delete token (Settings → Short links lists it) (#521).
+  // link's delete token (Documents → Shared by me lists it) (#521).
   const previewBlocked = document.createElement('p');
   previewBlocked.className = 'share-short-preview-note';
   previewBlocked.id = 'share-short-preview-blocked';
@@ -280,10 +286,10 @@ export function createShortLinkSection(deps: {
   status.id = 'share-short-status';
   status.setAttribute('aria-live', 'polite');
 
-  // Links made here are listed in Settings → Short links, where they can be deleted later (#481).
+  // Links made here are listed in Documents → Shared by me (#568).
   const manage = document.createElement('p');
   manage.className = 'share-short-manage';
-  manage.textContent = 'Short links you make are listed in Settings → Short links, where you can delete them later.';
+  manage.textContent = 'Short links you make are listed in Documents → Shared by me, where you can copy or delete them later. For that, this browser keeps the whole link and the title, except for private documents, in Private session and, for a link made on a shared page, when remembering shared documents is off; those can only be deleted.';
   const deleteMade = async (id: string, deleteToken: string): Promise<void> => {
     remove.disabled = true;
     const deleted = await deleteShortLink(id, deleteToken);
@@ -340,11 +346,19 @@ export function createShortLinkSection(deps: {
     // A public preview with a long expiry starts as a one-day link and gets its expiry only once the
     // delete token is kept, so it can never outlive both its expiry and every way to delete it (#521).
     const staged = !!linkPreview && !isFree(expires);
+    // Clear local data in another tab changes this marker before it erases anything.
+    const removal = sharedRemovalToken();
     const outcome = await createShortLink({ payload, base: deps.base(), expires: staged ? 1 : expires, ownerKey, sessionToken, preview: linkPreview });
     // An upload that succeeded is on the server even if the dialog moved on meanwhile: keep its
     // delete token first, and delete it outright if the token cannot be kept (#431 review).
     const createdAt = Date.now();
-    const listed = { createdAt, ...(linkPreview ? { previewTitle: linkPreview.title } : { noPreview: true as const }) };
+    // Decided now: the document may have become private, or its data cleared, during the upload (#568).
+    const keep = outcome.ok && removal !== undefined && sharedRemovalToken() === removal ? deps.keep?.() : undefined;
+    const listed = {
+      createdAt,
+      ...(linkPreview ? { previewTitle: keep ? linkPreview.title : '' } : { noPreview: true as const }),
+      ...(outcome.ok && keep ? { url: outcome.url, ...keep } : {}),
+    };
     const kept = outcome.ok && rememberCreatedShortLink({ id: outcome.id, deleteToken: outcome.deleteToken, expiresAt: outcome.expiresAt, ...listed });
     if (current !== generation) {
       if (outcome.ok && !kept) void discardUnkept(outcome.id, outcome.deleteToken);
@@ -366,7 +380,7 @@ export function createShortLinkSection(deps: {
       const record = { id: outcome.id, deleteToken: outcome.deleteToken, ...listed };
       const bearer = ownerKey ?? (await Promise.resolve(deps.account?.()?.token()).then((value) => value ?? undefined, () => undefined));
       // Before the extension is asked for, the kept record already treats the link as one that may
-      // never expire, and is checked: whatever becomes of the request, Settings → Short links keeps
+      // never expire, and is checked: whatever becomes of the request, Documents → Shared by me keeps
       // listing the link with its delete token (#521 review).
       const guarded = !!bearer && rememberCreatedShortLink({ ...record, expiresAt: null, expiryUnconfirmed: true });
       const extended = bearer && guarded ? await setShortLinkExpiry(outcome.id, expires, { bearer }) : ({ ok: false, unknown: false } as const);
@@ -378,7 +392,7 @@ export function createShortLinkSection(deps: {
       } else if (extended.unknown) {
         // No answer, or a server error: the server may have extended the link. The record above stays.
         expiryText = UNCONFIRMED_EXPIRY_TEXT;
-        expiryNote = ' It stays in Settings → Short links, where you can delete it.';
+        expiryNote = ' It stays in Documents → Shared by me, where you can delete it.';
       } else {
         // Refused, or never asked: the link keeps its one day. The record goes back to that expiry;
         // if that write fails, the record above (no expiry) is the safe one to keep.
@@ -394,7 +408,7 @@ export function createShortLinkSection(deps: {
       const png = await cardFor(linkPreview);
       const uploaded = png ? await uploadPreviewImage(outcome.id, outcome.deleteToken, png) : false;
       // Moved on during the card upload: a preview link reaches here only with its delete token kept
-      // (an unkept one was deleted above), so it stays listed in Settings → Short links (#520, #521).
+      // (an unkept one was deleted above), so it stays listed in Documents → Shared by me (#520, #521).
       if (current !== generation) return;
       if (!uploaded) cardNote = ' The card image could not be uploaded; sites show the title with the TypeBridge logo.';
     }

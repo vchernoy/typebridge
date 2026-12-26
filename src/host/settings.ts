@@ -49,7 +49,7 @@ export function installHostSettings(deps: {
   setupClearLocalData();
   setupRememberSharedPreference();
   setupHistorySetting();
-  // Settings → Short links (#481): the links made in this browser and the owner key.
+  // Settings → Short links (#481): the owner key.
   setupShortLinkSettings();
 
   const appearance = setupAppearance(preferenceSaved, { prefsOrigin: PREFS_ORIGIN });
