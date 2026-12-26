@@ -152,11 +152,10 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
           method === 'recovery-code'
             ? field('account-code-field', 'Recovery code', 'text', 'Letters and digits; dashes and spaces are ignored.')
             : field('account-passphrase-field', 'Passphrase', 'password');
-        if (method === 'passphrase') input.autocomplete = 'current-password';
         const content = el('div', { className: 'account-dialog' }, ...nodes, errorLine(problem));
         setTimeout(() => input.focus(), 0); // After the dialog opens; it first focuses Cancel.
         if (!(await askConfirmChoice({ title: `Unlock with ${METHOD_LABELS[method].toLowerCase()}`, message: content, confirmLabel: 'Unlock', cancelLabel: 'Cancel', returnFocus: opener }))) return;
-        // Every passphrase is at least this long, so a shorter one cannot match.
+        // Every stored passphrase is at least this long, so a shorter one cannot match.
         if (method === 'passphrase' && input.value.normalize('NFC').length < PASSPHRASE_MIN) {
           problem = 'That passphrase does not unlock this account.';
           continue;
@@ -171,34 +170,9 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
       }
     });
 
-  const setPassphrase = (opener: HTMLElement, replacing: boolean) =>
-    run(opener, async () => {
-      let problem = '';
-      for (;;) {
-        const first = field(
-          'account-new-passphrase',
-          'New passphrase',
-          'password',
-          replacing
-            ? `At least ${PASSPHRASE_MIN} characters. Anyone who knows it can open your account’s documents. The new passphrase replaces the old one for unlocking through this server; someone who kept the old one and a copy of your encrypted keys can still read your documents.`
-            : `At least ${PASSPHRASE_MIN} characters. Anyone who knows it can open your account’s documents.`,
-        );
-        const second = field('account-repeat-passphrase', 'Repeat passphrase', 'password');
-        const content = el('div', { className: 'account-dialog' }, ...first.nodes, ...second.nodes, errorLine(problem));
-        setTimeout(() => first.input.focus(), 0);
-        if (!(await askConfirmChoice({ title: replacing ? 'Change passphrase' : 'Add a passphrase', message: content, confirmLabel: 'Save passphrase', cancelLabel: 'Cancel', returnFocus: opener }))) return;
-        if (first.input.value.normalize('NFC').length < PASSPHRASE_MIN) problem = `Use at least ${PASSPHRASE_MIN} characters.`;
-        else if (first.input.value !== second.input.value) problem = 'The passphrases do not match.';
-        else {
-          await account.setPassphrase(first.input.value);
-          return replacing ? 'Passphrase changed.' : 'Passphrase added.';
-        }
-      }
-    });
-
   const passkeyProblem = (error: unknown): string | undefined => {
     if (error instanceof PasskeyCancelledError) return 'The passkey request was cancelled or timed out.';
-    if (error instanceof PasskeyUnsupportedError) return 'This passkey or browser cannot unlock encryption. Use the recovery code or a passphrase instead.';
+    if (error instanceof PasskeyUnsupportedError) return 'This passkey or browser cannot unlock encryption. Use the recovery code instead.';
     if (error instanceof WrongKeyError) return 'That passkey does not unlock this account.';
     return undefined;
   };
@@ -243,7 +217,8 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
   const remove = (opener: HTMLElement, method: UnlockMethod) =>
     run(opener, async () => {
       const label = METHOD_LABELS[method];
-      if (!(await askConfirmChoice({ title: `Remove ${label.toLowerCase()}?`, message: `${label} will no longer unlock this account through this server. ${NOT_REVOKED_TEXT}`, confirmLabel: 'Remove', cancelLabel: 'Keep', returnFocus: opener }))) return;
+      const final = method === 'passphrase' ? ' You cannot add a passphrase again. Before you remove it, make sure you have your recovery code; if not, choose New recovery code… first.' : '';
+      if (!(await askConfirmChoice({ title: `Remove ${label.toLowerCase()}?`, message: `${label} will no longer unlock this account through this server. ${NOT_REVOKED_TEXT}${final}`, confirmLabel: 'Remove', cancelLabel: 'Keep', returnFocus: opener }))) return;
       await account.removeMethod(method);
       return `${label} removed.`;
     });
@@ -279,9 +254,8 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
       case 'unlocked': {
         summary.textContent = `Unlocked on this page. Unlock methods: ${state.methods.map((method) => METHOD_LABELS[method]).join(', ')}.`;
         add('account-lock', 'Lock', (opener) => run(opener, async () => account.lock()));
-        const hasPassphrase = state.methods.includes('passphrase');
-        add('account-passphrase', hasPassphrase ? 'Change passphrase…' : 'Add a passphrase…', (opener) => setPassphrase(opener, hasPassphrase));
-        if (hasPassphrase) add('account-remove-passphrase', 'Remove passphrase…', (opener) => remove(opener, 'passphrase'));
+        // One set earlier still unlocks, but a passphrase is no longer offered: it can be guessed offline (#448).
+        if (state.methods.includes('passphrase')) add('account-remove-passphrase', 'Remove passphrase…', (opener) => remove(opener, 'passphrase'));
         if (account.passkeys.supported()) {
           const hasPasskey = state.methods.includes('passkey-prf');
           add('account-passkey', hasPasskey ? 'Replace passkey…' : 'Add a passkey', (opener) => setPasskey(opener, hasPasskey));

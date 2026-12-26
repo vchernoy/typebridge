@@ -17,7 +17,6 @@ import {
   removeUnlockMethod,
   replaceRecoveryCode,
   setPasskey,
-  setUnlockMethod,
   unlock,
   unlockWithPasskey,
   type PendingSetUp,
@@ -264,11 +263,6 @@ export class Account {
     const key = this.use();
     if (!key) throw new AccountLockedError();
     return key;
-  }
-
-  async setPassphrase(passphrase: string): Promise<void> {
-    await setUnlockMethod(this.client, this.need(), 'passphrase', passphrase);
-    await this.refresh();
   }
 
   /** Replaces the server's recovery wrapper; copies of the old wrapper are not revoked (#447). */

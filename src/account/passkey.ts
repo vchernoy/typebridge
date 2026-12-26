@@ -5,7 +5,7 @@
  * salt are stored, unsecret, with the wrapped key.
  *
  * A passkey made here belongs to this site's domain. Authenticators and browsers without PRF
- * cannot unlock; then PasskeyUnsupportedError, and the recovery code or passphrase still work.
+ * cannot unlock; then PasskeyUnsupportedError, and the recovery code still works.
  */
 import { fromBase64Url, toBase64Url } from './keys';
 

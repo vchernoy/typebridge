@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { closeDocuments, documentAction, fillHostEditor, openDocuments, setAutosave, setPrivateSession } from './settings-helpers';
 import { handle, parseConfig, sha256Hex, type Deps } from '../server/src/api';
 import { MemoryStore } from '../server/src/store';
 
@@ -58,13 +59,21 @@ async function openShare(page: Page, text: string): Promise<void> {
   await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
 }
 
-/** Short links saved in this browser (the list behind Settings → Short links). */
+/** Short links saved in this browser (the list behind Documents → Shared by me). */
 const savedLinks = (page: Page) => page.evaluate(() => (JSON.parse(localStorage.getItem('typebridge.shortLinks.v1') ?? '[]') as unknown[]).length);
 
 /** Opens Settings → Short links in the standalone editor (#481). */
 async function openShortLinkSettings(page: Page): Promise<void> {
   await page.locator('#settings-open').click();
   await expect(page.locator('#settings-short-links')).toBeVisible();
+}
+
+/** Opens Documents → Shared by me in the standalone editor (#568). */
+async function openSharedByMe(page: Page): Promise<void> {
+  await openDocuments(page);
+  const section = page.locator('#shared-by-me');
+  if (!(await section.evaluate((element: HTMLDetailsElement) => element.open))) await section.locator('summary').click();
+  await expect(page.locator('#shared-by-me-status')).toBeAttached();
 }
 
 async function makeShortLink(page: Page, expiry?: string): Promise<string> {
@@ -203,12 +212,11 @@ test('Never appears only with an owner key, and changing options voids a made li
   await openShare(page, 'text');
   await page.locator('#share-short-toggle').click();
   await expect(page.locator('#share-short-expiry option')).toHaveText(['1 day', '3 days', '7 days']);
-  await expect(dialog(page).locator('.share-short-manage')).toContainText('Settings → Short links');
+  await expect(dialog(page).locator('.share-short-manage')).toContainText('Documents → Shared by me');
   // The owner key lives in Settings → Short links, not in the Share dialog (#481).
   await expect(dialog(page).getByText('Owner key')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await openShortLinkSettings(page);
-  await expect(page.locator('#settings-short-links-empty')).toBeVisible();
   await page.locator('#settings-owner-key-toggle').click();
   await page.locator('#settings-owner-key').fill(OWNER_KEY);
   await page.locator('#settings-owner-key-save').click();
@@ -225,25 +233,28 @@ test('Never appears only with an owner key, and changing options voids a made li
   expect(await page.evaluate(() => localStorage.getItem('typebridge.shortLinkOwnerKey.v1'))).toBe(OWNER_KEY);
 
   // A reader option changes the long link, so the short link made from the old one is withdrawn,
-  // but it stays deletable from Settings → Short links.
+  // but it stays deletable from Documents → Shared by me.
   const made = [...api.store.rows.keys()][0];
   await dialog(page).locator('#share-options-toggle').click();
   await dialog(page).locator('#share-edit').uncheck();
   await expect(page.locator('#share-short-url')).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(dialog(page)).toHaveCount(0);
-  await openShortLinkSettings(page);
-  const item = page.locator('#settings-short-links-list li');
+  await openSharedByMe(page);
+  const item = page.locator('#shared-by-me-list li');
   await expect(item).toContainText(`/s/#${made}`);
   await expect(item).toContainText('Never expires.');
   // A link made without a preview says nothing about one (#622).
   await expect(item).not.toContainText('public preview');
-  await expect(item.getByRole('button')).toHaveText(['Delete']);
+  await expect(item.getByRole('button')).toHaveText(['Copy', 'Delete']);
   await page.getByRole('button', { name: `Delete short link ${made}` }).click();
-  await expect(page.locator('#settings-short-links-status')).toHaveText('Short link deleted. It no longer opens.');
+  await expect(page.locator('#shared-by-me-status')).toHaveText('Short link deleted. It no longer opens.');
   expect(api.store.rows.size).toBe(0);
-  await expect(page.locator('#settings-short-links-list')).toBeHidden();
-  await expect(page.locator('#settings-short-links-empty')).toBeVisible();
+  await expect(page.locator('#shared-by-me-list')).toBeHidden();
+  await expect(page.locator('#shared-by-me-empty')).toBeVisible();
+  await expect(page.locator('#shared-by-me > summary')).toBeFocused();
+  await closeDocuments(page);
+  await openShortLinkSettings(page);
   // Clearing the key removes Never again.
   await page.locator('#settings-owner-key').fill('');
   await page.locator('#settings-owner-key-save').click();
@@ -335,20 +346,25 @@ test('a wrong owner key is reported, not silently ignored', async ({ page, conte
   await expect(page.locator('#share-short-status')).toContainText('owner key was not accepted');
 });
 
-test('host Settings lists a short link made in an editor window (#481)', async ({ page, context }) => {
+test('another editor window lists a short link made in this one (#481, #568)', async ({ page, context }) => {
   await serveApi(context);
   await page.goto('/');
-  const editor = page.frameLocator('.host-window iframe').first();
+  const editor = page.frameLocator('.host-window[data-window-id="main"] iframe');
   await expect(editor.locator('#editor')).toBeEnabled();
-  await editor.locator('#editor').fill('from a window');
+  await fillHostEditor(editor, 'from a window');
+  await page.getByRole('button', { name: 'New window', exact: true }).click();
+  const second = page.frameLocator('.host-window[data-window-id="w2"] iframe');
+  await expect(second.locator('#editor')).toBeEnabled();
+  await page.getByRole('button', { name: 'Tile side by side' }).click();
+  await second.locator('#doc-menu-open').click();
+  await second.locator('#shared-by-me > summary').click();
+  await expect(second.locator('#shared-by-me-empty')).toBeVisible();
   await editor.locator('#share-open').click();
   await editor.locator('#share-short-toggle').click();
   await editor.locator('#share-short-create').click();
   await expect(editor.locator('#share-short-status')).toContainText('Short link ready');
   const id = new URL(await editor.locator('#share-short-url').inputValue()).hash.slice(1, 11);
-  await editor.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.locator('#settings-open').click();
-  await expect(page.locator('#settings-short-links-list li')).toContainText(`/s/#${id}`);
+  await expect(second.locator('#shared-by-me-list li')).toContainText(`/s/#${id}`);
 });
 
 test('re-sharing a page opened from a short link offers that same link first', async ({ page, context }) => {
@@ -555,7 +571,7 @@ test('a kept preview link stays listed when the dialog moves on during the card 
   await expect.poll(() => calls(api)).toEqual(['POST', 'PUT']);
   await expect.poll(() => api.store.images.size).toBe(1);
   await expect(page.locator('#share-short-url')).toBeHidden();
-  // Not deleted: its token is kept, so Settings → Short links can delete it.
+  // Not deleted: its token is kept, so Documents → Shared by me can delete it.
   expect(api.store.rows.size).toBe(1);
   expect(await savedLinks(page)).toBe(1);
 });
@@ -673,18 +689,18 @@ test('a Never preview link whose extension reply is lost stays listed with no ex
   const saved = await savedRecords(page);
   expect(saved.map((item) => [item.id, item.expiresAt, item.expiryUnconfirmed])).toEqual([[row[0], null, true]]);
 
-  // Settings lists it, says the expiry is unconfirmed, and can delete it.
+  // Shared by me lists it, says the expiry is unconfirmed, and can delete it.
   await page.keyboard.press('Escape');
-  await openShortLinkSettings(page);
-  const item = page.locator('#settings-short-links-list li');
+  await openSharedByMe(page);
+  const item = page.locator('#shared-by-me-list li');
   await expect(item).toContainText(`/p/${row[0]}`);
   await expect(item).toContainText('Expiry not confirmed');
   // Had the extension not been applied, the link would have expired and been cleaned up: Delete
   // then takes it off the list instead of failing forever.
   api.store.rows.delete(row[0]);
   await page.getByRole('button', { name: `Delete short link ${row[0]}` }).click();
-  await expect(page.locator('#settings-short-links-status')).toHaveText('This short link no longer exists (it expired or was deleted). Removed from the list.');
-  await expect(page.locator('#settings-short-links-empty')).toBeVisible();
+  await expect(page.locator('#shared-by-me-status')).toHaveText('This short link no longer exists (it expired or was deleted). Removed from the list.');
+  await expect(page.locator('#shared-by-me-empty')).toBeVisible();
   expect(await savedLinks(page)).toBe(0);
 });
 
@@ -699,8 +715,8 @@ test('a Never preview link stays listed when keeping its final expiry fails (#52
   // The record written before the extension remains: no expiry, so it is listed and never pruned.
   expect((await savedRecords(page)).map((item) => [item.id, item.expiresAt, item.expiryUnconfirmed])).toEqual([[row[0], null, true]]);
   await page.keyboard.press('Escape');
-  await openShortLinkSettings(page);
-  await expect(page.locator('#settings-short-links-list li')).toContainText(`/p/${row[0]}`);
+  await openSharedByMe(page);
+  await expect(page.locator('#shared-by-me-list li')).toContainText(`/p/${row[0]}`);
 });
 
 test('a Never preview link is not extended when the record kept before the extension cannot be written (#521 review)', async ({ page, context }) => {
@@ -715,7 +731,7 @@ test('a Never preview link is not extended when the record kept before the exten
   expect(saved.map((item) => [item.expiresAt, item.expiryUnconfirmed])).toEqual([[row.meta.expiresAt, undefined]]);
 });
 
-test('Settings shows a link’s public preview and removes it while the link keeps opening (#514)', async ({ page, context }) => {
+test('Shared by me shows a link’s public preview and removes it while the link keeps opening (#514)', async ({ page, context }) => {
   const api = await serveApi(context);
   await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
   // Never: the record is rewritten while the expiry is set, and keeps the title.
@@ -725,9 +741,9 @@ test('Settings shows a link’s public preview and removes it while the link kee
   expect(api.store.images.size).toBe(1);
   await page.reload();
   await expect(page.locator('#editor')).toBeEnabled();
-  await openShortLinkSettings(page);
-  const item = page.locator('#settings-short-links-list li');
-  const status = page.locator('#settings-short-links-status');
+  await openSharedByMe(page);
+  const item = page.locator('#shared-by-me-list li');
+  const status = page.locator('#shared-by-me-status');
   await expect(item).toContainText(`/p/${id}`);
   await expect(item).toContainText('Never expires. Public preview: “Короткая ссылка”.');
 
@@ -749,7 +765,8 @@ test('Settings shows a link’s public preview and removes it while the link kee
   await expect(item).not.toContainText('Public preview');
   await expect(item).toContainText(`/s/#${id}`);
   expect(api.store.images.size).toBe(0);
-  expect(await page.evaluate(() => localStorage.getItem('typebridge.shortLinks.v1'))).not.toContain('Короткая ссылка');
+  // The document's own title stays with the link; the public one is gone.
+  expect(await page.evaluate(() => localStorage.getItem('typebridge.shortLinks.v1'))).not.toContain('previewTitle');
 
   // Crawlers get the generic card; the posted address still opens the document.
   const reader = await context.newPage();
@@ -761,7 +778,7 @@ test('Settings shows a link’s public preview and removes it while the link kee
   await expect(reader.locator('#read-text')).toContainText('text');
 });
 
-test('Settings offers Remove preview for an older link whose record does not mention one (#622)', async ({ page, context }) => {
+test('Shared by me offers Remove preview for an older link whose record does not mention one (#622)', async ({ page, context }) => {
   const api = await serveApi(context);
   await page.addInitScript((key) => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key), OWNER_KEY);
   await makeNeverPreviewLink(page);
@@ -773,15 +790,15 @@ test('Settings offers Remove preview for an older link whose record does not men
     const records = JSON.parse(localStorage.getItem(key)!) as { previewTitle?: string }[];
     localStorage.setItem(key, JSON.stringify(records.map((record) => ({ ...record, previewTitle: undefined }))));
   });
-  await openShortLinkSettings(page);
-  const item = page.locator('#settings-short-links-list li');
+  await openSharedByMe(page);
+  const item = page.locator('#shared-by-me-list li');
   await expect(item).toContainText('Never expires. May have a public preview.');
   expect(api.store.rows.get(id)!.meta.preview).not.toBeNull();
   await page.getByRole('button', { name: `Remove preview of short link ${id}` }).click();
-  await expect(page.locator('#settings-short-links-status')).toHaveText('The link has no public preview now and still opens. Sites that already showed one may keep it for a while.');
+  await expect(page.locator('#shared-by-me-status')).toHaveText('The link has no public preview now and still opens. Sites that already showed one may keep it for a while.');
   expect(api.store.rows.get(id)!.meta.preview).toBeNull();
   await expect(item).not.toContainText('public preview');
-  await expect(item.getByRole('button')).toHaveText(['Delete']);
+  await expect(item.getByRole('button')).toHaveText(['Copy', 'Delete']);
   await expect(page.getByRole('button', { name: `Delete short link ${id}` })).toBeFocused();
 });
 
@@ -791,11 +808,11 @@ test('removing the preview of a link that is gone takes it off the list (#514)',
   await makeNeverPreviewLink(page);
   const [id] = [...api.store.rows.keys()];
   await page.keyboard.press('Escape');
-  await openShortLinkSettings(page);
+  await openSharedByMe(page);
   api.store.rows.delete(id);
   await page.getByRole('button', { name: `Remove preview of short link ${id}` }).click();
-  await expect(page.locator('#settings-short-links-status')).toHaveText('This short link no longer exists (it expired or was deleted). Removed from the list.');
-  await expect(page.locator('#settings-short-links-empty')).toBeVisible();
+  await expect(page.locator('#shared-by-me-status')).toHaveText('This short link no longer exists (it expired or was deleted). Removed from the list.');
+  await expect(page.locator('#shared-by-me-empty')).toBeVisible();
   expect(await savedLinks(page)).toBe(0);
 });
 
@@ -825,4 +842,142 @@ test('encrypted short links carry only opted-in structured parameters', async ({
   await expect(reader.locator('#read-text output')).toHaveText('3');
   await page.reload();
   await expect(page.locator('#rendered-document output')).toHaveText('9');
+});
+
+/** The made-links list as it is stored. */
+const storedLinks = (page: Page) => page.evaluate(() => localStorage.getItem('typebridge.shortLinks.v1') ?? '');
+
+/** Records what is written to the clipboard, or refuses it. */
+async function stubClipboard(page: Page, refuse = false): Promise<() => Promise<string[]>> {
+  await page.addInitScript((refused) => {
+    const writes: string[] = [];
+    Object.defineProperty(window, 'clipboardWrites', { value: writes });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { if (refused) throw new DOMException('Refused', 'NotAllowedError'); writes.push(text); } } });
+  }, refuse);
+  return () => page.evaluate(() => (window as unknown as { clipboardWrites: string[] }).clipboardWrites);
+}
+
+test('a link made earlier can be copied from Shared by me and opened (#568)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  const writes = await stubClipboard(page);
+  await openShare(page, 'Copied the next day');
+  const link = await makeShortLink(page);
+  const id = new URL(link).hash.slice(1, 11);
+  await page.reload();
+  await expect(page.locator('#editor')).toBeEnabled();
+  await openSharedByMe(page);
+  const item = page.locator('#shared-by-me-list li');
+  await expect(item.locator('strong')).toHaveText('Короткая ссылка');
+  await expect(item).toContainText('Expires');
+  await item.getByRole('button', { name: `Copy short link ${id} for Короткая ссылка` }).click();
+  await expect(page.locator('#shared-by-me-status')).toHaveText('Short link copied.');
+  // Copying keeps Documents open, and sends nothing.
+  await expect(page.locator('#doc-menu')).toBeVisible();
+  expect(await writes()).toEqual([link]);
+  expect(calls(api)).toEqual(['POST']);
+  const reader = await context.newPage();
+  await reader.goto((await writes())[0]);
+  await expect(reader.locator('#read-text')).toContainText('Copied the next day');
+  // The key is kept in this browser only.
+  const key = link.split('.').pop()!;
+  expect(await storedLinks(page)).toContain(key);
+  expect(JSON.stringify(api.seen.map(({ url, headers }) => [url, headers]))).not.toContain(key);
+});
+
+test('a refused clipboard leaves the link selected for manual copying (#568)', async ({ page, context }) => {
+  await serveApi(context);
+  await stubClipboard(page, true);
+  await openShare(page, 'text');
+  const link = await makeShortLink(page);
+  await page.keyboard.press('Escape');
+  await openSharedByMe(page);
+  await page.locator('#shared-by-me-list').getByRole('button', { name: 'Copy short link' }).click();
+  await expect(page.locator('#shared-by-me-status')).toContainText('Copy unavailable');
+  const manual = page.locator('#shared-by-me-list input');
+  await expect(manual).toHaveValue(link);
+  await expect(manual).toBeFocused();
+});
+
+for (const mode of ['a private document', 'Private session'] as const) test(`${mode} keeps no key or title of its short link, only Delete (#568)`, async ({ page, context }) => {
+  const api = await serveApi(context);
+  await openShare(page, 'private text');
+  await page.keyboard.press('Escape');
+  if (mode === 'Private session') await setPrivateSession(page, true);
+  else await setAutosave(page, false);
+  await page.locator('#share-open').click();
+  const link = await makeShortLink(page);
+  await page.keyboard.press('Escape');
+  const stored = await storedLinks(page);
+  expect(Object.keys((JSON.parse(stored) as object[])[0]).sort()).toEqual(['createdAt', 'deleteToken', 'expiresAt', 'id', 'noPreview']);
+  expect(stored).not.toContain(link.split('.').pop()!);
+  await openSharedByMe(page);
+  const item = page.locator('#shared-by-me-list li');
+  await expect(item).toContainText('Copy is not available for links made earlier, for private documents');
+  await expect(item).not.toContainText('Короткая ссылка');
+  await expect(item.getByRole('button')).toHaveText(['Delete']);
+  await item.getByRole('button').click();
+  await expect(page.locator('#shared-by-me-status')).toHaveText('Short link deleted. It no longer opens.');
+  expect(api.store.rows.size).toBe(0);
+});
+
+test('Clear saved data and Clear local data erase keys and titles, and Delete still works (#568)', async ({ page, context }) => {
+  const api = await serveApi(context);
+  await openShare(page, 'first document');
+  const first = (await makeShortLink(page)).split('.').pop()!;
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await documentAction(page, '#new-draft');
+  await expect(page.locator('#editor')).toHaveValue('');
+  await page.locator('#draft-title').fill('Второй документ');
+  await page.locator('#editor').fill('second document');
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await page.locator('#share-open').click();
+  const second = (await makeShortLink(page)).split('.').pop()!;
+  await page.keyboard.press('Escape');
+
+  await documentAction(page, '#clear-document-data');
+  await page.getByRole('dialog', { name: 'Clear this document’s saved data?' }).getByRole('button', { name: 'Clear saved data', exact: true }).click();
+  await expect.poll(() => storedLinks(page)).not.toContain(second);
+  expect(await storedLinks(page)).not.toContain('Второй');
+  expect(await storedLinks(page)).toContain(first);
+  await openSharedByMe(page);
+  await expect(page.locator('#shared-by-me-list').getByRole('button', { name: 'Copy short link' })).toHaveCount(1);
+  await closeDocuments(page);
+
+  await openShortLinkSettings(page);
+  await page.locator('#clear-local-data').click();
+  const clear = page.getByRole('dialog', { name: 'Clear local data?' });
+  await expect(clear).toContainText('Short links you made stay online until they expire; you can still delete them, but no longer copy them, in Documents → Shared by me.');
+  await clear.getByRole('button', { name: 'Clear local data', exact: true }).click();
+  await expect(page.getByText('All local data was cleared', { exact: true })).toBeVisible();
+  const stored = await storedLinks(page);
+  expect(stored).not.toContain(first);
+  expect(stored).not.toContain('Короткая');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await openSharedByMe(page);
+  const buttons = page.locator('#shared-by-me-list').getByRole('button');
+  await expect(buttons).toHaveText(['Delete', 'Delete']);
+  await buttons.first().click();
+  await expect(buttons).toHaveCount(1);
+  await expect(buttons).toBeFocused();
+  await buttons.click();
+  await expect(page.locator('#shared-by-me-empty')).toBeVisible();
+  expect(api.store.rows.size).toBe(0);
+});
+
+test('a link made on the reading page is listed with its title (#568)', async ({ page, context }) => {
+  await serveApi(context);
+  await openShare(page, 'From a reader');
+  const full = await page.locator('#share-url').inputValue();
+  const reader = await context.newPage();
+  await reader.goto(full);
+  await reader.locator('#read-share').click();
+  await reader.locator('#share-short-toggle').click();
+  await expect(reader.locator('.share-short-manage')).toContainText('when remembering shared documents is off; those can only be deleted');
+  await reader.locator('#share-short-create').click();
+  await expect(reader.locator('#share-short-status')).toContainText('Short link ready');
+  await page.keyboard.press('Escape');
+  await openSharedByMe(page);
+  await expect(page.locator('#shared-by-me-list li strong')).toHaveText('Короткая ссылка');
+  await expect(page.locator('#shared-by-me-list').getByRole('button', { name: 'Copy short link' })).toBeVisible();
 });

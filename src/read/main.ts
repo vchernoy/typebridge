@@ -1,6 +1,7 @@
 import { openShareDialog } from '../ui/share-dialog';
 import { openedShortFor } from '../editor/short-link';
 import { readerShortLinkAccount } from './short-link-account';
+import { readerStorageAllowed } from '../editor/shared-library';
 import { captureInputs } from '../editor/input-snapshot';
 import { storedQuizState } from '../editor/quiz-state';
 import { prepareSharedInputs } from './shared-inputs';
@@ -149,6 +150,7 @@ shareButton.addEventListener('click', () => {
     editLocked: !shared.edit,
     openedShort: openedShortFor(sharePayloadFromHash(hash)),
     shortLinkAccount: () => shortLinkAccount,
+    keepShortLink: () => (readerStorageAllowed() ? {} : undefined),
     base: () => new URL('/', location.href).toString(), returnFocus: () => shareButton, current: () => generation === viewGeneration && hash === location.hash })
     .finally(() => { sharing = false; });
 });

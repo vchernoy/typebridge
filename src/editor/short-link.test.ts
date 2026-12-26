@@ -162,11 +162,83 @@ describe('short links', () => {
     expect(JSON.parse(map.get(CREATED_SHORT_LINKS_STORAGE)!)).toEqual([{ id: B, deleteToken: 'u', expiresAt: null, createdAt: 20 }]);
     rememberCreatedShortLink({ id: A, deleteToken: 'v', expiresAt: 100, createdAt: 30 }, storage);
     expect(listCreatedShortLinks(50, storage).map((item) => item.id)).toEqual([A, B]);
-    expect(listCreatedShortLinks(100, storage).map((item) => item.id)).toEqual([B]);
     forgetCreatedShortLink(B, storage);
     expect(listCreatedShortLinks(50, storage).map((item) => item.id)).toEqual([A]);
+    expect(listCreatedShortLinks(100, storage)).toEqual([]);
     map.set(CREATED_SHORT_LINKS_STORAGE, '{broken');
     expect(listCreatedShortLinks(0, storage)).toEqual([]);
+  });
+});
+
+describe('links kept in this browser to copy again (#568)', () => {
+  const memory = () => {
+    const map = new Map<string, string>();
+    return { map, getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => void map.set(key, value), removeItem: (key: string) => void map.delete(key) };
+  };
+  const link = (id: string, extra: object = {}) => ({
+    id, deleteToken: `token-${id}`, expiresAt: 100, createdAt: 1, noPreview: true as const, url: `${BASE}s/#${id}.${'k'.repeat(22)}`, title: `Title ${id}`, documentId: `doc-${id}`, ...extra,
+  });
+  const bare = (id: string) => ({ id, deleteToken: `token-${id}`, expiresAt: 100, createdAt: 1, noPreview: true });
+  const A = 'AAAAAAAAAA';
+  const B = 'BBBBBBBBBB';
+
+  it('erases an expired link, with its key, when the list is read', () => {
+    const storage = memory();
+    rememberCreatedShortLink(link(A), storage);
+    rememberCreatedShortLink(link(B, { expiresAt: 200 }), storage);
+    expect(listCreatedShortLinks(99, storage)).toHaveLength(2);
+    expect(storage.map.get(CREATED_SHORT_LINKS_STORAGE)).toContain(A);
+    expect(listCreatedShortLinks(100, storage).map((item) => item.id)).toEqual([B]);
+    expect(storage.map.get(CREATED_SHORT_LINKS_STORAGE)).not.toContain(A);
+    // A browser that refuses the write still hides the expired link.
+    const full = { getItem: storage.getItem, setItem: () => { throw new DOMException('denied', 'QuotaExceededError'); } };
+    expect(listCreatedShortLinks(200, full)).toEqual([]);
+  });
+
+  it('clears the link, title and document id, and keeps what Delete needs', async () => {
+    const { clearCreatedShortLinkText } = await import('./short-link');
+    const storage = memory();
+    rememberCreatedShortLink(link(A), storage);
+    rememberCreatedShortLink(link(B, { noPreview: undefined, previewTitle: 'Public title', expiresAt: null, expiryUnconfirmed: true }), storage);
+    clearCreatedShortLinkText(storage, `doc-${A}`);
+    expect(listCreatedShortLinks(2, storage).find((item) => item.id === A)).toEqual(bare(A));
+    expect(listCreatedShortLinks(2, storage).find((item) => item.id === B)).toMatchObject({ title: `Title ${B}`, documentId: `doc-${B}`, previewTitle: 'Public title' });
+    clearCreatedShortLinkText(storage);
+    expect(listCreatedShortLinks(2, storage)).toEqual([bare(A), { id: B, deleteToken: `token-${B}`, expiresAt: null, createdAt: 1, expiryUnconfirmed: true, previewTitle: '' }]);
+    expect(storage.map.get(CREATED_SHORT_LINKS_STORAGE)).not.toMatch(/kkk|itle [AB]|Public|doc-/);
+  });
+
+  it('does not put a cleared link back when its expiry is kept later', async () => {
+    const { clearCreatedShortLinkText } = await import('./short-link');
+    const storage = memory();
+    rememberCreatedShortLink(link(A), storage);
+    clearCreatedShortLinkText(storage);
+    rememberCreatedShortLink(link(A, { expiresAt: 500 }), storage);
+    expect(listCreatedShortLinks(2, storage)).toEqual([{ ...bare(A), expiresAt: 500 }]);
+  });
+
+  it('keeps the delete token without the link when storage is nearly full', () => {
+    const storage = memory();
+    const limited = { ...storage, setItem: (key: string, value: string) => { if (value.length > 400) throw new DOMException('full', 'QuotaExceededError'); storage.setItem(key, value); } };
+    expect(rememberCreatedShortLink(link(A, { title: 'long '.repeat(100) }), limited)).toBe(true);
+    expect(listCreatedShortLinks(2, limited)).toEqual([bare(A)]);
+    // The next link still fits whole, and does not disturb the first.
+    expect(rememberCreatedShortLink(link(B), limited)).toBe(true);
+    expect(listCreatedShortLinks(2, limited)).toHaveLength(2);
+    expect(listCreatedShortLinks(2, limited).find((item) => item.id === B)).toEqual(link(B));
+    // Without room for the token itself, nothing is claimed.
+    const full = { ...storage, setItem: () => { throw new DOMException('full', 'QuotaExceededError'); } };
+    expect(rememberCreatedShortLink(link('CCCCCCCCCC'), full)).toBe(false);
+  });
+
+  it('removes a list it cannot read, and reports a refused clear', async () => {
+    const { clearCreatedShortLinkText } = await import('./short-link');
+    const storage = memory();
+    storage.setItem(CREATED_SHORT_LINKS_STORAGE, `[{"url":"${BASE}s/#cut`);
+    clearCreatedShortLinkText(storage);
+    expect(storage.map.has(CREATED_SHORT_LINKS_STORAGE)).toBe(false);
+    rememberCreatedShortLink(link(A), storage);
+    expect(() => clearCreatedShortLinkText({ ...storage, setItem: () => { throw new Error('denied'); } })).toThrow('denied');
   });
 });
 

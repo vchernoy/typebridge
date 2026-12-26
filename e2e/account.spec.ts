@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { dialog, group, ORIGIN, serveAccount, setUp, signIn, unlockWithCode } from './account-helpers';
 import { openSettings } from './settings-helpers';
+import { unwrapMasterKey, wrapMasterKey, type WrappedMasterKey } from '../src/account/keys';
 
 // Settings → Account (#435): sign in, set up encryption, lock and unlock.
 test.use({ serviceWorkers: 'block' });
@@ -83,21 +84,23 @@ test('locks as soon as the page wakes after a sleep longer than an hour (#620)',
   await expect(group(page).locator('#account-summary')).toHaveText('Signed in. Encryption is locked on this page.');
 });
 
-test('adds, uses and removes a passphrase, and replaces the recovery code', async ({ page, context }) => {
-  await serveAccount(context);
+test('offers no new passphrase, still unlocks with an older one and removes it, and replaces the recovery code', async ({ page, context }) => {
+  const { server } = await serveAccount(context);
   await signIn(page);
   const oldCode = await setUp(page);
+  const passphraseButtons = group(page).getByRole('button', { name: /passphrase/i });
+  await expect(group(page).getByRole('button', { name: 'New recovery code…' })).toBeVisible();
+  await expect(passphraseButtons).toHaveCount(0);
 
-  await group(page).getByRole('button', { name: 'Add a passphrase…' }).click();
-  const add = dialog(page, 'Add a passphrase');
-  await add.getByLabel('New passphrase').fill('short');
-  await add.getByLabel('Repeat passphrase').fill('short');
-  await add.getByRole('button', { name: 'Save passphrase' }).click();
-  await expect(dialog(page, 'Add a passphrase').getByRole('alert')).toHaveText('Use at least 12 characters.');
-  await dialog(page, 'Add a passphrase').getByLabel('New passphrase').fill('correct horse battery staple');
-  await dialog(page, 'Add a passphrase').getByLabel('Repeat passphrase').fill('correct horse battery staple');
-  await dialog(page, 'Add a passphrase').getByRole('button', { name: 'Save passphrase' }).click();
+  // A passphrase set by an earlier version of the app, before it stopped offering one (#448).
+  const [stored] = await server.store.keys('user_a');
+  const masterKey = await unwrapMasterKey(JSON.parse(stored!.wrapped) as WrappedMasterKey, oldCode);
+  const wrapped = await wrapMasterKey(masterKey, 'passphrase', 'correct horse battery staple');
+  await server.store.putKey('user_a', 'passphrase', stored!.key_id, JSON.stringify(wrapped), 0, Date.now());
+  await signIn(page);
+  await unlockWithCode(page, oldCode);
   await expect(group(page).locator('#account-summary')).toHaveText(/Unlock methods: (Recovery code, Passphrase|Passphrase, Recovery code)\./);
+  await expect(passphraseButtons).toHaveText(['Remove passphrase…']);
 
   await group(page).getByRole('button', { name: 'New recovery code…' }).click();
   const fresh = dialog(page, 'New recovery code');
@@ -119,8 +122,12 @@ test('adds, uses and removes a passphrase, and replaces the recovery code', asyn
   await expect(group(page).locator('#account-summary')).toContainText('Unlocked on this page.');
 
   await group(page).getByRole('button', { name: 'Remove passphrase…' }).click();
-  await dialog(page, 'Remove passphrase?').getByRole('button', { name: 'Remove' }).click();
+  const removal = dialog(page, 'Remove passphrase?');
+  await expect(removal).toContainText('You cannot add a passphrase again.');
+  await expect(removal).toContainText('make sure you have your recovery code; if not, choose New recovery code… first.');
+  await removal.getByRole('button', { name: 'Remove' }).click();
   await expect(group(page).locator('#account-summary')).toHaveText('Unlocked on this page. Unlock methods: Recovery code.');
+  await expect(passphraseButtons).toHaveCount(0);
 
   await group(page).getByRole('button', { name: 'Sign out' }).click();
   await expect(group(page).locator('#account-summary')).toHaveText('Not signed in.');
@@ -182,7 +189,7 @@ test('a passkey without PRF is refused and nothing is stored', async ({ page, co
   await signIn(page, `${origin}/editor.html`);
   await setUp(page);
   await group(page).getByRole('button', { name: 'Add a passkey' }).click();
-  await expect(group(page).locator('#account-status')).toHaveText('This passkey or browser cannot unlock encryption. Use the recovery code or a passphrase instead. No passkey was added.');
+  await expect(group(page).locator('#account-status')).toHaveText('This passkey or browser cannot unlock encryption. Use the recovery code instead. No passkey was added.');
   expect((await server.store.keys('user_a')).map((key) => key.method)).toEqual(['recovery-code']);
 });
 

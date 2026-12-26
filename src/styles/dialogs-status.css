@@ -96,6 +96,18 @@
 .recovery-panel:empty {
   display: none;
 }
+/* Export… → Copy for ActivePress (#508). */
+.activepress-warning {
+  padding: 10px 12px;
+  border: 1px solid var(--warning);
+  border-radius: 8px;
+}
+.activepress-block {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
 /* Documents → Share link… (#39). */
 /* One link, two kinds (#481): Full link or Short link, in one row. */
 .share-kind {

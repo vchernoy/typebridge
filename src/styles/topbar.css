@@ -451,8 +451,8 @@
   text-transform: uppercase;
   color: var(--muted);
 }
-/* Shared with me keeps its own 44 px controls inside the Shared group. */
-.doc-actions button:where(:not(#shared-library *)),
+/* The shared lists keep their own 44 px controls inside the Shared group. */
+.doc-actions button:where(:not(#doc-group-shared details *)),
 .doc-format {
   display: flex;
   align-items: center;
@@ -466,10 +466,10 @@
   font: inherit;
   text-align: left;
 }
-.doc-actions button:where(:not(#shared-library *)):hover:not(:disabled) {
+.doc-actions button:where(:not(#doc-group-shared details *)):hover:not(:disabled) {
   background: var(--button-background);
 }
-.doc-actions button:where(:not(#shared-library *)):focus-visible {
+.doc-actions button:where(:not(#doc-group-shared details *)):focus-visible {
   outline-offset: -3px;
 }
 .doc-format {
@@ -520,7 +520,7 @@
   color: var(--muted);
 }
 @media (forced-colors: active) {
-  .doc-actions button:where(:not(#shared-library *)):hover:not(:disabled) {
+  .doc-actions button:where(:not(#doc-group-shared details *)):hover:not(:disabled) {
     outline: 1px solid Highlight;
   }
   .doc-danger {
@@ -574,13 +574,13 @@
   }
 }
 
-#shared-library > ul {
+:is(#shared-library, #shared-by-me) > ul {
   max-height: 12rem;
   overflow: auto;
   padding-left: 0;
   list-style: none;
 }
-#shared-library li {
+:is(#shared-library, #shared-by-me) li {
   display: block;
   min-width: 0;
   border-top: 1px solid var(--control-border);
@@ -590,7 +590,7 @@
   list-style: none;
   padding-left: 12px;
 }
-#shared-library summary {
+:is(#shared-library, #shared-by-me) summary {
   min-height: 44px;
   padding-block: 10px;
   box-sizing: border-box;
@@ -600,7 +600,7 @@
 #shared-library summary small {
   display: block;
 }
-#shared-library .shared-description {
+:is(#shared-library, #shared-by-me) .shared-description {
   margin-block: 4px;
   overflow-wrap: anywhere;
 }
@@ -611,11 +611,11 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-#shared-library button {
+:is(#shared-library, #shared-by-me) button {
   flex-shrink: 0;
 }
 #shared-search,
-#shared-library .shared-original-link {
+:is(#shared-library, #shared-by-me) .shared-original-link {
   min-height: 44px;
   padding: 8px;
   border: 1px solid var(--control-border);
@@ -627,11 +627,33 @@
   min-width: 0;
   box-sizing: border-box;
 }
-/* Shared with me sits in the Shared group as one row until opened (#459); it keeps its 44 px target. */
-#shared-library > summary {
+#shared-by-me > p {
+  margin-block: 4px;
+  padding-inline: 10px;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+/* Not display: none, which would keep the status from being announced. */
+#shared-by-me > p:empty {
+  margin: 0;
+}
+#shared-by-me > ul {
+  margin: 0;
+  padding-inline: 10px;
+}
+#shared-by-me li strong {
+  display: block;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+#shared-by-me li button {
+  margin-inline-end: 6px;
+}
+/* The shared lists sit in the Shared group as one row each until opened (#459); they keep their 44 px target. */
+:is(#shared-library, #shared-by-me) > summary {
   padding-inline: 10px;
   border-radius: 6px;
 }
-#shared-library > summary:hover {
+:is(#shared-library, #shared-by-me) > summary:hover {
   background: var(--button-background);
 }

@@ -101,7 +101,17 @@ When the short-link API is configured (`VITE_SHORT_LINK_API` at build time), the
 - **Expiry.** The sender chooses 1, 3 or 7 days (default 3). These choices must match the server's `FREE_EXPIRY_DAYS`.
   - **Owner key.** In **Settings → Short links → Owner key**, the owner of the site can save a key in this browser (localStorage `typebridge.shortLinkOwnerKey.v1`). The key adds **Never**, is sent only as `Authorization: Bearer` to the API, and is never put in a link. A wrong key is reported.
   - **Signed in on the owner plan** ([#435](https://github.com/vchernoy/typebridge/issues/435)). In builds with accounts, choosing Short link while signed in asks the API once which expiries the account's plan allows; the owner plan adds **Never** without an owner key. The session token is sent only with an expiry beyond the free ones, so free links stay anonymous; a saved owner key is used instead when there is one. If the sign-in has ended, the dialog says so.
-- **Deleting.** After creating a link, the small **Delete this link** action under it removes it from the server. Every link made in this browser and not yet expired is also listed in **Settings → Short links**, each with its own Delete button, including after the dialog was closed or an option changed; the Short link panel says where to find them. Links made in an editor window appear in the host page's Settings too. The list comes from localStorage `typebridge.shortLinks.v1`, which keeps the id, delete token, creation time and expiry, and the title of a link's [public preview](#opt-in-preview-with-the-documents-title-514) or that it has none: no text, no other title and no key. When the browser blocks site storage, a link can be deleted only while its dialog stays open, and the dialog says so. Changing a reader option withdraws the made link from the field above, because it no longer matches the long link.
+- **Deleting.** After creating a link, the small **Delete this link** action under it removes it from the server. Every link made in this browser and not yet expired is also listed in **Documents → Shared by me** ([below](#shared-by-me-568)), including after the dialog was closed or an option changed; the Short link panel says where to find them. When the browser blocks site storage, a link can be deleted only while its dialog stays open, and the dialog says so. Changing a reader option withdraws the made link from the field above, because it no longer matches the long link.
+
+### Shared by me (#568)
+
+**Documents → Shared → Shared by me** lists the short links made in this browser, newest first, until they expire: title, creation time and expiry, with **Copy** and **Delete**. It reads localStorage `typebridge.shortLinks.v1`, so every editor window and the reading page add to one list. If clipboard access fails, the link is shown selected for manual copying.
+
+- **What is kept.** For each link: the id, delete token, creation time and expiry, the title of its [public preview](#opt-in-preview-with-the-documents-title-514) or that it has none, and since #568 also the whole link **with its key**, the document's title and its local id. This stays in this browser: the server still never gets the key. An old shared version can therefore outlive the document here, until the link expires or is deleted.
+- **Private.** For a private document, in Private session, and on the reading page also when remembering shared documents is off, none of the link, titles and document id is kept. Such a link offers only Delete (and Remove preview when it has one). The same happens when the document becomes private, or another one is opened in its window, before the upload ends, and when browser storage is too full for the link and title.
+- **Clearing.** Clear local data removes the links, titles and document ids of the whole list; Clear saved data, or deleting the saved copy when a document goes private, does so for that document's links. The id and delete token stay, so Delete still works. Deleting a document keeps its links in the list.
+- **Expired** records are erased from storage when the list is read, which happens when an editor window starts and when Documents opens.
+- **Links made earlier**, private ones and cleared ones show their id and "Copy is not available for links made earlier, for private documents, after saved data was cleared, or when browser storage was full."
 
 ## Embedding
 
@@ -181,7 +191,7 @@ by default they use the API's origin. Re-sharing from a page opened through `/p/
 form of the link.
 
 **Always deletable.** A preview link is offered only where this browser can keep the link's delete
-token. Settings → Short links lists the link, and it can be deleted from there. Where site data is
+token. Documents → Shared by me lists the link, and it can be deleted from there. Where site data is
 blocked, the checkbox is disabled with an explanation. If keeping the token still fails when the
 link is made, or the dialog moves on before the link is handed out, TypeBridge deletes the link at
 once. If that delete fails too (offline), the dialog says so and TypeBridge keeps trying while the
@@ -195,11 +205,11 @@ marked unconfirmed), and the extension is asked for only if that write succeeds.
 listed whatever becomes of the request. After the server confirms, the record gets the real expiry.
 If the server refuses, the link keeps its one day, the record goes back to it, and the dialog says
 so. If no answer arrives (the reply may be lost after the server applied it), the record stays
-unconfirmed, Settings shows "Expiry not confirmed", and the dialog does not claim one day. Deleting
+unconfirmed, Shared by me shows "Expiry not confirmed", and the dialog does not claim one day. Deleting
 a listed link that the server no longer has (it expired, or was deleted elsewhere; the server
 answers 403 `forbidden` to the token it issued) removes it from the list instead of failing forever.
 
-**Removing the preview, keeping the link.** Settings → Short links shows such a link as `…/p/<id>`
+**Removing the preview, keeping the link.** Documents → Shared by me shows such a link as `…/p/<id>`
 with its public title and a **Remove preview** button beside Delete. It calls
 `DELETE /api/v1/s/<id>/preview` with the link's delete token. The server clears the title and
 description and deletes the card image. The posted `/p/<id>#<key>` address still opens the document,

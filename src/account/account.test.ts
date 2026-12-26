@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
 import { Account, AccountLockedError, checkIdleOnWake, IDLE_LOCK_MS } from './account';
 import { accountDocuments } from './documents';
-import { WrongKeyError } from './keys';
-import { AlreadySetUpError } from './session';
+import { generateRecoveryCode, WrongKeyError } from './keys';
+import { AlreadySetUpError, setUnlockMethod } from './session';
 import { createSignIn, type SignInProvider } from './sign-in';
 import { createShortLink } from '../editor/short-link';
 import { encodeSharePayload } from '../editor/share-link';
@@ -18,6 +18,12 @@ function signInAs(user: string): SignInProvider {
     signIn: async () => ((token = await testToken(user, NOW)), true),
     signOut: async () => void (token = null),
   };
+}
+
+/** A passphrase as earlier versions of the app could set it; the app no longer offers one (#448). */
+async function addOldPassphrase(account: Account, passphrase: string): Promise<void> {
+  await setUnlockMethod(account.client, account.unlocked!, 'passphrase', passphrase);
+  await account.refresh();
 }
 
 describe('page account (#435)', () => {
@@ -140,7 +146,7 @@ describe('page account (#435)', () => {
     expect(account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
     expect(account.unlocked?.keyId).toBe(pending.keyId);
 
-    await account.setPassphrase('correct horse battery staple');
+    await addOldPassphrase(account, 'correct horse battery staple');
     expect(account.state.kind === 'unlocked' && account.state.methods.sort()).toEqual(['passphrase', 'recovery-code']);
     account.lock();
     expect(account.state.kind).toBe('locked');
@@ -262,7 +268,7 @@ describe('locking after an hour without account use (#448)', () => {
     expect(seen).toEqual([{ kind: 'locked', methods: ['recovery-code'], idle: true }]);
     expect(account.unlocked).toBeNull();
     expect(await docs.save('local-1', content)).toEqual({ ok: false, reason: 'locked' });
-    await expect(account.setPassphrase('correct horse battery staple')).rejects.toBeInstanceOf(AccountLockedError);
+    await expect(account.replaceRecoveryCode(generateRecoveryCode())).rejects.toBeInstanceOf(AccountLockedError);
     await expect(account.removeMethod('recovery-code')).rejects.toBeInstanceOf(AccountLockedError);
 
     await account.unlock('recovery-code', recoveryCode);
@@ -275,11 +281,12 @@ describe('locking after an hour without account use (#448)', () => {
 
   it('starts the hour again on save, list, open and a changed unlock method, not on a look at the state', async () => {
     const { account, docs } = await unlockedAccount();
+    await addOldPassphrase(account, 'correct horse battery staple');
     const uses = [
       () => docs.save('local-1', content),
       () => docs.list(),
       () => docs.open('local-1'),
-      () => account.setPassphrase('correct horse battery staple'),
+      () => account.replaceRecoveryCode(generateRecoveryCode()),
       () => account.removeMethod('passphrase'),
     ];
     for (const use of uses) {

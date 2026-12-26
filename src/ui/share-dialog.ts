@@ -27,6 +27,8 @@ export type ShareDialogDeps = {
   base: () => string;
   /** The signed-in account's short-link allowance (#435), in builds with accounts. */
   shortLinkAccount?: () => ShortLinkAccountApi | null;
+  /** Whether this browser may keep a short link made here and its title, and for which document (#568). */
+  keepShortLink?: () => { documentId?: string } | undefined;
   /** Ties a field for document language to the page's typing mode, where the page has one (#632). */
   followTyping?: (field: HTMLInputElement) => void;
   returnFocus: () => HTMLElement;
@@ -303,6 +305,10 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     base: deps.base,
     account: deps.shortLinkAccount,
     title: () => deps.surface().title,
+    keep: () => {
+      const kept = deps.keepShortLink?.();
+      return kept && { title, ...kept };
+    },
     followTyping: deps.followTyping,
     requestSignIn: (run) => {
       // Clerk uses the same confirmation queue. Release Share before opening its prompts.

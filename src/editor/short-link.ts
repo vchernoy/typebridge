@@ -18,7 +18,7 @@ const ID_PATTERN = /^[0-9A-Za-z]{10}$/;
 const KEY_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 /** localStorage key for the site owner's key (the owner may make links that never expire). */
 export const OWNER_KEY_STORAGE = 'typebridge.shortLinkOwnerKey.v1';
-/** localStorage key for the delete tokens of short links made in this browser. */
+/** localStorage key for the short links made in this browser: delete tokens and, unless private, the links themselves. */
 export const CREATED_SHORT_LINKS_STORAGE = 'typebridge.shortLinks.v1';
 
 /** Expiry choices for everyone, in days; must match FREE_EXPIRY_DAYS on the server. */
@@ -314,7 +314,7 @@ async function deleteShortLinkStatus(id: string, deleteToken: string, options: {
 }
 
 /**
- * Deletes a short link listed in Settings → Short links (#521 review): 'gone' when the server no
+ * Deletes a short link listed in Documents → Shared by me (#521 review): 'gone' when the server no
  * longer has it (it expired and was cleaned up, or was deleted elsewhere). The token is the one the
  * server issued for this id, so its 403 'forbidden' can only mean the id is unknown now. A listed
  * record whose expiry could not be confirmed may outlive its link, and Delete must not fail forever.
@@ -406,7 +406,7 @@ export async function retryPendingDiscards(fetchImpl: Fetch = fetch): Promise<nu
 
 /**
  * Whether this browser can keep the delete tokens of links made here (#521): a public preview is
- * offered only then, so its link can always be deleted later from Settings → Short links.
+ * offered only then, so its link can always be deleted later from Documents → Shared by me.
  */
 export function canKeepCreatedShortLinks(storage?: Pick<Storage, 'getItem' | 'setItem'>): boolean {
   try {
@@ -453,10 +453,17 @@ export function writeOwnerKey(value: string, storage?: Pick<Storage, 'setItem' |
  * `expiryUnconfirmed`: the link's expiry was being extended and the outcome is not known (#521
  * review). Such a record keeps `expiresAt: null`, so it stays listed and is never pruned while the
  * link might still exist.
- * `previewTitle`: the title of its public preview (#514). `noPreview`: it has none. A record with
- * neither was made before these were kept, so the link may have a preview (#622).
+ * `previewTitle`: the title of its public preview (#514), or '' when it has one whose title is not
+ * kept. `noPreview`: it has none. A record with neither was made before these were kept, so the link
+ * may have a preview (#622).
+ * `url` (with the key), `title` and `documentId` let the link be copied again (#568). They stay in
+ * this browser, and are absent for private documents, for links made before they were kept, after
+ * local or saved data was cleared, and when storage was too full for them.
  */
-export type CreatedShortLink = { id: string; deleteToken: string; expiresAt: number | null; createdAt: number; expiryUnconfirmed?: true; previewTitle?: string; noPreview?: true };
+export type CreatedShortLink = {
+  id: string; deleteToken: string; expiresAt: number | null; createdAt: number; expiryUnconfirmed?: true; previewTitle?: string; noPreview?: true;
+  url?: string; title?: string; documentId?: string;
+};
 
 function isRecord(item: unknown): item is CreatedShortLink {
   if (!item || typeof item !== 'object') return false;
@@ -465,31 +472,75 @@ function isRecord(item: unknown): item is CreatedShortLink {
     && (record.expiresAt === null || typeof record.expiresAt === 'number') && typeof record.createdAt === 'number'
     && (record.expiryUnconfirmed === undefined || record.expiryUnconfirmed === true)
     && (record.previewTitle === undefined || typeof record.previewTitle === 'string')
-    && (record.noPreview === undefined || record.noPreview === true);
+    && (record.noPreview === undefined || record.noPreview === true)
+    && [record.url, record.title, record.documentId].every((text) => text === undefined || typeof text === 'string');
 }
 
-/** Short links made in this browser that have not expired by `now`, newest first. No key is stored, and no text but a public preview's title. */
-export function listCreatedShortLinks(now = Date.now(), storage?: Pick<Storage, 'getItem'>): CreatedShortLink[] {
+/** The record without anything the document can be opened or recognized by; the link can still be deleted. */
+function withoutLink({ id, deleteToken, expiresAt, createdAt, expiryUnconfirmed, previewTitle, noPreview }: CreatedShortLink): CreatedShortLink {
+  return {
+    id, deleteToken, expiresAt, createdAt,
+    ...(expiryUnconfirmed ? { expiryUnconfirmed } : {}), ...(previewTitle === undefined ? {} : { previewTitle: '' }), ...(noPreview ? { noPreview } : {}),
+  };
+}
+
+/**
+ * Short links made in this browser that have not expired by `now`, newest first. Reading the list
+ * erases the expired ones from storage (#568).
+ */
+export function listCreatedShortLinks(now = Date.now(), storage?: Pick<Storage, 'getItem' | 'setItem'>): CreatedShortLink[] {
   try {
-    const raw = (storage ?? siteStorage())?.getItem(CREATED_SHORT_LINKS_STORAGE);
-    const list: unknown = raw ? JSON.parse(raw) : [];
-    return (Array.isArray(list) ? list : []).filter(isRecord).filter((item) => item.expiresAt === null || item.expiresAt > now).sort((a, b) => b.createdAt - a.createdAt);
+    const target = storage ?? siteStorage();
+    const raw = target?.getItem(CREATED_SHORT_LINKS_STORAGE);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    const list: unknown[] = Array.isArray(parsed) ? parsed : [];
+    const current = list.filter((item) => !isRecord(item) || item.expiresAt === null || item.expiresAt > now);
+    if (current.length < list.length) {
+      try { target?.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify(current)); } catch { /* Erased on a later read. */ }
+    }
+    return current.filter(isRecord).sort((a, b) => b.createdAt - a.createdAt);
   } catch {
     return [];
   }
 }
 
-/** Keeps the delete token of a link made here, so it can be deleted later. */
+/**
+ * Keeps the delete token of a link made here, so it can be deleted later, and the link itself when
+ * the record has it. A record kept again after its link was cleared stays without it. When storage
+ * is too full for the link and title, the record is kept without them, so that Delete still works.
+ */
 export function rememberCreatedShortLink(record: CreatedShortLink, storage?: Pick<Storage, 'getItem' | 'setItem'>): boolean {
   try {
     const target = storage ?? siteStorage();
     if (!target) return false;
-    const kept = listCreatedShortLinks(record.createdAt, target).filter((item) => item.id !== record.id);
-    target.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify([...kept, record]));
+    const listed = listCreatedShortLinks(record.createdAt, target);
+    const cleared = listed.some((item) => item.id === record.id && item.url === undefined);
+    const keep = (item: CreatedShortLink): void => target.setItem(CREATED_SHORT_LINKS_STORAGE, JSON.stringify([...listed.filter((other) => other.id !== record.id), item]));
+    if (cleared || record.url === undefined) keep(cleared ? withoutLink(record) : record);
+    else try { keep(record); } catch { keep(withoutLink(record)); }
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Clear local data, or with `documentId` Clear saved data: erases the links, their keys and titles
+ * and keeps what Delete needs (#568). Throws when storage refuses, so the clear is reported as
+ * incomplete. A list that cannot be read is removed: nothing in it could be shown or deleted.
+ */
+export function clearCreatedShortLinkText(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, documentId?: string): void {
+  const raw = storage.getItem(CREATED_SHORT_LINKS_STORAGE);
+  if (raw === null) return;
+  let list: unknown;
+  try { list = JSON.parse(raw); } catch { /* Removed below. */ }
+  if (!Array.isArray(list)) { storage.removeItem(CREATED_SHORT_LINKS_STORAGE); return; }
+  const kept = list.flatMap((item: unknown) => {
+    if (!isRecord(item)) return documentId === undefined ? [] : [item];
+    return documentId === undefined || item.documentId === documentId ? [withoutLink(item)] : [item];
+  });
+  const value = JSON.stringify(kept);
+  if (value !== raw) storage.setItem(CREATED_SHORT_LINKS_STORAGE, value);
 }
 
 export function forgetCreatedShortLink(id: string, storage?: Pick<Storage, 'getItem' | 'setItem'>): void {

@@ -8,7 +8,7 @@ const WORK_MS = 3_500;
 /** Each job has its own cancellable worker; the browser may cache its downloaded module.
  * No synchronous fallback. A newer revision, mode transition or pagehide retires the job.
  */
-export function createEditDiagnostics(onReply: (reply: Exclude<DiagnosticReply, { kind: 'ready' }>) => void) {
+export function createEditDiagnostics(onReply: (reply: Exclude<DiagnosticReply, { kind: 'ready' }>) => void, debounceMs = DEBOUNCE_MS) {
   let worker: Worker | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   function stop(): void {
@@ -48,7 +48,7 @@ export function createEditDiagnostics(onReply: (reply: Exclude<DiagnosticReply, 
         } else if (ready && data.kind === 'result') finish(data);
         else unavailable();
       });
-    }, DEBOUNCE_MS);
+    }, debounceMs);
   }
   return { check, stop };
 }

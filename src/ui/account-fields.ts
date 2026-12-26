@@ -23,7 +23,7 @@ export function submitOnEnter(input: HTMLInputElement): void {
 }
 
 export function field(id: string, label: string, type: 'text' | 'password', hint?: string): { input: HTMLInputElement; nodes: Node[] } {
-  const input = el('input', { id, type, autocomplete: type === 'password' ? 'new-password' : 'off', spellcheck: false });
+  const input = el('input', { id, type, autocomplete: type === 'password' ? 'current-password' : 'off', spellcheck: false });
   submitOnEnter(input);
   const nodes: Node[] = [el('label', { htmlFor: id, textContent: label }), input];
   if (hint) {
