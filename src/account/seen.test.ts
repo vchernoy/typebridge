@@ -136,6 +136,26 @@ describe('newest revisions seen (#446)', () => {
     expect(await listed(docs)).toEqual([{ id: 'local-1', revision: 2, stale: { seen: 2, deleted: true } }]);
   });
 
+  it('still warns about that newer revision when the delete here got no answer', async () => {
+    const server = accountTestServer({ now: NOW });
+    let offline = false;
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (offline && init?.method === 'DELETE') throw new TypeError('offline');
+      return server.fetch(input, init);
+    }) as typeof globalThis.fetch;
+    const { docs, keyId, recoveryCode } = await device({ fetch });
+    const phone = await device(server, recoveryCode);
+    await docs.save('local-1', doc('first'));
+    await docs.save('local-1', doc('second'));
+    const restore = server.backUp();
+    expect(await phone.docs.delete('local-1', 2, keyId)).toEqual({ ok: true });
+    offline = true;
+    expect(await docs.delete('local-1', 1, keyId)).toMatchObject({ ok: false });
+    expect(await listed(docs)).toEqual([]);
+    restore();
+    expect(await listed(docs)).toEqual([{ id: 'local-1', revision: 2, stale: { seen: 2, deleted: true } }]);
+  });
+
   it('does not call a document deleted when it was made again before the answer to the delete came', async () => {
     const server = accountTestServer({ now: NOW });
     let hold: Promise<void> | null = null;

@@ -203,7 +203,7 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         const revisions = new Map(listed.docs.map(({ id, revision }) => [id, revision]));
         unanswered = unanswered.filter(({ accountId, revision, key }) => {
           if (key !== unlocked.keyId) return true;
-          if (!revisions.has(accountId)) markDeleted(accountId, revision, key, marks);
+          if (!revisions.has(accountId)) markDeleted(accountId, revision, key, marks, Math.max(revision, newestSeen(marks[accountId])));
           return revisions.get(accountId) === revision; // Still there: the delete may yet land.
         });
         seen.saw(unlocked.keyId, listed.docs);
