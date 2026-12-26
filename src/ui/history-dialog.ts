@@ -95,8 +95,11 @@ function showHistory(shown: Shown, versions: readonly VersionInfo[], read: (revi
       const select = async (info: VersionInfo, pause = 0): Promise<void> => {
         const current = ++request;
         selected = undefined; open.disabled = true;
-        if (pause) await new Promise(done => setTimeout(done, pause));
-        if (current !== request || !dialog.isConnected) return;
+        // The first version is chosen before the dialog is in the page, so look only after a pause.
+        if (pause) {
+          await new Promise(done => setTimeout(done, pause));
+          if (current !== request || !dialog.isConnected) return;
+        }
         const version = await read(info.revision).catch(() => undefined);
         if (current !== request || !dialog.isConnected) return;
         text.hidden = !version;
