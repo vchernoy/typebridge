@@ -22,7 +22,7 @@ test('actions are grouped under headings with the danger zone last', async ({ pa
   await expect(create).toHaveClass(/doc-primary/);
   expect(Math.abs((await top(page, '#new-draft')) - (await top(page, '#doc-search')))).toBeLessThanOrEqual(4);
   const groups = [
-    ['This document', ['#rename-draft', '#document-format', '#open-comparison', '#account-save']],
+    ['This document', ['#rename-draft', '#document-format', '#open-comparison', '#open-history', '#account-save']],
     ['New from…', ['#new-from-template', '#import-draft']],
     ['Account & shared', ['#account-open', '#shared-library']],
     ['Danger zone', ['#clear-document-data', '#delete-draft']],

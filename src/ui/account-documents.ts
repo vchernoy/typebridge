@@ -247,6 +247,11 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
       if (!listed.ok) return deps.announce(notice || LIST_PROBLEMS[listed.reason]);
       const usage = listed.quotaBytes === null ? `${formatBytes(listed.usedBytes)} used.` : `${formatBytes(listed.usedBytes)} of ${formatBytes(listed.quotaBytes)} used.`;
       const docs = [...listed.docs].sort((a, b) => b.updatedAt - a.updatedAt);
+      // Leaving may ask its own question while the list loads; the list would cover it.
+      if (document.querySelector('.confirm-backdrop')) {
+        if (notice) deps.announce(notice);
+        return;
+      }
       const chosen = await chooseAccountDocument(docs, usage, opener, notice, focus);
       if (!chosen) return;
       const { doc, control } = chosen;

@@ -8,7 +8,7 @@
  */
 import type { StoredDraft } from '../editor/indexeddb';
 import { clearRecovery, type RecoverySnapshot } from '../editor/recovery';
-import { askConfirmChoice } from '../ui/confirm-dialog';
+import { askConfirmChoice, type ConfirmChoiceOptions } from '../ui/confirm-dialog';
 import type { EditorState } from './editor-state';
 import { sameContent } from './reload-backup';
 import type { SaveResult } from './saver';
@@ -41,6 +41,15 @@ export type LeaveGuardDeps = {
   /** Undo freezeForDiscard when the leave aborts after cleanup. */
   unfreezeAfterDiscard: () => void;
 };
+
+/**
+ * The host's × and Reload stay usable while this window shows a modal dialog (History, the
+ * template chooser). The question would open beneath it, so close the dialog first, as Escape does.
+ */
+function askToLeave(options: ConfirmChoiceOptions): Promise<boolean> {
+  for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) dialog.close();
+  return askConfirmChoice(options);
+}
 
 export function createLeaveGuards(state: EditorState, deps: LeaveGuardDeps) {
   if (!deps.viewMode) window.addEventListener('pagehide', () => {
@@ -115,7 +124,7 @@ export function createLeaveGuards(state: EditorState, deps: LeaveGuardDeps) {
     title: string; message: string; confirmLabel: string;
   }): Promise<boolean> {
     const contentAtPrompt = deps.workspace.contentRevision();
-    const discard = await askConfirmChoice({
+    const discard = await askToLeave({
       ...prompt,
       cancelLabel: 'Keep editing',
       returnFocus: updateReloadReturnFocus(),
@@ -146,7 +155,7 @@ export function createLeaveGuards(state: EditorState, deps: LeaveGuardDeps) {
         return discarded;
       }
       // Update-reload: consent only — change-log/journal clear is #255.
-      const discard = await askConfirmChoice({
+      const discard = await askToLeave({
         title: 'Reload without saving?',
         message: 'Autosave is off. Text and title changes will be lost. Copy or export them first if you want to keep them.',
         confirmLabel: 'Discard changes and reload',
