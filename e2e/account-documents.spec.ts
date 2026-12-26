@@ -14,6 +14,12 @@ async function write(page: Page, title: string, text: string): Promise<void> {
   await page.locator('#editor').fill(text);
 }
 
+/** Until the last document is saved, its fields stay editable: text typed too early is still its own. */
+async function newDocument(page: Page): Promise<void> {
+  await documentAction(page, '#new-draft');
+  await expect(page.locator('#editor')).toHaveValue('');
+}
+
 test('saves to the account, opens on another device, and asks before replacing a newer copy', async ({ browser }) => {
   const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN });
   const laptopContext = await browser.newContext();
@@ -111,7 +117,7 @@ test('says plainly when the account is full of documents or gets too many reques
   await documentAction(page, '#account-save');
   await expect(status(page)).toContainText('Saved to your account, encrypted.');
 
-  await documentAction(page, '#new-draft');
+  await newDocument(page);
   await write(page, 'Second', 'Two');
   await documentAction(page, '#account-save');
   await expect(status(page)).toContainText('Not saved: your account cannot hold any more documents (the limit is 1). Documents already in it can still be saved. Delete one you no longer need in Open from account… to make room, or export this one as a file instead.');
@@ -133,7 +139,7 @@ test('deletes account documents from the list after a question and keeps the loc
   await write(page, 'Older', 'Still here');
   await documentAction(page, '#account-save');
   await expect(status(page)).toContainText('Saved to your account, encrypted.');
-  await documentAction(page, '#new-draft');
+  await newDocument(page);
   await write(page, 'Newer', 'y'.repeat(20_000));
   await documentAction(page, '#account-save');
   await expect(status(page)).toContainText('Saved to your account, encrypted.');
