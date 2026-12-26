@@ -135,6 +135,31 @@ test('a quiz can be copied after a warning; a question in a code sample is not a
   await expect(page.locator('#activepress-quiz-warning')).toHaveCount(0);
 });
 
+test('says that it is checking a document that may have a quiz', async ({ page }) => {
+  await stubClipboard(page);
+  // Holds every worker's answers until released, within the 10 s that a check may take to start.
+  await page.addInitScript(() => {
+    let held: (() => void)[] | undefined = [];
+    Worker.prototype.addEventListener = function (this: Worker, type: string, listener: EventListenerOrEventListenerObject) {
+      EventTarget.prototype.addEventListener.call(this, type, (event) => {
+        const run = (): void => { if (typeof listener === 'function') listener.call(this, event); else listener.handleEvent(event); };
+        if (held && type === 'message') held.push(run); else run();
+      });
+    };
+    (window as unknown as { releaseWorkers: () => void }).releaseWorkers = () => { const waiting = held ?? []; held = undefined; for (const run of waiting) run(); };
+  });
+  await writeMarkdown(page, await readFile('docs/examples/quick-quiz.md', 'utf8'));
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await exportAction(page, '#export-activepress');
+  await expect(page.locator('#status-line')).toContainText('Checking the document…');
+  await expect(confirmation(page)).toHaveCount(0);
+  await page.evaluate(() => { (window as unknown as { releaseWorkers: () => void }).releaseWorkers(); });
+  await expect(page.locator('#activepress-quiz-warning')).toBeVisible();
+  await confirmation(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('#status-line')).toContainText('Document checked.');
+  expect(await writes(page)).toEqual([]);
+});
+
 test('says why plain text, an empty document and a too large one cannot be copied', async ({ page }) => {
   await stubClipboard(page);
   await page.goto('/editor.html');

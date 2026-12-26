@@ -17,13 +17,12 @@ export function activePressUnavailable(source: { text: string; format?: Document
   return source.text.trim() ? '' : 'The document is empty.';
 }
 
-const QUESTION = /^:{3,}question\b/;
-/** Block quote markers, list markers and indentation before a line's own text. */
-const CONTAINERS = /^(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*/;
-
-/** Whether some line could start a question. Text in a code sample counts too: this only decides whether to look closer. */
+/**
+ * Whether a question marker is anywhere in the text, also in a code sample or a sentence: this only
+ * decides whether to look closer. Guessing which lines can start one misses some (a footnote's).
+ */
 export function mayHaveQuiz(text: string): boolean {
-  return text.split(/\r\n?|\n/).some(line => QUESTION.test(line.replace(CONTAINERS, '')));
+  return /:{3,}question\b/.test(text);
 }
 
 /**
@@ -54,7 +53,7 @@ function paragraphs(...texts: string[]): HTMLElement {
 export function setupActivePressCopy(deps: {
   /** Text and format shown in this window, unsaved edits included. */
   exportSurface: () => { text: string; format?: DocumentFormat };
-  announce: (text: string) => void;
+  announce: (text: string, options?: { keepConflict?: boolean }) => void;
 }): void {
   const button = document.querySelector<HTMLButtonElement>('#export-activepress')!;
   const note = document.querySelector<HTMLElement>('#export-activepress-note')!;
@@ -82,7 +81,11 @@ export function setupActivePressCopy(deps: {
       await askConfirmChoice({ title: TITLE, message, cancelLabel: 'Close', returnFocus });
       return;
     }
+    // The check can take seconds, and the page stays editable meanwhile.
+    const checking = mayHaveQuiz(source.text);
+    if (checking) deps.announce('Checking the document…', { keepConflict: true });
     const quiz = await hasQuiz(source.text);
+    if (checking) deps.announce('Document checked.', { keepConflict: true });
     const content = paragraphs(
       `One block for an ActivePress lesson or site page, with ${made.bytes.toLocaleString()} bytes of Markdown.`,
       'Copies your full Markdown, including formulas and comments. Current input values and quiz attempts stay here; values written in the text are part of it. Later edits need another copy.',

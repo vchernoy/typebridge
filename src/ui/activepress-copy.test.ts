@@ -18,7 +18,16 @@ describe('Copy for ActivePress (#508)', () => {
   it('looks closer only at a document that may have a question', () => {
     expect(mayHaveQuiz(quiz)).toBe(true);
     expect(mayHaveQuiz('> 1. :::question{type=number}\r\nx')).toBe(true);
-    expect(mayHaveQuiz('Write `:::question` to ask.\n:::questions\n::question')).toBe(false);
+    expect(mayHaveQuiz('Write `:::question` to ask.')).toBe(true);
+    expect(mayHaveQuiz(':::questions\n::question\nquestion')).toBe(false);
+  });
+
+  it.each([
+    ['in a footnote', '[^1]: :::question{type=number}\n    What is 2+2?\n\n    :answer[4]\n    :::\n\n    ::quiz-submit\n\nText[^1]'],
+    ['after a byte order mark', '\ufeff:::question{type=number}\nWhat is 2+2?\n\n:answer[4]\n:::\n\n::quiz-submit[Check]\n'],
+  ])('looks closer at a question %s, which is a quiz', (_name, text) => {
+    expect(mayHaveQuiz(text)).toBe(true);
+    expect(renderActive(text, { locale: 'en-US', quizManifest: true }).quiz?.groups).toHaveLength(1);
   });
 
   it('asks the parser, and warns when it cannot tell', async () => {

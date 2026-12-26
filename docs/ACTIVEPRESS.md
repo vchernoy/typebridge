@@ -59,6 +59,8 @@ Total: :value[total]
   ActivePress applies the same limit to an asset file.
 - **Quizzes** can be copied, after a warning. ActivePress renders documents without quiz support,
   so questions appear as their source text, with the correct answers visible, and cannot be checked.
+  For text with a question marker, the status line says **Checking the document…** until the
+  confirmation opens; the block is still the text at the click.
 - A NUL character or half of a surrogate pair cannot be copied unchanged; the message names the line.
 - ActivePress language notes (`:ru[…]`, `:::ru`) and its other components belong outside the block.
   Inside it they stay plain text.
