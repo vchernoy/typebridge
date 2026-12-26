@@ -14,7 +14,7 @@ export type VersionInfo = {
   savedAt: number;
   /** When it became a version; versions are at least KEEP_EVERY_MS apart by this time. */
   keptAt: number;
-  /** Approximate bytes of title and text. */
+  /** Bytes of the text as stored, about 2 per character. */
   size: number;
 };
 export type StoredVersion = VersionInfo & Pick<StoredDraft, 'title' | 'text' | 'format'>;
@@ -95,7 +95,7 @@ export async function keepVersion(db: IDBDatabase, replaced: StoredDraft, now: n
     const { id, revision, title, text, format, updatedAt } = replaced;
     const version: StoredVersion = {
       documentId: id, revision, title, text, ...(format ? { format } : {}),
-      savedAt: Number.isFinite(updatedAt) ? updatedAt : now, keptAt: now, size: 2 * (title.length + text.length),
+      savedAt: Number.isFinite(updatedAt) ? updatedAt : now, keptAt: now, size: 2 * text.length,
     };
     if (newest?.size === version.size) {
       const last = await request(store.get([id, newest.revision])) as StoredVersion | undefined;
