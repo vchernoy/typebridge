@@ -1,19 +1,24 @@
 import { advanceLayoutEpoch } from '../host/layout-storage';
 /** Content-only erasure (#257 step 4). Preferences and offline app assets are retained. */
 import { invalidateSharedRemembering } from './shared-invalidation';
+import { clearCreatedShortLinkText, OPENED_SHORT_STORAGE } from './short-link';
 export const STORAGE_CLEAR_KEY = 'typebridge.storageClear.v1';
 export const STORAGE_CLEAR_EVENT = 'typebridge-storage-cleared';
 export type StorageClear = { nonce: string; documentId?: string; failed?: true };
 const prefixes = ['typebridge.recovery.v1.', 'typebridge.pendingDraft.', 'typebridge.activeDraft.',
   'typebridge.writingPosition.v1.', 'typebridge.find.query.v1', 'typebridge.find.replace.v1', 'typebridge.drafts.v1', 'typebridge.reloadDiscard.', 'typebridge.reloadDiscardPending.',
   // Which local documents were saved to or opened from the account (#435); ids and revisions only.
-  'typebridge.accountLinks.v1'];
+  'typebridge.accountLinks.v1',
+  // The short link a tab opened, with its key and document (#568).
+  OPENED_SHORT_STORAGE];
 export function clearContentMetadata(storage: Storage): void {
   for (const key of Object.keys(storage)) {
     if ((key === 'typebridge.host.windows.v1' || key.startsWith('typebridge.host.windows.v1.')) || prefixes.some(prefix => key.startsWith(prefix))) storage.removeItem(key);
   }
+  clearCreatedShortLinkText(storage);
 }
 export function clearDocumentMetadata(storage: Storage, id: string): void {
+  clearCreatedShortLinkText(storage, id);
   for (const key of Object.keys(storage)) {
     const raw = storage.getItem(key);
     if (key.startsWith('typebridge.activeDraft.') && raw === id) storage.removeItem(key);

@@ -44,6 +44,17 @@ describe('content erasure', () => {
   });
 });
 
+it('keeps short links deletable but erases their addresses and titles, and the link a tab opened (#568)', () => {
+  const link = (id: string, documentId: string) => ({ id, deleteToken: 'token', expiresAt: null, createdAt: 1, noPreview: true, url: 'https://typebridge.net/s/#' + id + '.key', title: 'secret ' + documentId, documentId });
+  const key = 'typebridge.shortLinks.v1';
+  const data = storage({ [key]: JSON.stringify([link('AAAAAAAAAA', 'a'), link('BBBBBBBBBB', 'b')]), 'typebridge.openedShortLink.v1': 'secret' });
+  clearDocumentMetadata(data, 'a');
+  expect(data.getItem(key)).not.toContain('secret a'); expect(data.getItem(key)).toContain('secret b');
+  clearContentMetadata(data);
+  expect(JSON.parse(data.getItem(key)!)).toEqual(['AAAAAAAAAA', 'BBBBBBBBBB'].map(id => ({ id, deleteToken: 'token', expiresAt: null, createdAt: 1, noPreview: true })));
+  expect(data.getItem('typebridge.openedShortLink.v1')).toBeNull();
+});
+
 it('database deletion waits through blocking and resolves only after actual deletion succeeds', async () => {
   const data = storage({}); vi.stubGlobal('localStorage', data);
   const request = {} as IDBOpenDBRequest;

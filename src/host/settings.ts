@@ -47,7 +47,7 @@ export function installHostSettings(deps: {
   if (import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN) void import('../ui/account-settings').then((module) => module.installAccountSettings());
   setupClearLocalData();
   setupRememberSharedPreference();
-  // Settings → Short links (#481): the links made in this browser and the owner key.
+  // Settings → Short links (#481): the owner key.
   setupShortLinkSettings();
 
   const appearance = setupAppearance(preferenceSaved, { prefsOrigin: PREFS_ORIGIN });
