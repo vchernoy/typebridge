@@ -35,6 +35,7 @@ import { createTakeover } from './view/takeover';
 import { createTitleEditing } from './ui/title-edits';
 import { setupDeletedInput } from './view/deleted-input';
 import { setupMarkdownView } from './view/markdown-view';
+import { createEditDiagnostics } from './view/edit-diagnostics';
 import { chooseTemplate } from './ui/templates';
 import { documentFormat, type DocumentFormat } from './editor/document-fields';
 import { createHeldEdits } from './view/held-edits';
@@ -1187,6 +1188,8 @@ markdownView = setupMarkdownView({
       canEditInputs: renderedMode && !state.storageCleared && !state.deletedElsewhere && !state.viewMissing };
   },
   shown: () => state.active, text: () => field.value,
+  revealSelection: () => editor.revealSelection(),
+  createChecker: createEditDiagnostics,
   canChangeView: () => ![editor, titleEditor, findEditor, replaceEditor].some(input => input.composing),
   changedView: rendered => {
     if (renderedMode === rendered) return;

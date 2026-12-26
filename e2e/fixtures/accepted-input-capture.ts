@@ -12,7 +12,7 @@ export async function setup(publicMemory = false, text = source, stored = false)
   publicState = publicMemory;
   const section = document.createElement('div');
   // Static fixture chrome only. Document text is assigned through textarea.value.
-  section.innerHTML = '<div id="document-view"><button id="document-view-edit">Edit</button><button id="document-view-preview">Rendered</button></div><div class="editor-shell"><textarea id="editor"></textarea></div><div id="rendered-document"></div><div id="render-problems"><ul id="render-problem-list"></ul></div>';
+  section.innerHTML = '<div id="document-view"><button id="document-view-edit">Edit</button><button id="document-view-preview">Rendered</button></div><div class="editor-shell"><textarea id="editor"></textarea></div><div id="rendered-document"></div><div id="render-problems"><ul id="render-problem-list"></ul></div><details id="edit-problems" hidden><summary id="edit-problems-summary"></summary><div id="edit-problem-list"></div></details><p id="edit-problems-status" hidden></p>';
   document.body.append(section); field = section.querySelector('textarea')!; field.value = text;
   draft = { id: 'capture-a', title: 'Capture fixture', text, format: 'markdown', updatedAt: 0, revision: stored ? 1 : 0, inputEpoch: 'epoch-a' };
   if (stored) {
@@ -25,7 +25,9 @@ export async function setup(publicMemory = false, text = source, stored = false)
     });
   }
   view = setupMarkdownView({ key: 'typebridge.capture-fixture', shown: () => draft, text: () => field.value,
-    inputAccess: () => ({ db, draft, public: publicState, canEditInputs: true }), changedView: () => {}, canChangeView: () => true });
+    inputAccess: () => ({ db, draft, public: publicState, canEditInputs: true }), changedView: () => {}, canChangeView: () => true, revealSelection: () => {},
+    // This fixture checks accepted inputs, not the independently tested editor worker.
+    createChecker: () => ({ check: () => {}, stop: () => {} }) });
   view.sync();
 }
 export const capture = () => view.captureInputs();

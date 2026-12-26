@@ -1,6 +1,6 @@
 import { polishedMarkdown, assertPolishedMarkdown } from './markdown-polish-helpers';
 import { expect, test, type Page } from '@playwright/test';
-import { openFind, setAutosave } from './settings-helpers';
+import { currentDocumentId, openFind, pickDocumentRow, setAutosave } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
 
 const source = `# Active document
@@ -105,7 +105,7 @@ test('Markdown reading area fits 320px with formulas scrolling locally', async (
 
 test('plain documents never request active-md chunks, including offline installation', async ({ page, context }) => {
   const active: string[] = [];
-  context.on('request', request => { if (/\/assets\/(active-renderer|katex)-/.test(request.url()) || request.resourceType() === 'font') active.push(request.url()); });
+  context.on('request', request => { if (/\/assets\/(active-renderer|katex|edit-diagnostics-worker)-/.test(request.url()) || request.resourceType() === 'font') active.push(request.url()); });
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
   await page.locator('#editor').fill('Plain text');
@@ -297,4 +297,164 @@ test('phone view targets retain exact DOM sizes at fractional positions (#168)',
   }
   expect(sizes.undersized).toBe(43);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test('Edit shows live compact Problems, focuses exact source without opening Preview, and preserves collapse', async ({ page, context }) => {
+  const text = '# &copy; 😀\n\n' + 'A wrapped line of prose. '.repeat(35) + '\n\n' + 'Line\n'.repeat(35) +
+    '\n```calc\ny = unknown\nss = ss\n```';
+  await page.setViewportSize({ width: 390, height: 730 });
+  await markdown(page, text);
+  const panel = page.locator('#edit-problems');
+  const problems = panel.locator('button');
+  const summary = panel.locator('summary');
+  await expect(panel).toBeVisible({ timeout: 15_000 });
+  await expect(summary).toHaveText('Problems: 2 errors, 0 warnings');
+  await expect(problems).toHaveCount(2);
+  await expect(panel.locator('li')).toHaveCount(0);
+  await expect(problems.first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(page.locator('#rendered-document')).toBeHidden();
+  await expect(page.locator('#rendered-document .active-doc')).toHaveCount(0);
+  const other = await context.newPage();
+  await other.goto('/editor.html');
+  await expect(other.locator('#editor')).toHaveValue(text);
+  await rendered(other);
+  // Return to this editor, leaving the other window in Preview.
+  const unknown = problems.filter({ hasText: 'unknown name "unknown"' });
+  await unknown.focus();
+  await unknown.press('Enter');
+  await expect(page.locator('#editor')).toBeFocused();
+  expect(await page.locator('#editor').evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(text.indexOf('unknown'));
+  expect(await page.locator('#editor').evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await expect(page.locator('#document-view-edit')).toHaveAttribute('aria-pressed', 'true');
+  await expect(other.locator('#document-view-preview')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#editor')).toHaveValue(text);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await summary.click();
+  await expect(problems.first()).toBeHidden();
+  // Rapid changes clear old errors immediately, and only the final revision is presented.
+  await page.locator('#editor').fill('```calc\na = retired\n```');
+  await page.locator('#editor').fill('```calc\nx = current\n```');
+  await expect(summary).toHaveText('Problems: 1 error, 0 warnings', { timeout: 15_000 });
+  await expect(problems.first()).toBeHidden();
+  await summary.click();
+  await expect(problems.first()).toContainText('unknown name "current"');
+  await page.locator('#editor').fill('```calc\nx = 2\n```');
+  await expect(panel).toBeHidden();
+  await expect(problems).toHaveCount(0);
+  await expect(page.locator('#editor')).toHaveValue('```calc\nx = 2\n```');
+  await expect(other.locator('#document-view-preview')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Edit check runs offline after initial use, never loads images or mounts controls', async ({ page, context }) => {
+  const requests: string[] = [];
+  context.on('request', request => { if (new URL(request.url()).hostname === 'example.test') requests.push(request.url()); });
+  await page.goto('/editor.html');
+  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  await markdown(page, '![](https://example.test/photo.png)\n\n```calc\ninput x = 2\ny = missing\n```\n:input[x]');
+  await expect(page.locator('#edit-problem-list')).toContainText('missing', { timeout: 15_000 });
+  await expect(page.locator('#rendered-document').locator('input, img')).toHaveCount(0);
+  expect(requests).toEqual([]);
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator('#edit-problem-list')).toContainText('missing', { timeout: 15_000 });
+  await page.locator('#editor').fill('```calc\ny = stillMissing\n```');
+  await expect(page.locator('#edit-problem-list')).toContainText('stillMissing', { timeout: 15_000 });
+  expect(requests).toEqual([]);
+});
+
+test('IME and plain format retire live Edit diagnostics', async ({ page }) => {
+  const field = page.locator('#editor');
+  await markdown(page, '```calc\nx = nope\n```');
+  await expect(page.locator('#edit-problems')).toBeVisible({ timeout: 15_000 });
+  await field.dispatchEvent('compositionstart');
+  await expect(page.locator('#edit-problems')).toBeHidden();
+  await expect(page.locator('#edit-problem-list button')).toHaveCount(0);
+  await field.dispatchEvent('compositionend', { data: '' });
+  await expect(page.locator('#edit-problems')).toBeVisible({ timeout: 15_000 });
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#document-format').selectOption('plain');
+  await expect(page.locator('#edit-problems')).toBeHidden();
+  await expect(page.locator('#edit-problem-list button')).toHaveCount(0);
+  await expect(page.locator('#document-view')).toBeHidden();
+});
+
+test('Edit warning positions use original Unicode coordinates; retired links cannot be activated', async ({ page }) => {
+  const source = '😀 &copy; :checkbox[foo]{input=pr}\n\n```calc\ny = unknown\n```';
+  await markdown(page, source);
+  await expect(page.locator('#edit-problems-summary')).toHaveText('Problems: 1 error, 1 warning', { timeout: 15_000 });
+  const warning = page.locator('#edit-problem-list button[data-severity="warning"]');
+  await expect(warning).toContainText('1:11');
+  await warning.click();
+  expect(await page.locator('#editor').evaluate((element: HTMLTextAreaElement) => element.selectionStart)).toBe(source.indexOf(':checkbox'));
+  await page.evaluate(() => {
+    const link = document.querySelector<HTMLButtonElement>('#edit-problem-list button')!;
+    document.body.addEventListener('click-retired-diagnostic', () => link.click(), { once: true });
+  });
+  await page.locator('#editor').fill('```calc\ny = newName\n```');
+  await expect(page.locator('#edit-problem-list button')).toHaveCount(0);
+  await page.evaluate(() => {
+    const field = document.querySelector<HTMLTextAreaElement>('#editor')!;
+    field.setSelectionRange(2, 2);
+    document.body.dispatchEvent(new Event('click-retired-diagnostic'));
+  });
+  expect(await page.locator('#editor').evaluate((element: HTMLTextAreaElement) => element.selectionStart)).toBe(2);
+  await expect(page.locator('#edit-problem-list')).toContainText('newName', { timeout: 15_000 });
+});
+
+test('Edit remains responsive when Markdown validation hits its work deadline, then recovers', async ({ page }) => {
+  // Synthetic bounded parser regression from ActiveMD #702, never sent outside the browser.
+  const pathological = '!['.repeat(5461) + 'x' + '](b)'.repeat(5461);
+  await markdown(page, '```calc\nx = badName\n```');
+  await expect(page.locator('#edit-problems')).toBeVisible({ timeout: 15_000 });
+  const started = page.waitForEvent('worker');
+  await page.locator('#editor').fill(pathological);
+  await started;
+  // This timer is on the editor's main thread and spans the worker startup/parse.
+  const elapsed = await page.evaluate(() => new Promise<number>(resolve => {
+    const start = performance.now();
+    setTimeout(() => resolve(performance.now() - start), 1000);
+  }));
+  expect(elapsed).toBeLessThan(2500);
+  await expect(page.locator('#edit-problems-status')).toContainText('unavailable', { timeout: 15_000 });
+  await expect(page.locator('#edit-problems')).toBeHidden();
+  await expect(page.locator('#editor')).toHaveValue(pathological);
+  await page.locator('#editor').fill('```calc\nx = recoveredName\n```');
+  await expect(page.locator('#edit-problem-list')).toContainText('recoveredName', { timeout: 15_000 });
+  await expect(page.locator('#edit-problems-status')).toBeHidden();
+  await expect(page.locator('#document-view-edit')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('host editor window Problems link stays in Edit while the other window stays in Preview', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.addInitScript(() => localStorage.setItem('typebridge.host.layoutMode.v1', 'free'));
+  await page.goto('/');
+  const main = page.frameLocator('.host-window[data-window-id="main"] iframe');
+  const source = '# Host document\n\n```calc\nx = unknownName\n```\n\n:input[x]';
+  await expect(main.locator('#editor')).toBeEnabled({ timeout: 15_000 });
+  await main.locator('#editor').fill(source);
+  await main.locator('#doc-menu-open').click();
+  await main.locator('#document-format').selectOption('markdown');
+  await main.locator('#doc-menu-open').click();
+  await expect(main.locator('#save-indicator')).toHaveText('Saved');
+  await expect(main.locator('#edit-problem-list')).toContainText('unknownName', { timeout: 15_000 });
+  const docId = await currentDocumentId(main);
+  await page.getByRole('button', { name: 'New window' }).click();
+  const second = page.frameLocator('.host-window[data-window-id="w2"] iframe');
+  await expect(second.locator('#editor')).toBeEnabled({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Tile side by side' }).click();
+  await second.locator('#doc-menu-open').click();
+  await pickDocumentRow(second, docId);
+  await expect(second.locator('#editor')).toHaveValue(source);
+  await second.locator('#document-view-preview').click();
+  await expect(second.locator('#render-problems')).toBeVisible();
+  await expect(second.locator('#edit-problems')).toBeHidden();
+  await main.locator('#edit-problem-list button').filter({ hasText: 'unknown name "unknownName"' }).click();
+  await expect(main.locator('#editor')).toBeFocused();
+  expect(await main.locator('#editor').evaluate((field: HTMLTextAreaElement) => field.selectionStart)).toBe(source.indexOf('unknownName'));
+  await expect(main.locator('#document-view-edit')).toHaveAttribute('aria-pressed', 'true');
+  await expect(second.locator('#document-view-preview')).toHaveAttribute('aria-pressed', 'true');
+  await expect(second.locator('#rendered-document')).toBeVisible();
+  await main.locator('#editor').fill('# Host document\n\n```calc\nx = 2\n```\n\n:value[x]');
+  await expect(main.locator('#edit-problems')).toBeHidden();
+  await expect(second.locator('#rendered-document output')).toHaveText('2');
 });
