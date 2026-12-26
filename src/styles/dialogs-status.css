@@ -395,6 +395,67 @@
   min-height: 44px;
 }
 
+/* Documents → History… (#37). */
+.history-dialog {
+  width: min(100% - 32px, 720px);
+}
+.history-dialog p {
+  margin: 0 0 12px;
+  line-height: 1.45;
+}
+.history-versions {
+  min-width: 0;
+  max-height: 30dvh;
+  margin: 0 0 14px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-y: auto;
+}
+.history-versions label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  min-height: 44px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.history-versions label:has(:checked) {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.history-versions span {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.history-text {
+  max-height: 40dvh;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: auto;
+  font-family: inherit;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.history-text del {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+.history-text ins {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.history-gap {
+  display: block;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.history-actions {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 /* Settings → Account and its dialogs (#435). */
 .account-actions {
   display: flex;

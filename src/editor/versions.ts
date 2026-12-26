@@ -115,6 +115,31 @@ export async function keepVersion(db: IDBDatabase, replaced: StoredDraft, now: n
   }
 }
 
+/** The versions of `documentId`, newest first, without their texts. */
+export async function listVersions(db: IDBDatabase, documentId: string): Promise<VersionInfo[]> {
+  const tx = db.transaction(VERSIONS_STORE, 'readonly');
+  const done = finished(tx);
+  const versions = await readInfo(tx.objectStore(VERSIONS_STORE), documentId);
+  await done;
+  return versions;
+}
+
+export async function getVersion(db: IDBDatabase, documentId: string, revision: number): Promise<StoredVersion | undefined> {
+  const tx = db.transaction(VERSIONS_STORE, 'readonly');
+  const done = finished(tx);
+  const version = await request(tx.objectStore(VERSIONS_STORE).get([documentId, revision])) as StoredVersion | undefined;
+  await done;
+  return version;
+}
+
+/** Delete one document's versions; the document stays as it is. */
+export async function deleteVersions(db: IDBDatabase, documentId: string): Promise<void> {
+  const tx = db.transaction(VERSIONS_STORE, 'readwrite');
+  const done = finished(tx);
+  tx.objectStore(VERSIONS_STORE).delete(versionsOf(documentId));
+  await done;
+}
+
 /** Number of versions of all documents. */
 export async function countVersions(db: IDBDatabase): Promise<number> {
   const tx = db.transaction(VERSIONS_STORE, 'readonly');

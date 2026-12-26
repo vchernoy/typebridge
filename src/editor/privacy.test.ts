@@ -94,7 +94,7 @@ describe('privateNow (#257 step 1)', () => {
 
   it('exposes the switch-time warning strings from the issue notes', () => {
     expect(PRIVATE_SWITCH_SAVE_FAILED).toMatch(/before going private/);
-    expect(PRIVATE_SWITCH_FLAG_FAILED).toMatch(/may not reopen as private/);
+    expect(PRIVATE_SWITCH_FLAG_FAILED).toMatch(/may not reopen as private, and its older versions may remain/);
   });
 });
 
