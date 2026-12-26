@@ -14,7 +14,7 @@ export const ACCOUNT_SEEN_STORAGE = 'typebridge.accountSeen.v1';
 
 /** `deleted`: this device deleted the document at `revision` or found it deleted there. */
 type Mark = { revision: number; deleted?: true };
-type Marks = Record<string, Mark>;
+export type Marks = Record<string, Mark>;
 
 /** Why a copy is out of date: this device saw revision `seen`, or deleted the document there. */
 export type Stale = { seen: number; deleted?: true };
@@ -65,7 +65,14 @@ export function seenRevisions(storage: () => RecordStorage) {
     /** The person chose this revision, older or not: from now on it is the one to compare with. */
     accept: (key: string, id: string, revision: number): void => set(key, { [id]: { revision } }),
 
-    /** The document is gone from the account, last known at `revision`. */
-    deleted: (key: string, id: string, revision: number): void => set(key, { [id]: { revision: Math.max(revision, newestSeen(marks(key)[id])), deleted: true } }),
+    /**
+     * The document was deleted at `revision`, which is below the newest seen when a restored older
+     * copy was deleted. `before` holds the marks read before the request: a newer one since then
+     * means that the document was made again meanwhile.
+     */
+    deleted(key: string, id: string, revision: number, before: Marks): void {
+      if (newestSeen(marks(key)[id]) > newestSeen(before[id])) return;
+      set(key, { [id]: { revision, deleted: true } });
+    },
   };
 }
