@@ -125,9 +125,12 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
     else unstored[key] = { ...unstored[key], [localId]: { accountId, revision } };
   };
 
-  /** `before`: the account's seen marks, read before the request that showed the delete. */
-  const markDeleted = (accountId: string, revision: number, key: string, before: Marks) => {
-    seen.deleted(key, accountId, revision, before);
+  /**
+   * `before`: the account's seen marks, read before the request that showed the delete. `goneAt`:
+   * the newest revision that may have been deleted.
+   */
+  const markDeleted = (accountId: string, revision: number, key: string, before: Marks, goneAt = revision) => {
+    seen.deleted(key, accountId, goneAt, before);
     const mark = (links: Links | undefined): Links | undefined => {
       const at = Object.entries(links ?? {}).filter(([, link]) => link.accountId === accountId && link.revision === revision);
       return at.length > 0 ? { ...links, ...Object.fromEntries(at.map(([localId, link]) => [localId, { ...link, deleted: true as const }])) } : undefined;
@@ -249,7 +252,8 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         }
         result = { ok: false, reason: 'missing' }; // Perhaps an earlier try landed and its answer was lost.
       }
-      markDeleted(accountId, revision, key, marks);
+      // Already gone: perhaps another device deleted a newer revision than this one.
+      markDeleted(accountId, revision, key, marks, result.ok ? revision : Math.max(revision, newestSeen(marks[accountId])));
       return result;
     },
   };

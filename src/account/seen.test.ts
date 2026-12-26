@@ -122,6 +122,20 @@ describe('newest revisions seen (#446)', () => {
     expect(await listed(docs)).toEqual([{ id: 'local-1', revision: 2 }]);
   });
 
+  it('still warns when another device had deleted a newer revision than the one deleted here', async () => {
+    const server = accountTestServer({ now: NOW });
+    const { docs, keyId, recoveryCode } = await device(server);
+    const phone = await device(server, recoveryCode);
+    await docs.save('local-1', doc('first'));
+    await docs.save('local-1', doc('second'));
+    const restore = server.backUp();
+    expect(await phone.docs.delete('local-1', 2, keyId)).toEqual({ ok: true });
+    // From a list that was read before the second save.
+    expect(await docs.delete('local-1', 1, keyId)).toEqual({ ok: false, reason: 'missing' });
+    restore();
+    expect(await listed(docs)).toEqual([{ id: 'local-1', revision: 2, stale: { seen: 2, deleted: true } }]);
+  });
+
   it('does not call a document deleted when it was made again before the answer to the delete came', async () => {
     const server = accountTestServer({ now: NOW });
     let hold: Promise<void> | null = null;
