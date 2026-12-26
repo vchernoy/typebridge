@@ -89,3 +89,34 @@ export async function heldEditLocks(page: Page): Promise<string[]> {
     .filter(name => name.startsWith('typebridge-edit-owner:'))
     .sort());
 }
+
+export type VersionRow = { documentId: string; revision: number; savedAt: number; keptAt: number; size: number; title: string; text: string; format?: string };
+
+/** Every kept version (#37), by document and then oldest first. */
+export async function readVersions(page: Page): Promise<VersionRow[]> {
+  return page.evaluate(() => new Promise<VersionRow[]>((resolve, reject) => {
+    const open = indexedDB.open('typebridge');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const request = db.transaction('versions', 'readonly').objectStore('versions').getAll();
+      request.onsuccess = () => { db.close(); resolve(request.result as VersionRow[]); };
+      request.onerror = () => reject(request.error);
+    };
+  }));
+}
+
+/** Store versions directly, for example older ones than a test can wait for. */
+export async function putVersions(page: Page, rows: VersionRow[]): Promise<void> {
+  await page.evaluate(rows => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('typebridge');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction('versions', 'readwrite');
+      for (const row of rows) tx.objectStore('versions').put(row);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  }), rows);
+}

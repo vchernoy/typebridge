@@ -13,7 +13,7 @@ export function setupClearLocalData(): void {
     if (active) return; active = true;
     try {
       if (!await askConfirmChoice({ title: 'Clear local data?',
-        message: 'Permanently delete all documents, change records, crash and reload backups, window layout, Find/Replace text, and saved document positions on this device? This cannot be undone. Settings and offline access are kept. Every open TypeBridge window and tab will start with an empty document.',
+        message: 'Permanently delete all documents, their older versions, change records, crash and reload backups, window layout, Find/Replace text, and saved document positions on this device? This cannot be undone. Settings and offline access are kept. Every open TypeBridge window and tab will start with an empty document.',
         confirmLabel: 'Clear local data', cancelLabel: 'Cancel', returnFocus: button })) return;
       button.disabled = true; incomplete = false;
       await deleteContentDatabase(() => { status.textContent = 'Waiting for other TypeBridge tabs to release storage. Close older tabs to continue.'; });

@@ -62,6 +62,8 @@ import {
 import { nextUntitledTitle } from './editor/untitled-title';
 import { askConfirmChoice } from './ui/confirm-dialog';
 import { listStoredDrafts, getStoredDraft, commitOrCreateConflictCopy, appendChange, salvageChanges, clearDocumentChanges, type StoredDraft } from './editor/indexeddb';
+import { createVersionKeeper, keepHistory } from './editor/versions';
+import { setupHistorySetting } from './ui/history-setting';
 import { installFocusHandoff, type FocusHandoffController } from './view/focus-handoff';
 import { createSinglePaneWorkspace, PRIMARY_PANE_ID } from './view/workspace';
 import {
@@ -236,6 +238,7 @@ if (!embedded) setupShortLinkSettings();
 let docSearchQuery = '';
 setupSharedLibrary(() => state.db);
 setupRememberSharedPreference();
+setupHistorySetting();
 // One document list, in the ▾ menu; Focus mode shows the same title bar (#104, #459).
 const draftSelect = new DocumentList(document.querySelector<HTMLElement>('#drafts')!);
 setupDocumentMenu(draftSelect, {
@@ -807,6 +810,8 @@ async function salvageOnOwn(documentId: string): Promise<void> {
     if (copy) await announceRecovered(copy, documentId);
   } catch { /* Ownership moved on or storage failed: the records stay for the next owner. */ }
 }
+// Older texts of saved documents (#37): at most one per 30 minutes, none while private.
+const versions = createVersionKeeper({ database: () => state.db, allowed: () => mayWrite() && keepHistory() });
 const saver = createSaver(state, statusLine, {
   viewMode, mayWrite, draftTitle, workspace, writingPosition,
   snapshot: () => snapshot(),
@@ -818,6 +823,7 @@ const saver = createSaver(state, statusLine, {
   postSignal: (type, documentId, revision) => { postSignal(type, documentId, revision); },
   journalEdit: () => { journalEdit(); },
   changes: changeWriter,
+  keepVersion: (documentId, replaced) => { void versions.afterSave(documentId, replaced); },
   onRecovered: (copy, sourceId) => { void announceRecovered(copy, sourceId); },
   rememberActive: () => { rememberActive(); },
   updateSaveIndicator: () => { updateSaveIndicator(); },
