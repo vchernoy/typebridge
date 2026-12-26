@@ -14,6 +14,8 @@ The three Playwright jobs run inside the official `mcr.microsoft.com/playwright`
 
 CI also runs on `push: main`, for the browser jobs above; its quality job repeats the gate's checks for that revision. Pull requests and manual dispatch run CI directly.
 
+CI and Standalone cancel older runs of the same pull request when a newer head starts. Their concurrency groups are separate by workflow. Non-PR runs use their own run ID and are not cancelled by this policy, including the reusable Pages quality gate; Pages keeps its separate deployment concurrency.
+
 Permissions remain read-only except for the deploy job's Pages write and OIDC token. Existing Pages concurrency and environment protections are retained. A workflow PR cannot prove the production gate by publishing: review the job graph, validate with actionlint, and observe the first authorized main deployment after merge.
 
 ## Rollback
