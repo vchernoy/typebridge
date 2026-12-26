@@ -44,6 +44,8 @@ export type SaverDeps = {
     /** Whether the save prepared by upToForSave for `run` committed its text. */
     saved: (run: string, ok: boolean) => void;
   };
+  /** After a commit: the row it replaced may become a version (#37). Never awaited. */
+  keepVersion: (documentId: string, replaced: StoredDraft | undefined) => void;
   /** A save kept what a crashed run had typed as a recovered copy (#37 R2c). */
   onRecovered: (copy: StoredDraft, sourceId: string) => void;
   rememberActive: () => void;
@@ -111,6 +113,7 @@ export function createSaver(state: EditorState, status: StatusLine, deps: SaverD
     );
     // A conflict copy is a new document: this document's row did not take the text.
     deps.changes.saved(keepRun, !result.conflict);
+    deps.keepVersion(result.draft.id, result.replaced);
     clearPendingAfterCommit();
     if (journal) { try { clearRecovery(localStorage, journal); } catch { /* Retain a recoverable entry on storage errors. */ } }
     // Format is an in-memory document edit, like the text/title controls. A commit

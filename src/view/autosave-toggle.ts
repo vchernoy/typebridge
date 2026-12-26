@@ -304,7 +304,7 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
     if (!targetOwnership || targetOwnership.documentId !== targetId) return { skipAutosaveOff: false };
     const deleteSaved = confirmed || await askConfirmChoice({
       title: 'Delete the saved copy?',
-      message: 'Delete the saved copy of this document? Keep saved copy leaves it in your Documents list.',
+      message: 'Delete the saved copy of this document? Keep saved copy leaves it in your Documents list. Its older versions are deleted either way: private documents keep no history.',
       confirmLabel: 'Delete saved copy',
       cancelLabel: 'Keep saved copy',
       returnFocus: deps.autosave,
@@ -461,7 +461,7 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
     const id = state.active.id;
     try {
       if (!await askConfirmChoice({ title: 'Clear this document’s saved data?',
-        message: 'Permanently delete this document’s saved copy, change records, crash and reload backups, and saved view metadata on this device? This cannot be undone. The text stays privately in this window until you leave.',
+        message: 'Permanently delete this document’s saved copy, older versions, change records, crash and reload backups, and saved view metadata on this device? This cannot be undone. The text stays privately in this window until you leave.',
         confirmLabel: 'Clear saved data', cancelLabel: 'Cancel',
         returnFocus: () => deps.autosave.ownerDocument?.querySelector<HTMLElement>('#doc-menu-open') ?? deps.autosave })) return;
       if (state.active.id !== id) return;
