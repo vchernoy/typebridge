@@ -36,6 +36,7 @@ export function accountTestServer(options: { now: number | (() => number); users
   const now = typeof options.now === 'number' ? () => options.now as number : options.now;
   const auth: AuthConfig = { issuer: TEST_ISSUER, authorizedParties: [origin], allowedUsers: options.users ?? ['user_a', 'user_b', 'user_owner'] };
   const r2 = new MemoryR2();
+  const d1 = new SqliteD1();
   let suffix = 0;
   const deps: Deps = {
     store: new MemoryStore(),
@@ -44,7 +45,7 @@ export function accountTestServer(options: { now: number | (() => number); users
     randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
     limiter: options.limiter,
     auth: { config: auth, keys },
-    account: { store: new AccountStore(new SqliteD1(), r2, () => String(++suffix)), config: parseAccountConfig(options.env ?? {}) },
+    account: { store: new AccountStore(d1, r2, () => String(++suffix)), config: parseAccountConfig(options.env ?? {}) },
   };
   /** Like fetch, against this server; requests carry the app's Origin as a browser would. */
   const fetchImpl = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -53,5 +54,17 @@ export function accountTestServer(options: { now: number | (() => number); users
     headers.set('Origin', origin);
     return handle(new Request(request, { headers }), deps);
   };
-  return { deps, r2, store: deps.account!.store, fetch: fetchImpl as typeof fetch };
+  /** Remembers the stored documents and returns a function that puts them back, as restoring a database backup would. */
+  const backUp = () => {
+    const tables = ['account_docs', 'account_tombstones'].map((name) => ({ name, rows: d1.db.prepare(`SELECT * FROM ${name}`).all() }));
+    const objects = new Map(r2.objects);
+    return () => {
+      for (const { name, rows } of tables) {
+        d1.db.exec(`DELETE FROM ${name}`);
+        for (const row of rows) d1.db.prepare(`INSERT INTO ${name} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
+      }
+      for (const [key, value] of objects) r2.objects.set(key, value);
+    };
+  };
+  return { deps, r2, store: deps.account!.store, fetch: fetchImpl as typeof fetch, backUp };
 }

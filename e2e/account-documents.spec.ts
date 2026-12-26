@@ -234,6 +234,65 @@ test('replacing a newer copy does not bring back one deleted while asking', asyn
   await expect(dialog(page, 'Deleted from your account')).toBeVisible();
 });
 
+test('warns when the account returns an older copy or a deleted one, and still opens it', async ({ page, context }) => {
+  const { server } = await serveAccount(context);
+  await signIn(page);
+  await setUp(page);
+  await closeSettings(page);
+  await write(page, 'Report', 'First');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+  const restore = server.backUp();
+  await page.locator('#editor').fill('Second');
+  await documentAction(page, '#account-save');
+  await expect.poll(async () => (await server.store.list('user_a'))[0]?.revision).toBe(2);
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+  restore();
+
+  // The save says which way the account copy differs.
+  await page.locator('#editor').fill('Third');
+  await documentAction(page, '#account-save');
+  const conflict = dialog(page, 'Account copy is older');
+  await expect(conflict).toContainText('The copy in your account (revision 1) is older than the one this device last saw there (revision 2).');
+  await conflict.getByRole('button', { name: 'Cancel' }).click();
+  await expect(status(page)).toContainText('Not saved to your account.');
+
+  const list = dialog(page, 'Open from account');
+  const row = list.getByRole('button', { name: /^Report/ });
+  const question = dialog(page, 'Older account copy');
+  await documentAction(page, '#account-open');
+  await expect(row).toContainText('Older than the copy this device saw');
+  await row.click();
+  await expect(question).toContainText('Your account returned an older version of “Report” (revision 1; this device saw 2).');
+  // Escape declines: the list comes back to the same document and nothing was opened.
+  await page.keyboard.press('Escape');
+  await expect(row).toBeFocused();
+  await expect(page.locator('#editor')).toHaveValue('Third');
+  await row.click();
+  await question.getByRole('button', { name: 'Open anyway' }).click();
+  await expect(status(page)).toContainText('Opened a copy of “Report” from your account.');
+  await expect(page.locator('#editor')).toHaveValue('First');
+
+  // Accepted once: no more warnings about it, and saving the opened copy continues from there.
+  await documentAction(page, '#account-open');
+  await expect(row).not.toContainText('Older than');
+  await list.getByRole('button', { name: 'Delete “Report” from your account' }).click();
+  await dialog(page, 'Delete “Report” from your account?').getByRole('button', { name: 'Delete' }).click();
+  await expect(list).toContainText('No documents in your account.');
+  await page.keyboard.press('Escape');
+
+  // The deleted document comes back.
+  restore();
+  await documentAction(page, '#account-open');
+  await expect(row).toContainText('This device deleted it from your account');
+  await row.click();
+  await dialog(page, 'Deleted account copy').getByRole('button', { name: 'Open anyway' }).click();
+  await expect(status(page)).toContainText('Opened a copy of “Report” from your account.');
+  await documentAction(page, '#account-save');
+  await expect(status(page)).toContainText('Saved to your account, encrypted.');
+  expect((await server.store.list('user_a')).map((entry) => entry.revision)).toEqual([2]);
+});
+
 test('says why an account document was not deleted', async ({ browser }) => {
   let allowed = true;
   const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN, limiter: { allow: async () => allowed } });

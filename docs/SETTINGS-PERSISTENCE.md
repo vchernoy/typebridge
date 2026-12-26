@@ -30,7 +30,7 @@ TypeBridge stores everything locally in the browser profile. Browser privacy set
 Storage access can be blocked or exhausted. The editor remains usable, and a Find settings warning indicates when state cannot be saved or restored. If the transliteration or Private session preference cannot be saved, a separate warning beside the save status names it; a later successful document save does not clear it, and it clears only when that preference is saved. Search fields continue to work for the current page even when storage fails. Browser-provided form restoration is not treated as persistent configuration.
 
 
-## Account document links (#435)
+## Account document links and revisions seen (#435, #446)
 
 Only when accounts are configured: after Documents → Save to account or Open from account…,
 `typebridge.accountLinks.v1` (localStorage) records, per account key, which account document a
@@ -39,6 +39,12 @@ revision numbers, never titles or text. A save writes on top of that revision, s
 save from another device is offered as a choice. Deleting an account document in this browser
 marks the links to it, so the next save asks before it puts the document back (#593). Clear local data removes it; when it is
 missing or unreadable, the next save from an older revision is reported as a conflict. If it cannot be written (storage full or blocked), links are kept for the page until it closes.
+
+`typebridge.accountSeen.v1` keeps, per account key and account document, the newest revision this
+browser has listed, opened or saved, and whether it deleted the document ([#446](https://github.com/vchernoy/typebridge/issues/446)). It also holds only
+ids and numbers. It serves to warn when the account returns an older copy, or one deleted here; opening that copy
+anyway, or replacing it, moves the mark to it. Clear local data removes it, and then there is nothing to compare
+with until the documents are seen again. If it cannot be written, the marks last until the page closes.
 
 ## Received links (#323)
 
@@ -70,21 +76,23 @@ TypeBridge moved from `typebridge.vchernoy.xyz` to `typebridge.net`. Browsers ke
 
 - The old address is served by `vchernoy/typebridge-redirect`. Share links (`#doc=…`) and
   `read`/`embed` pages forward at once with the same path, query and fragment; so does any visit
-  after a move (`typebridge.movedTo.v1` on the old address).
+  in a browser that used the direct move while it existed (`typebridge.movedTo.v1` on the old
+  address).
 - Other visits load `https://typebridge.net/migration/source.js` (built by
   `scripts/build-migration-source.mjs` from `src/migration/source.ts`, one classic script, not
   precached). It reads the old address's documents (with their change-log tail), received links
-  and the settings listed in `MOVED_SETTINGS`, and offers to move them, download a backup, or
-  continue. With nothing saved it just forwards.
-- Moving opens `typebridge.net/migrate.html`, which accepts the data only by `postMessage` from
-  the window that opened it and only from the old origin. Data is validated again
-  (`parseMoveData`), documents are added as new documents (identical ones are skipped), settings
-  only fill keys not set here, and received links go through the usual remember path, so
-  "don't remember" applies. Saved numeric input values (the `editable:`/`shared:` reader-state
-  sidecars) move with their document or link, except for private documents; two copies that
-  differ only in those values stay two documents. Emergency backups (recovery journals) and
-  this tab's reload backups (sessionStorage) that no stored document already matches move as
-  "(recovered)" copies. Nothing is uploaded and nothing is removed on the old address.
-- Anything that could not be saved on typebridge.net (a full received-link library, failing
-  storage) is reported, and the old address keeps offering the move instead of marking it done.
-- A backup file (`typebridge-backup-YYYY-MM-DD.json`) restores on `migrate.html` the same way.
+  and the settings listed in `MOVED_SETTINGS`, and offers **Download a backup** or continuing.
+  Emergency backups (recovery journals) and this tab's reload backups (sessionStorage) that no
+  stored document already matches go into the file as "(recovered)" copies. With nothing saved it
+  just forwards. When the database cannot be read, the page says so and offers **Try again**,
+  with a backup of whatever could be read. Nothing is uploaded and nothing is removed there, so
+  the page offers the backup again on the next visit.
+- The backup file (`typebridge-backup-YYYY-MM-DD.json`) is restored on `typebridge.net/migrate.html`,
+  the only way in: the page listens to no other page or address ([#449](https://github.com/vchernoy/typebridge/issues/449)).
+  Older backup files stay valid. Data is validated again (`parseMoveData`), documents are added as
+  new documents (identical ones are skipped), settings only fill keys not set here, and received
+  links go through the usual remember path, so "don't remember" applies. Saved numeric input values
+  (the `editable:`/`shared:` reader-state sidecars) come with their document or link, except for
+  private documents; two copies that differ only in those values stay two documents. Anything that
+  could not be saved (a full received-link library, failing storage) is reported, and the same file
+  can be chosen again.
