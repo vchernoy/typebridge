@@ -355,6 +355,7 @@ test('another editor window lists a short link made in this one (#481, #568)', a
   await page.getByRole('button', { name: 'New window', exact: true }).click();
   const second = page.frameLocator('.host-window[data-window-id="w2"] iframe');
   await expect(second.locator('#editor')).toBeEnabled();
+  await page.getByRole('button', { name: 'Tile side by side' }).click();
   await second.locator('#doc-menu-open').click();
   await second.locator('#shared-by-me > summary').click();
   await expect(second.locator('#shared-by-me-empty')).toBeVisible();
