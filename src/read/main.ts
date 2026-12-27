@@ -7,6 +7,7 @@ import { storedQuizState } from '../editor/quiz-state';
 import { prepareSharedInputs } from './shared-inputs';
 import { setupSharedEdit } from './edit-shared';
 import { setupRememberShared } from './remember-shared';
+import { renderFailureText } from '../view/render-failure';
 /**
  * Reading page for share links (#39): `/#doc=…` forwards here (inline script in index.html).
  * It shows the title and text, with Share and Edit top right. Valid links are remembered locally when permitted.
@@ -19,7 +20,8 @@ import { readingView, suppliesPageHeading } from './view';
 import { keepShareFragment } from './local-anchors';
 import { decodeSharePayload, sharePayloadFromHash, type DecodeFailure, type SharedDocument } from '../editor/share-link';
 
-let live: ReturnType<typeof import('../view/active-renderer').renderDocument> | undefined;
+let live: ReturnType<typeof import('../view/active-renderer').mountDocument> | undefined;
+let renderer: ReturnType<typeof import('../view/active-renderer').createDocumentRenderer> | undefined;
 let inputs: Awaited<ReturnType<typeof prepareSharedInputs>> | undefined;
 let viewGeneration = 0;
 let currentShared: SharedDocument | undefined;
@@ -30,7 +32,7 @@ let focusInputReset: string | undefined;
 const shortLinkAccount = readerShortLinkAccount();
 /** Until the document is ready, Share keeps its place unseen, so Edit does not move under a click (#601). */
 function setReadyToShare(ready: boolean): void { readyToShare = ready; shareButton.hidden = false; shareButton.toggleAttribute('data-pending', !ready); }
-function stopLive(): void { setReadyToShare(false); document.querySelector('#reader-input-state')?.setAttribute('hidden', ''); viewGeneration++; inputs?.destroy(); inputs = undefined; live?.destroy(); live = undefined; }
+function stopLive(): void { setReadyToShare(false); document.querySelector('#reader-input-state')?.setAttribute('hidden', ''); viewGeneration++; renderer?.cancel(); inputs?.destroy(); inputs = undefined; live?.destroy(); live = undefined; }
 
 const title = document.querySelector<HTMLElement>('#read-title')!;
 const notice = document.querySelector<HTMLElement>('#read-notice')!;
@@ -83,7 +85,10 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
     if (!rendered) { body.textContent = shared.text; setReadyToShare(true); return; }
     body.textContent = 'Rendering…';
     try {
-      const { renderDocument } = await import('../view/active-renderer');
+      const { createDocumentRenderer, mountDocument } = await import('../view/active-renderer');
+      if (generation !== viewGeneration) return;
+      renderer ??= createDocumentRenderer();
+      const result = await renderer.render(shared.text, navigator.language);
       if (generation !== viewGeneration) return;
       const attachment = await prepareSharedInputs(sharePayloadFromHash(location.hash) ?? '', ready,
         () => generation === viewGeneration, remembered.canStoreInputs, {
@@ -94,7 +99,7 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
       if (generation !== viewGeneration) { attachment.destroy(); return; }
       inputs = attachment;
       const stage = document.createElement('div'); stage.style.visibility = 'hidden'; body.replaceChildren(stage);
-      const mounted = renderDocument(stage, shared.text, navigator.language, attachment.initialInputs, attachment.initialQuiz);
+      const mounted = mountDocument(stage, result, navigator.language, attachment.initialInputs, attachment.initialQuiz);
       live = mounted;
       await mounted.settled();
       if (generation !== viewGeneration) return;
@@ -104,7 +109,7 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
       setReadyToShare(true);
       if (focusInputReset === location.hash && document.activeElement === document.body) document.querySelector<HTMLButtonElement>('#reader-input-reset')!.focus({ preventScroll: true });
       focusInputReset = undefined;
-    } catch {
+    } catch (error) {
       if (generation === viewGeneration) {
         inputs?.destroy(); inputs = undefined; live?.destroy(); live = undefined;
         document.querySelector<HTMLElement>('#reader-input-state')!.hidden = true;
@@ -112,7 +117,7 @@ function showDocument(shared: SharedDocument, knownFormat: boolean, ready?: Prom
         title.hidden = false;
         body.textContent = shared.text;
         setReadyToShare(true);
-        notice.textContent = 'Could not render this document. Showing its text as written.';
+        notice.textContent = `${renderFailureText(error)} Showing its text as written.`;
         notice.hidden = false;
       }
     }
@@ -187,6 +192,6 @@ window.addEventListener('pageshow', event => {
   void render();
 });
 // Pasting another share link into the address bar only changes the fragment.
-window.addEventListener('pagehide', stopLive);
+window.addEventListener('pagehide', () => { stopLive(); renderer?.close(); });
 window.addEventListener('hashchange', () => { status.textContent = ''; void render(); });
 void render();

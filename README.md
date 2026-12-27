@@ -64,7 +64,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the issue, review and merge workflow.
 
 The PRD includes historical design intent; the UI document describes the current workspace. Dual panels, rich-text editing, retained version snapshots and broader editing commands are not implemented just because they appear there. Markdown preview and portable shared links are implemented as described above. Current UX work and the audit fixes are tracked in issues; check PR merge and production verification separately.
 
-Rendered Markdown bundles [Fira Math 0.3.4](src/view/fonts/README.md), licensed under [SIL OFL 1.1](public/fonts/FiraMath-OFL.txt). The math font loads lazily from the same origin; plain documents do not load it.
+Rendered Markdown bundles [Fira Math 0.3.4](src/view/fonts/README.md), licensed under [SIL OFL 1.1](public/fonts/FiraMath-OFL.txt). The math font loads lazily from the same origin; plain documents do not load it. The Preview Worker bundles ActiveMD's renderer and its dependencies; their licenses are published at [`/render-worker-notices.txt`](https://typebridge.net/render-worker-notices.txt).
 
 ## Standalone export prototype
 

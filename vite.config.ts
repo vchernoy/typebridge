@@ -2,10 +2,13 @@ import { defineConfig, defaultClientConditions, type Plugin } from 'vite';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 const BASE = '/';
 /** The offline interactive-HTML viewer template (#386), built by scripts/build-standalone.mjs. */
 const STANDALONE_TEMPLATE = 'standalone-template.html';
+/** Licenses of the code inside the Preview Worker. */
+const RENDER_WORKER_NOTICES = 'render-worker-notices.txt';
 
 /**
  * Publish the prebuilt standalone viewer template with the app, so Documents → Export as
@@ -63,6 +66,18 @@ function windowIdentityHarness(): Plugin {
   };
 }
 
+/** The Preview Worker is one prebuilt file with its dependencies inside; ActiveMD asks sites to publish its licenses. */
+function renderWorkerNotices(): Plugin {
+  return {
+    name: 'typebridge-render-worker-notices',
+    apply: 'build',
+    async generateBundle() {
+      const file = fileURLToPath(import.meta.resolve('@vchernoy/active-runtime/render/worker-notices.txt'));
+      this.emitFile({ type: 'asset', fileName: RENDER_WORKER_NOTICES, source: await readFile(file, 'utf8') });
+    },
+  };
+}
+
 function offlineServiceWorker(): Plugin {
   let lazyAssets = new Set<string>();
   return {
@@ -99,6 +114,7 @@ function offlineServiceWorker(): Plugin {
       lazyAssets = new Set([...renderer].filter(file => !shell.has(file)));
       // The export template is large and needed only when exporting: cache it on first use.
       if (bundle[STANDALONE_TEMPLATE]) lazyAssets.add(STANDALONE_TEMPLATE);
+      lazyAssets.add(RENDER_WORKER_NOTICES);
     },
     async closeBundle() {
       const root = 'dist';
@@ -114,9 +130,9 @@ function offlineServiceWorker(): Plugin {
       }
       await visit(root);
       assets.sort();
-      // Module Worker is emitted outside Rollup's main bundle. Like the preview
-      // renderer, cache it when first used, not for plain-text-only visitors.
-      for (const path of assets) if (/\/edit-diagnostics-worker-[^/]+\.js$/.test(path)) lazyAssets.add(path.slice(BASE.length));
+      // Module Workers are emitted outside Rollup's main bundle. Like the preview
+      // renderer, cache them when first used, not for plain-text-only visitors.
+      for (const path of assets) if (/\/(edit-diagnostics|render)-worker-[^/]+\.js$/.test(path)) lazyAssets.add(path.slice(BASE.length));
       const hash = createHash('sha256');
       for (const path of assets) {
         hash.update(path);
@@ -187,7 +203,7 @@ export default defineConfig({
   // The Markdown parser's named-character decoder has a DOM-free worker export.
   // Apply this condition in dev (dependency optimization) and build.
   resolve: { conditions: ['worker', ...defaultClientConditions] },
-  plugins: [standaloneTemplate(), windowIdentityHarness(), offlineServiceWorker()],
+  plugins: [standaloneTemplate(), windowIdentityHarness(), renderWorkerNotices(), offlineServiceWorker()],
   build: {
     rollupOptions: {
       input: {
