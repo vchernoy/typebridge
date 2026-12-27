@@ -35,6 +35,13 @@ test('unscoped / keeps legacy sessionStorage key names', async ({ page }) => {
   expect(keys.some(key => key.includes('::w:'))).toBe(false);
 });
 
+test('the two-window test page is not part of the published build', async ({ request }) => {
+  // The offline worker lists every built file, so a page missing from it is missing from dist.
+  const worker = await (await request.get('/sw.js')).text();
+  expect(worker).toContain('/read.html');
+  expect(worker).not.toContain('window-identity-harness');
+});
+
 test('two iframe windows isolate session hints and share document ownership', async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto('/window-identity-harness.html');

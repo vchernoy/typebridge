@@ -38,6 +38,31 @@ function standaloneTemplate(): Plugin {
   };
 }
 
+/**
+ * The two-window test page (#175) is for Playwright only: the preview server that e2e uses serves
+ * it from e2e/fixtures, so it never lands in dist, on the site or in the offline cache.
+ */
+function windowIdentityHarness(): Plugin {
+  const page = 'window-identity-harness.html';
+  return {
+    name: 'typebridge-window-identity-harness',
+    configurePreviewServer(server) {
+      server.middlewares.use('/' + page, (_request, response) => {
+        void readFile(join('e2e/fixtures', page), 'utf8').then(
+          source => {
+            response.setHeader('Content-Type', 'text/html; charset=utf-8');
+            response.end(source);
+          },
+          () => {
+            response.statusCode = 404;
+            response.end(`Missing e2e/fixtures/${page}`);
+          },
+        );
+      });
+    },
+  };
+}
+
 function offlineServiceWorker(): Plugin {
   let lazyAssets = new Set<string>();
   return {
@@ -162,7 +187,7 @@ export default defineConfig({
   // The Markdown parser's named-character decoder has a DOM-free worker export.
   // Apply this condition in dev (dependency optimization) and build.
   resolve: { conditions: ['worker', ...defaultClientConditions] },
-  plugins: [standaloneTemplate(), offlineServiceWorker()],
+  plugins: [standaloneTemplate(), windowIdentityHarness(), offlineServiceWorker()],
   build: {
     rollupOptions: {
       input: {
