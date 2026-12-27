@@ -36,3 +36,36 @@ test('reopens the editor and restores a saved Russian draft after offline refres
   await expect(field).toHaveValue('Редактирую без интернета');
   await context.setOffline(false);
 });
+
+test('offline reload initializes precached account UI without a lazy shared-runtime fetch', async ({ page, context }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const scripts = new Set<string>();
+  page.on('request', request => {
+    if (request.resourceType() === 'script') scripts.add(request.url());
+  });
+  await page.goto('/editor.html');
+  await expect(page.locator('#settings-account')).toBeAttached();
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+    }
+  });
+  // Check CacheStorage directly so the browser HTTP cache cannot hide a missing static import.
+  // Request routing breaks native offline navigation in Firefox; leave navigation unmodified.
+  const missingScripts = await page.evaluate(async urls => {
+    const missing: string[] = [];
+    for (const url of urls) if (!await caches.match(url)) missing.push(url);
+    return missing;
+  }, [...scripts]);
+  expect(scripts.size).toBeGreaterThan(0);
+  expect(missingScripts).toEqual([]);
+  await context.setOffline(true);
+  try {
+    await page.reload();
+    // Account settings is a dynamic UI import with static dependencies shared with lazy features.
+    await expect(page.locator('#settings-account')).toBeAttached();
+    expect(errors).toEqual([]);
+  } finally { await context.setOffline(false); }
+});

@@ -3,6 +3,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { eagerChunkAssets } from './src/build/offline-chunks.ts';
 
 const BASE = '/';
 /** The offline interactive-HTML viewer template (#386), built by scripts/build-standalone.mjs. */
@@ -110,8 +111,14 @@ function offlineServiceWorker(): Plugin {
         if (chunk.facadeModuleId?.includes('/node_modules/@clerk/clerk-js/')) visit(chunk.fileName, renderer, true);
       }
       for (const file of Object.keys(bundle)) if (file.endsWith('.wasm')) renderer.add(file);
-      // Shared shell dependencies stay eager; renderer-only modules and CSS load on demand.
-      lazyAssets = new Set([...renderer].filter(file => !shell.has(file)));
+      // Every default-precached UI chunk needs its static imports offline, not only the entries.
+      const eager = eagerChunkAssets(Object.values(bundle).filter(chunk => chunk.type === 'chunk').map(chunk => {
+        const metadata = chunk as typeof chunk & { viteMetadata?: { importedCss?: Set<string>; importedAssets?: Set<string> } };
+        return { fileName: chunk.fileName, imports: chunk.imports,
+          assets: [...(metadata.viteMetadata?.importedCss ?? []), ...(metadata.viteMetadata?.importedAssets ?? [])] };
+      }), renderer, shell);
+      // Shared eager dependencies stay eager; renderer-only modules and CSS load on demand.
+      lazyAssets = new Set([...renderer].filter(file => !eager.has(file)));
       // The export template is large and needed only when exporting: cache it on first use.
       if (bundle[STANDALONE_TEMPLATE]) lazyAssets.add(STANDALONE_TEMPLATE);
       lazyAssets.add(RENDER_WORKER_NOTICES);
