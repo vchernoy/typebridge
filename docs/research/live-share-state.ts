@@ -14,7 +14,9 @@ export type Head = Readonly<{
   epoch: number;
 }>;
 export type Document = Readonly<{ head: Head; source: string }>;
-export type Share = Readonly<{ document: Document; role: Role | null }>;
+// Offline uniqueness ledger. A production implementation must enforce issuance
+// atomically with persistence; the model is seeded with the initial commit.
+export type Share = Readonly<{ document: Document; role: Role | null; usedCommitIds: ReadonlySet<string> }>;
 export type Tab = Readonly<{
   mode: Mode;
   role: Role;
@@ -84,9 +86,13 @@ export function resolveByReload(t: Tab): Tab {
 export function save(s: Share, expected: Head, source: string, nextCommit: string): Share | null {
   // The production server must additionally authenticate an active capability and
   // check expiry, token, epoch, and this exact CAS atomically in persistent storage.
-  if (s.role !== "edit" || !same(s.document.head, expected) || !nextCommit || nextCommit === expected.commitId)
+  if (s.role !== "edit" || !same(s.document.head, expected) || !nextCommit || s.usedCommitIds.has(nextCommit))
     return null;
-  return { ...s, document: { head: { ...expected, revision: expected.revision + 1, commitId: nextCommit }, source } };
+  return {
+    ...s,
+    usedCommitIds: new Set([...s.usedCommitIds, nextCommit]),
+    document: { head: { ...expected, revision: expected.revision + 1, commitId: nextCommit }, source },
+  };
 }
 export function acceptOwnSave(t: Tab, expected: Head, sent: string, saved: Document): Tab {
   // User may keep typing while an earlier save is in flight.
@@ -107,10 +113,11 @@ export function revoke(s: Share, expected: Head): Share | null {
 }
 export function reissue(s: Share, expected: Head, role: Role, nextCommit: string): Share | null {
   // A new epoch requires a fresh secret and encryption key in the real system.
-  if (s.role !== null || !same(s.document.head, expected) || !nextCommit || nextCommit === expected.commitId)
+  if (s.role !== null || !same(s.document.head, expected) || !nextCommit || s.usedCommitIds.has(nextCommit))
     return null;
   return {
     role,
+    usedCommitIds: new Set([...s.usedCommitIds, nextCommit]),
     document: {
       ...s.document,
       head: { ...expected, epoch: expected.epoch + 1, revision: expected.revision + 1, commitId: nextCommit },

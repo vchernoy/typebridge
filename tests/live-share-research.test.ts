@@ -28,7 +28,7 @@ test("Live Share research: shared revision, independent windows, stale edits, an
     head: { documentId: "synthetic", generation: "g1", revision: 1, commitId: "c1", epoch: 1 },
     source: "first",
   };
-  let share: Share = { document: initial, role: "edit" };
+  let share: Share = { document: initial, role: "edit", usedCommitIds: new Set([initial.head.commitId]) };
   let aEdit = createTab(initial, "edit", "edit"),
     aRendered = createTab(initial, "edit", "rendered");
   let bEdit = createTab(initial, "edit", "edit"),
@@ -59,7 +59,9 @@ test("Live Share research: shared revision, independent windows, stale edits, an
   eq(aRendered.mode, "rendered");
   aEdit = edit(aEdit, "third");
   const aBase = aEdit.base.head;
+  eq(save(share, aBase, aEdit.draft!, "c1"), null); // Cannot reuse an earlier commit.
   share = save(share, aBase, aEdit.draft!, "c3")!;
+  eq(receive(createTab(initial, "view", "rendered"), share.document).base.source, "third");
   aEdit = acceptOwnSave(aEdit, aBase, "third", share.document);
   aRendered = receive(aRendered, share.document);
   bEdit = receive(bEdit, share.document);
@@ -112,7 +114,10 @@ test("Live Share research: shared revision, independent windows, stale edits, an
   const closed = revoke(share, share.document.head)!;
   eq(closed.role, null);
   eq(save(closed, closed.document.head, "blocked", "c7"), null);
+  eq(reissue(closed, closed.document.head, "view", "c1"), null);
+  eq(reissue(closed, closed.document.head, "view", "c6"), null);
   const issued = reissue(closed, closed.document.head, "view", "c7")!;
+  eq([...issued.usedCommitIds], ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]);
   eq(issued.document.head.documentId, initial.head.documentId);
   eq(issued.document.head.epoch, 2);
   eq(issued.role, "view");
@@ -121,5 +126,5 @@ test("Live Share research: shared revision, independent windows, stale edits, an
   eq(save(issued, share.document.head, "old epoch", "c8"), null);
   eq(receive(aRendered, issued.document).base.source, "fifth"); // replacement link must be opened afresh
   eq(save({ ...share, role: "view" }, share.document.head, "blocked", "c8"), null);
-  assert.equal(count, 48);
+  assert.equal(count, 53);
 });

@@ -18,6 +18,11 @@ No browser bundle, account route, persistence path or sharing settings import it
 dirty drafts, own-save completion while typing, and a role/epoch fence after revoke/reissue.
 Tests live in `tests/live-share-research.test.ts` and run in the normal Vitest suite.
 The role in the model is only a **synthetic pre-authorized role**, not proof of authentication.
+The synthetic share starts with a uniqueness ledger containing its initial commit ID; every save
+and reissue rejects all previously issued IDs, even across epochs. Production must enforce
+uniqueness atomically with the authenticated CAS, not copy the growing in-memory set literally.
+The model conservatively treats any edit as dirty, even a return to the original text; explicit
+discard/no-op UX and in-flight save reconciliation remain design work.
 The model does not implement transport, encryption, capability parsing, time/expiry, revision storage,
 history restoration, browser or account Save Back. Those remain integration and threat-model work.
 
