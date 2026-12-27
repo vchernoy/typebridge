@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { dialog, ORIGIN, serveAccount, setUp, signIn, unlockWithCode } from './account-helpers';
 import { accountTestServer } from '../server/src/test-account-server';
-import { closeSettings, documentAction, fillHostEditor, openSettings, setAutosave, setHostAutosave } from './settings-helpers';
+import { closeSettings, documentAction, fillHostEditor, openSettings, setAutosave, setHostAutosave, currentDocumentId, selectDocument } from './settings-helpers';
 
 // Documents → Save to account / Open from account… (#435): one document at a time, encrypted in
 // the browser, with a conflict choice when another device saved first.
@@ -494,5 +494,56 @@ for (const choice of ['delete', 'older-copy'] as const) {
     await list.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(list).toHaveCount(0);
     expect(requests.filter(r => r.method === 'DELETE')).toHaveLength(0);
+  });
+}
+
+
+for (const choice of ['accept', 'replace'] as const) {
+  test(`an old local copy asks after a restored account counter catches up; ${choice} (#662)`, async ({ page, context }) => {
+    const { server } = await serveAccount(context);
+    await signIn(page);
+    await setUp(page);
+    await closeSettings(page);
+    await write(page, 'Restore report', 'First history one');
+    await documentAction(page, '#account-save');
+    await expect(status(page)).toContainText('Saved to your account, encrypted.');
+    const restore = server.backUp();
+    await expect.poll(() => currentDocumentId(page)).not.toBe('');
+    const original = await currentDocumentId(page);
+    const save = async (text: string, revision: number): Promise<void> => {
+      await page.locator('#editor').fill(text);
+      await documentAction(page, '#account-save');
+      await expect.poll(async () => (await server.store.list('user_a'))[0]?.revision).toBe(revision);
+      await expect(status(page)).toContainText('Saved to your account, encrypted.');
+    };
+    await save('First history two', 2);
+    await save('First history three', 3);
+    if (choice === 'replace') {
+      await documentAction(page, '#account-open');
+      await dialog(page, 'Open from account').getByRole('button', { name: /^Restore report/ }).click();
+      await expect(page.locator('#editor')).toHaveValue('First history three');
+    }
+    restore();
+    if (choice === 'accept') {
+      await documentAction(page, '#account-open');
+      await dialog(page, 'Open from account').getByRole('button', { name: /^Restore report/ }).click();
+      await dialog(page, 'Older account copy').getByRole('button', { name: 'Open anyway' }).click();
+      await expect(page.locator('#editor')).toHaveValue('First history one');
+      await save('Restored history two', 2);
+    } else {
+      await page.locator('#editor').fill('Restored history two');
+      await documentAction(page, '#account-save');
+      await dialog(page, 'Account copy is older').getByRole('button', { name: 'Replace account copy' }).click();
+      await expect.poll(async () => (await server.store.list('user_a'))[0]?.revision).toBe(2);
+    }
+    await save('Restored history three', 3);
+    await selectDocument(page, original);
+    await expect(page.locator('#editor')).toHaveValue('First history three');
+    await page.locator('#editor').fill('Keep this original local text');
+    await documentAction(page, '#account-save');
+    await dialog(page, 'Account copy changed').getByRole('button', { name: 'Cancel' }).click();
+    await expect(status(page)).toContainText('Not saved to your account.');
+    await expect(page.locator('#editor')).toHaveValue('Keep this original local text');
+    expect((await server.store.list('user_a'))[0]?.revision).toBe(3);
   });
 }
