@@ -273,3 +273,120 @@ describe('newest revisions seen (#446)', () => {
     }
   });
 });
+
+for (const choice of ['accept', 'replace'] as const) {
+  for (const blocked of [false, true]) {
+    it(`invalidates newer local links after ${choice} of a restored revision; blocked storage=${blocked} (#662)`, async () => {
+      const server = accountTestServer({ now: NOW });
+      const kept = memoryStorage();
+      let denyWrites = false;
+      const storage = { getItem: kept.getItem, setItem: (key: string, value: string) => {
+        if (denyWrites) throw new Error('Storage unavailable');
+        kept.setItem(key, value);
+      } };
+      const { docs, keyId, recoveryCode } = await device(server, undefined, storage);
+      await docs.save('original', doc('revision one'));
+      const restore = server.backUp();
+      await docs.save('original', doc('revision two'));
+      docs.link('second-copy', 'original', 2, keyId);
+      await docs.save('original', doc('revision three'));
+      docs.link('unrelated-copy', 'unrelated', 9, keyId);
+      docs.link('foreign-copy', 'original', 9, 'another-account-key');
+      restore();
+      denyWrites = blocked;
+
+      if (choice === 'accept') docs.acceptStale('original', 1, keyId);
+      docs.link('restored-copy', 'original', 1, keyId);
+      const base = choice === 'replace' ? { revision: 1, keyId, replace: true as const } : undefined;
+      expect(await docs.save('restored-copy', doc('new history two'), base)).toEqual({ ok: true, revision: 2 });
+      // A previous revision 2 must not silently overwrite this different revision 2.
+      expect(docs.linked('second-copy')).toEqual({ accountId: 'original', revision: 0 });
+      expect(await docs.save('second-copy', doc('old history two'))).toMatchObject({ ok: false, reason: 'conflict', current: 2 });
+      expect(await docs.save('restored-copy', doc('new history three'))).toEqual({ ok: true, revision: 3 });
+      expect(docs.linked('original')).toEqual({ accountId: 'original', revision: 0 });
+      expect(await docs.save('original', doc('old history three'))).toMatchObject({ ok: false, reason: 'conflict', current: 3 });
+      expect(await docs.open('original')).toMatchObject({ ok: true, content: doc('new history three') });
+      expect(docs.linked('unrelated-copy')).toEqual({ accountId: 'unrelated', revision: 9 });
+      expect(JSON.parse(kept.getItem('typebridge.accountLinks.v1')!)['another-account-key']['foreign-copy']).toEqual({ accountId: 'original', revision: 9 });
+      if (!blocked) {
+        const reopened = await device(server, recoveryCode, storage);
+        expect(reopened.docs.linked('original')).toEqual({ accountId: 'original', revision: 0 });
+      }
+    });
+  }
+}
+
+it('invalidates old links even when the confirmed replacement lands but its answer is lost (#662)', async () => {
+  const server = accountTestServer({ now: NOW });
+  let loseAnswer = false;
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await server.fetch(input, init);
+    if (loseAnswer && init?.method === 'PUT' && response.ok) {
+      loseAnswer = false;
+      throw new TypeError('Lost answer');
+    }
+    return response;
+  }) as typeof server.fetch;
+  const { docs, keyId } = await device({ fetch });
+  await docs.save('original', doc('first'));
+  const restore = server.backUp();
+  await docs.save('original', doc('second'));
+  docs.link('second-copy', 'original', 2, keyId);
+  restore();
+  docs.link('restored-copy', 'original', 1, keyId);
+  loseAnswer = true;
+  expect(await docs.save('restored-copy', doc('replacement'), { revision: 1, keyId, replace: true })).toMatchObject({ ok: false, reason: 'failed' });
+  expect((await server.store.list('user_a'))[0]?.revision).toBe(2);
+  expect(await docs.save('second-copy', doc('must not overwrite'))).toMatchObject({ ok: false, reason: 'conflict', current: 2 });
+  expect(await docs.open('original')).toMatchObject({ ok: true, content: doc('replacement') });
+});
+
+it('retires newer links kept only in memory when link storage cannot be read or written (#662)', async () => {
+  const server = accountTestServer({ now: NOW });
+  const blocked = { getItem: () => { throw new Error('Blocked'); }, setItem: () => { throw new Error('Blocked'); } };
+  const { docs, keyId } = await device(server, undefined, blocked);
+  await docs.save('original', doc('one'));
+  const restore = server.backUp();
+  await docs.save('original', doc('two'));
+  restore();
+  docs.acceptStale('original', 1, keyId);
+  docs.link('restored-copy', 'original', 1, keyId);
+  expect(await docs.save('restored-copy', doc('new two'))).toEqual({ ok: true, revision: 2 });
+  expect(await docs.save('original', doc('old two'))).toMatchObject({ ok: false, reason: 'conflict', current: 2 });
+});
+
+it('does not revive an invalidated deleted link when a confirmed replacement conflicts (#662)', async () => {
+  const server = accountTestServer({ now: NOW });
+  const laptop = await device(server);
+  await laptop.docs.save('original', doc('one'));
+  const restore = server.backUp();
+  await laptop.docs.save('original', doc('two'));
+  await laptop.docs.save('original', doc('three'));
+  await laptop.docs.delete('original', 3, laptop.keyId);
+  restore();
+  const phone = await device(server, laptop.recoveryCode);
+  phone.docs.link('phone', 'original', 1, phone.keyId);
+  await phone.docs.save('phone', doc('new two'));
+  await phone.docs.save('phone', doc('new three'));
+  expect(await laptop.docs.save('original', doc('late replacement'), { revision: 1, keyId: laptop.keyId, replace: true })).toMatchObject({ ok: false, reason: 'conflict', current: 3 });
+  expect(await laptop.docs.save('original', doc('must still ask'))).toMatchObject({ ok: false, reason: 'conflict', current: 3 });
+  expect(await phone.docs.open('original')).toMatchObject({ ok: true, content: doc('new three') });
+});
+
+it('ignores damaged unrelated link entries while retiring valid newer links (#662)', async () => {
+  const server = accountTestServer({ now: NOW });
+  const storage = memoryStorage();
+  const { docs, keyId } = await device(server, undefined, storage);
+  await docs.save('original', doc('one'));
+  const restore = server.backUp();
+  await docs.save('original', doc('two'));
+  const records = JSON.parse(storage.getItem('typebridge.accountLinks.v1')!);
+  records[keyId].broken = null;
+  records[keyId].number = 7;
+  storage.setItem('typebridge.accountLinks.v1', JSON.stringify(records));
+  restore();
+  docs.acceptStale('original', 1, keyId);
+  docs.link('restored-copy', 'original', 1, keyId);
+  expect(await docs.save('restored-copy', doc('new two'))).toEqual({ ok: true, revision: 2 });
+  expect(await docs.save('original', doc('old two'))).toMatchObject({ ok: false, reason: 'conflict', current: 2 });
+});

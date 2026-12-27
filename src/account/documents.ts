@@ -125,6 +125,22 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
     else unstored[key] = { ...unstored[key], [localId]: { accountId, revision } };
   };
 
+  // A restored account can eventually reuse an old revision number. Copies from the
+  // discarded newer history must ask again, even after the counter catches up (#662).
+  const invalidateNewerLinks = (accountId: string, revision: number, key: string) => {
+    const invalidate = (links: Links | undefined): Links | undefined => {
+      const newer = Object.entries(links ?? {}).filter(([, link]) => link && typeof link === 'object' && link.accountId === accountId && Number.isSafeInteger(link.revision) && link.revision > revision);
+      return newer.length ? { ...links, ...Object.fromEntries(newer.map(([localId]) => [localId, { accountId, revision: 0 }])) } : undefined;
+    };
+    const pending = invalidate(unstored[key]);
+    if (pending) unstored[key] = pending;
+    const all = readRecords<Link>(storage, ACCOUNT_LINKS_STORAGE);
+    const changed = invalidate(all[key]);
+    if (changed && !writeRecords(storage, ACCOUNT_LINKS_STORAGE, { ...all, [key]: changed })) {
+      unstored[key] = { ...changed, ...unstored[key] };
+    }
+  };
+
   /**
    * `before`: the account's seen marks, read before the request that showed the delete. `goneAt`:
    * the newest revision that may have been deleted.
@@ -149,7 +165,10 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
       return link && { accountId: link.accountId, revision: link.revision };
     },
     link: setLink,
-    acceptStale: (accountId, revision, key) => seen.accept(key, accountId, revision),
+    acceptStale: (accountId, revision, key) => {
+      invalidateNewerLinks(accountId, revision, key);
+      seen.accept(key, accountId, revision);
+    },
 
     async save(localId, content, base) {
       const unlocked = account.use();
@@ -160,6 +179,9 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
       const accountId = link?.accountId ?? localId;
       // This browser deleted it, so ask without sending anything.
       if (link?.deleted && !base) return { ok: false, reason: 'conflict', current: null, deletedRevision: link.revision, keyId: key };
+      // A confirmed replacement can land even when its answer is lost. Retire old
+      // links at the choice, before sending it, rather than trusting an acknowledgement.
+      if (base) invalidateNewerLinks(accountId, base.revision, key);
       try {
         const revision = await saveDocument(account.client, unlocked, accountId, base?.revision ?? link?.revision ?? 0, {
           title: content.title,
@@ -172,8 +194,8 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         return { ok: true, revision };
       } catch (error) {
         if (error instanceof ConflictError) {
-          // Another device changed it after the delete: drop the mark, so the next save asks the server.
-          if (link?.deleted) setLink(localId, accountId, link.revision, key);
+          // Drop a deleted mark, but do not revive a revision retired by the chosen older base.
+          if (link?.deleted) setLink(localId, accountId, base && link.revision > base.revision ? 0 : link.revision, key);
           const newest = Math.max(link?.revision ?? 0, newestSeen(marks[accountId]));
           const older = error.current !== null && error.current < newest ? { seen: newest } : {};
           return { ok: false, reason: 'conflict', current: error.current, keyId: key, ...older, ...(error.deletedRevision !== undefined ? { deletedRevision: error.deletedRevision } : {}) };
