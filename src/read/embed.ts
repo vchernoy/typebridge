@@ -5,11 +5,13 @@ import './embed.css';
 import { decodeSharePayload, sharePayloadFromHash, type DecodeFailure } from '../editor/share-link';
 import { keepShareFragment } from './local-anchors';
 import { readingView, suppliesPageHeading } from './view';
+import { renderFailureText } from '../view/render-failure';
 
 const heading = document.querySelector<HTMLElement>('#embed-title')!;
 const content = document.querySelector<HTMLElement>('#embed-content')!;
 const notice = document.querySelector<HTMLElement>('#embed-notice')!;
-let mounted: ReturnType<typeof import('../view/active-renderer').renderDocument> | undefined;
+let mounted: ReturnType<typeof import('../view/active-renderer').mountDocument> | undefined;
+let renderer: ReturnType<typeof import('../view/active-renderer').createDocumentRenderer> | undefined;
 let generation = 0;
 
 const FAILURE_MESSAGES: Record<DecodeFailure, string> = {
@@ -36,6 +38,7 @@ function showNotice(text: string | undefined): void {
 
 async function render(): Promise<void> {
   const current = ++generation;
+  renderer?.cancel();
   mounted?.destroy();
   mounted = undefined;
   heading.hidden = true;
@@ -63,21 +66,24 @@ async function render(): Promise<void> {
   }
   content.className = 'active-reading';
   try {
-    const { renderDocument, renderTitle } = await import('../view/active-renderer');
+    const { createDocumentRenderer, mountDocument, renderTitle } = await import('../view/active-renderer');
     if (current !== generation) return;
     if (doc.heading !== false && title.includes('$')) renderTitle(heading, title);
-    mounted = renderDocument(content, doc.text, navigator.language, doc.inputs ? new Map(doc.inputs.values) : undefined, doc.quiz);
+    renderer ??= createDocumentRenderer();
+    const rendered = await renderer.render(doc.text, navigator.language);
+    if (current !== generation) return;
+    mounted = mountDocument(content, rendered, navigator.language, doc.inputs ? new Map(doc.inputs.values) : undefined, doc.quiz);
     await mounted.settled();
     if (current === generation && suppliesPageHeading(content.querySelector(':scope > .active-doc > :first-child'))) heading.hidden = true;
-  } catch {
+  } catch (error) {
     if (current !== generation) return;
     mounted?.destroy();
     mounted = undefined;
     content.className = 'read-text';
     content.textContent = doc.text;
-    showNotice('Could not render this document. Showing its text as written.');
+    showNotice(`${renderFailureText(error)} Showing its text as written.`);
   }
 }
 window.addEventListener('hashchange', () => { void render(); });
-window.addEventListener('pagehide', () => { ++generation; mounted?.destroy(); });
+window.addEventListener('pagehide', () => { ++generation; renderer?.close(); mounted?.destroy(); });
 void render();

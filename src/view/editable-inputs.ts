@@ -5,10 +5,10 @@ import { AUTOSAVE_PREF_KEY } from '../editor/drafts';
 import { onStorageClear } from '../editor/clear-data';
 import { PREFS_EVENT } from './prefs-sync';
 import type { StoredDraft } from '../editor/indexeddb';
-import type { renderDocument } from './active-renderer';
+import type { mountDocument } from './mount-document';
 import { captureInputs, type InputSnapshot } from '../editor/input-snapshot';
 import { sameQuizState, storedQuizState, type StoredQuizState } from '../editor/quiz-state';
-type Live = ReturnType<typeof renderDocument>;
+type Live = ReturnType<typeof mountDocument>;
 export type EditableInputAccess = { db?: IDBDatabase; draft: StoredDraft; public: boolean; canEditInputs: boolean };
 /** Memory belongs to document IDs in this editor, never to source strings or DOM controls. */
 export function createEditableInputs(access: () => EditableInputAccess, reload: () => void) {

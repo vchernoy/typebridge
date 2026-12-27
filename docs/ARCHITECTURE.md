@@ -132,8 +132,13 @@ is limited to 1 MB UTF-8, the result to 2,000 messages / 256 KB; a 350 ms deboun
 10 s startup and 3.5 s work deadline, termination on change/pagehide and revision guards
 exclude stale results and unbounded main-thread rendering. No synchronous fallback. The
 Worker bundle is lazy-cached for offline checks after first online use, independent of Preview.
-Preview rendering itself remains unchanged.
-`view/active-renderer.ts` is the dynamic-import boundary for remark-active, active-runtime,
+Preview, the Share preview, the reading page and embeds render in a Worker too: `view/render-worker.ts`,
+the self-contained renderer that ActiveMD 0.43.0 publishes. The source is limited to 1 MB, the result
+to 8 MiB / 2,000 messages, with a separate 10 s startup and a 3.5 s render deadline. A newer render or leaving the view
+terminates the Worker. No synchronous fallback: past a limit the editor says so, and the reading page and
+embeds show the source with a notice. `mount()` still runs on the page's thread, under Calc's limits.
+Exported HTML files allow no Worker, so `standalone/render-document.ts` renders them synchronously.
+`view/active-renderer.ts` is the dynamic-import boundary for the render client, active-runtime,
 calc and KaTeX. Only `renderActive`'s sanitized HTML enters `innerHTML`; raw document text is
 never interpreted as HTML by TypeBridge. Math uses MathML, with no KaTeX font/CSS download.
 Calc reader values live in the mounted runtime, not document persistence. Runtime teardown also

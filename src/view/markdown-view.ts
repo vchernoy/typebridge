@@ -1,4 +1,5 @@
 import { createEditableInputs, type EditableInputAccess } from './editable-inputs';
+import { renderFailureText } from './render-failure';
 import type { createEditDiagnostics } from './edit-diagnostics';
 import type { SourceGutter } from '../ui/source-gutter';
 import { lineStarts, offsetForLineColumn } from '../editor/goto-line';
@@ -91,11 +92,12 @@ export function setupMarkdownView(deps: {
   try { if (sessionStorage.getItem(deps.key) === 'rendered') preferred = 'rendered'; } catch { /* Edit fallback. */ }
   let generation = 0;
   let previous = '';
-  let live: ReturnType<typeof import('./active-renderer').renderDocument> | undefined;
+  let live: ReturnType<typeof import('./active-renderer').mountDocument> | undefined;
+  let renderer: ReturnType<typeof import('./active-renderer').createDocumentRenderer> | undefined;
   let acceptedSource: { id: string; text: string; quizSeeds: ReadonlySet<string | undefined> } | undefined;
   let pageActive = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const stop = (): void => { generation++; clearTimeout(timer); stopDiagnostics(); attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; };
+  const stop = (): void => { generation++; clearTimeout(timer); stopDiagnostics(); renderer?.cancel(); attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; };
   function edit(): void {
     preferred = 'edit';
     try { sessionStorage.setItem(deps.key, preferred); } catch { /* Per-window preference is optional. */ }
@@ -106,14 +108,17 @@ export function setupMarkdownView(deps: {
     root.textContent = 'Rendering…';
     problems.hidden = true; problems.replaceChildren(list); list.replaceChildren();
     try {
-      const { renderDocument } = await import('./active-renderer');
+      const { createDocumentRenderer, mountDocument } = await import('./active-renderer');
+      if (generation !== started) return;
+      renderer ??= createDocumentRenderer();
+      const rendered = await renderer.render(text, navigator.language);
       if (generation !== started) return;
       const documentId = deps.shown().id;
       const prepared = await inputState.prepare(documentId, () => generation === started);
       if (generation !== started) { prepared.destroy(); return; }
       attachment = prepared;
       const stage = document.createElement('div'); stage.style.visibility = 'hidden'; root.replaceChildren(stage);
-      live = renderDocument(stage, text, navigator.language, prepared.initialInputs, prepared.initialQuiz);
+      live = mountDocument(stage, rendered, navigator.language, prepared.initialInputs, prepared.initialQuiz);
       await live.settled();
       if (generation !== started) return;
       prepared.bind(live); acceptedSource = { id: documentId, text, quizSeeds: live.quizSeeds }; stage.style.removeProperty('visibility');
@@ -143,8 +148,8 @@ export function setupMarkdownView(deps: {
         details.append(summary, list); problems.replaceChildren(details);
       }
       problems.hidden = !live.messages.length;
-    } catch {
-      if (generation === started) { acceptedSource = undefined; attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; root.textContent = 'Could not render this document. Switch to Edit to read the source.'; }
+    } catch (error) {
+      if (generation === started) { acceptedSource = undefined; attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; root.textContent = `${renderFailureText(error)} Switch to Edit to read the source.`; }
     }
   }
   function sync(): void {
@@ -181,7 +186,7 @@ export function setupMarkdownView(deps: {
   for (const event of ['input', 'historychange']) field.addEventListener(event, sync);
   field.addEventListener('compositionstart', () => { composing = true; sync(); });
   field.addEventListener('compositionend', () => { composing = false; sync(); });
-  window.addEventListener('pagehide', () => { pageActive = false; stop(); });
+  window.addEventListener('pagehide', () => { pageActive = false; stop(); renderer?.close(); });
   window.addEventListener('pageshow', event => { if (event.persisted) { pageActive = true; previous = ''; sync(); } });
   function currentSource() {
     const draft = deps.shown();

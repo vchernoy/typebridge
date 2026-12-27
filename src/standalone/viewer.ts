@@ -1,4 +1,4 @@
-import { renderDocument } from '../view/active-renderer';
+import { renderDocument } from './render-document';
 import { keepShareFragment } from '../read/local-anchors';
 import { decodeDocument } from './document';
 

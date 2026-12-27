@@ -5,10 +5,10 @@ import { readerStorageAllowed, REMEMBER_SHARED_KEY, REMEMBER_SHARED_EVENT } from
 import { SHARED_REMOVAL_KEY } from '../editor/shared-invalidation';
 import { AUTOSAVE_PREF_KEY } from '../editor/drafts';
 import { PREFS_EVENT } from '../view/prefs-sync';
-import type { renderDocument } from '../view/active-renderer';
+import type { mountDocument } from '../view/mount-document';
 import type { InputSnapshot } from '../editor/input-snapshot';
 import { sameQuizState, storedQuizState, type StoredQuizState } from '../editor/quiz-state';
-type Live = ReturnType<typeof renderDocument>;
+type Live = ReturnType<typeof mountDocument>;
 type UI = { panel: HTMLElement; status: HTMLElement; reset: HTMLButtonElement; load: HTMLButtonElement; keep: HTMLButtonElement };
 const CHANNEL = 'typebridge-reader-inputs.v1';
 export async function prepareSharedInputs(payload: string, remembered: Promise<void> | undefined,

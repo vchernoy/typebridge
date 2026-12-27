@@ -95,7 +95,7 @@ claim physical Safari/macOS/iOS or real-device verification.
   asset files or external CSS URLs. Rolldown can label an already inlined dynamic
   import with the IIFE's own filename; this self metadata is allowed only with no
   actual import expression or separate target/chunk.
-- The existing `renderDocument` supplies ActiveMD parser/calc/runtime, KaTeX,
+- `standalone/render-document.ts` renders on the page's thread (the file's policy allows no Worker) and supplies ActiveMD parser/calc/runtime, KaTeX,
   optional control styles and Fira Math. The resulting template embeds JS/CSS/font;
   default MathML output uses the embedded Fira MATH font, not KaTeX HTML font assets;
   there are no required workers, WASM, remote fonts or secondary files.

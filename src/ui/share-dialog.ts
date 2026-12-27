@@ -168,9 +168,11 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     [...previewText.querySelectorAll('[id]')].find(element => element.id === id)?.scrollIntoView({ block: 'nearest' });
   });
   let previewGeneration = 0;
-  let live: ReturnType<typeof import('../view/active-renderer').renderDocument> | undefined;
+  let live: ReturnType<typeof import('../view/active-renderer').mountDocument> | undefined;
+  let renderer: ReturnType<typeof import('../view/active-renderer').createDocumentRenderer> | undefined;
   const updatePreview = async (): Promise<void> => {
     const current = ++previewGeneration;
+    renderer?.cancel();
     live?.destroy();
     live = undefined;
     previewTitle.hidden = !showHeading;
@@ -179,10 +181,13 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     preview.setAttribute('aria-label', format === 'markdown' ? 'Document source preview' : 'What the reader sees');
     if (!previewDisclosure.open || view !== 'rendered' || format !== 'markdown') return;
     try {
-      const { renderDocument } = await import('../view/active-renderer');
+      const { createDocumentRenderer, mountDocument } = await import('../view/active-renderer');
+      if (current !== previewGeneration) return;
+      renderer ??= createDocumentRenderer();
+      const rendered = await renderer.render(text, navigator.language);
       if (current !== previewGeneration) return;
       previewText.className = 'share-preview-rendered active-reading';
-      live = renderDocument(previewText, text, navigator.language, include.checked && snapshot ? new Map(snapshot.values) : undefined);
+      live = mountDocument(previewText, rendered, navigator.language, include.checked && snapshot ? new Map(snapshot.values) : undefined);
       previewTitle.hidden = !showHeading || suppliesPageHeading(previewText.querySelector(':scope > .active-doc > :first-child'));
       preview.setAttribute('aria-label', 'Rendered document preview');
     } catch {
@@ -511,6 +516,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     // An upload still in flight finishes for a dialog nobody can reach: treat it as stale, so it is
     // kept in the made-links list or deleted outright (#431 review).
     short?.invalidate();
+    renderer?.close();
     live?.destroy();
   }
 }

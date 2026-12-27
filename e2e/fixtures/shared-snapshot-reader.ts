@@ -1,6 +1,6 @@
 /** Exercise the supported receiver boundary without enabling v2 product routes. */
 import { prepareSharedInputs } from '../../src/read/shared-inputs';
-import { renderDocument } from '../../src/view/active-renderer';
+import { renderDocument } from '../../src/standalone/render-document';
 import type { InputSnapshot } from '../../src/editor/input-snapshot';
 
 export const source = '```calc\ninput x = 2 in 1..10\ninput seed = 3 in 0..20\ny = x + seed\n```\n\n:input[x] :value[y]\n\n$y={{y}}$\n\n:::when[x > 4]\nRevealed\n:::';
