@@ -87,6 +87,8 @@ Below the list, the chosen version is compared with the text in the window as it
 - **Delete history…** asks first, then deletes all versions of this document. **Keep history** returns to the dialog.
 - **Close** or Escape closes the dialog, and focus returns to ▾. Closing the window with its × closes the dialog too, before the question about unsaved text.
 
+If saving fails because browser storage is full, TypeBridge can drop one oldest version of the current document and retry once. It always keeps the newest version and leaves other documents’ history alone. If no version can be dropped or saving still fails, the existing save-failure notice and copy/export recovery remain available (#663).
+
 Without versions the dialog says that there are none yet and, when it applies, that the document is private or history is turned off. The read-only comparison window does not offer History….
 
 ### Markdown document view (#244)
