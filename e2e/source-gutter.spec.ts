@@ -26,17 +26,35 @@ async function installLongSource(page: Page, text: string): Promise<void> {
     el.dispatchEvent(new Event('input', { bubbles: true }));
   }, text);
 }
+// Assigning scrollTop changes the native hit target before the scroll event clears the old
+// mirror rows. The app's earlier scroll listener schedules paint before this frame callback.
+async function scrollNativeField(page: Page, top: number): Promise<void> {
+  await page.locator('#editor').evaluate((field: HTMLTextAreaElement, top) => new Promise<void>(done => {
+    const painted = (): void => { requestAnimationFrame(() => done()); };
+    const before = field.scrollTop;
+    field.addEventListener('scroll', painted, { once: true });
+    field.scrollTop = top;
+    // A clamped/no-op assignment emits no event.
+    if (field.scrollTop === before) {
+      field.removeEventListener('scroll', painted);
+      done();
+    }
+  }), top);
+}
+
 async function clickNativeRow(page: Page, line: number): Promise<void> {
   const field = page.locator('#editor');
   // Check a real browser pointer against the native textarea, not just mirror math.
-  const point = await row(page, line).evaluate(el => {
+  const point = await field.evaluate((field: HTMLTextAreaElement, line) => {
+    // Row nodes are replaced on every paint. Resolve and measure in the same browser task,
+    // rather than holding a row handle across the protocol round trip.
+    const el = document.querySelector<HTMLElement>('#source-decoration .source-line[data-line="' + line + '"]')!;
     const r = el.getBoundingClientRect();
-    const field = document.querySelector<HTMLTextAreaElement>('#editor')!;
     const b = field.getBoundingClientRect();
     const style = getComputedStyle(field);
     return { x: b.left + field.clientLeft + parseFloat(style.paddingLeft) + 3,
       y: r.top + parseFloat(style.lineHeight) / 2, top: b.top + field.clientTop, bottom: b.bottom - field.clientTop };
-  });
+  }, line);
   expect(point.y).toBeGreaterThan(point.top);
   expect(point.y).toBeLessThan(point.bottom);
   await page.mouse.click(point.x, point.y);
@@ -68,7 +86,7 @@ test('optional gutter preserves selection and follows native wrapping, scroll, r
   await option.check();
   await expect(field).toHaveValue(accepted);
   await field.scrollIntoViewIfNeeded();
-  await field.evaluate((el: HTMLTextAreaElement) => { el.scrollTop = 0; });
+  await scrollNativeField(page, 0);
   await expect(row(page, 1)).toBeVisible();
   await expect(row(page, 2).locator('.source-line-number')).toHaveText('2');
   expect(await field.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(2);
@@ -77,12 +95,12 @@ test('optional gutter preserves selection and follows native wrapping, scroll, r
   await clickNativeRow(page, 1);
   await expect(field).toHaveValue(accepted);
   // The fourth line may start below the visible area after the long wrap.
-  await field.evaluate((el: HTMLTextAreaElement) => { el.scrollTop = 230; });
+  await scrollNativeField(page, 230);
   await expect(row(page, 4)).toBeVisible();
   await clickNativeRow(page, 4);
   await expect(field).toHaveValue(accepted);
   await page.setViewportSize({ width: 800, height: 900 });
-  await field.evaluate((el: HTMLTextAreaElement) => { el.scrollTop = 0; });
+  await scrollNativeField(page, 0);
   await expect.poll(async () => { const h = (await row(page, 2).boundingBox())?.height ?? 0; return h > 0 && h < height; }).toBe(true);
   await clickNativeRow(page, 3);
   await expect(field).toHaveValue(accepted);
