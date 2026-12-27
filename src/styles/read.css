@@ -12,6 +12,20 @@ body.read-page {
 :root:has(.read-actions) {
   scrollbar-gutter: stable;
 }
+.read-provenance {
+  margin: 16px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 0.9rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.read-provenance p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
 .read-heading .read-title {
   min-width: 0;
 }
