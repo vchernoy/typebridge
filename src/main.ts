@@ -1,3 +1,4 @@
+import { bindTypingModeControl } from './ui/typing-mode-control';
 import { installEditorSharedReuse } from './view/editor-shared-reuse';
 import { sharedCopyRecoveryExclusions } from './read/shared-copy-recovery';
 import { setupSharedLibrary, setupRememberSharedPreference } from './ui/shared-library';
@@ -1290,6 +1291,16 @@ document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('clic
   const documentId = state.active.id;
   void openShareDialog({
     followTyping: input => { stopFollowing.push(typingSettings.follow(new Editor(input))); },
+    typingControl: () => {
+      const row = document.createElement('div');
+      const button = document.createElement('button');
+      button.type = 'button'; button.id = 'share-typing-mode';
+      const status = document.createElement('span');
+      status.className = 'visually-hidden'; status.setAttribute('role', 'status');
+      stopFollowing.push(bindTypingModeControl(enabled, button, status));
+      row.append(button, status);
+      return row;
+    },
     surface: () => ({
     title: draftTitle.value.trim() || UNTITLED_TITLE,
     text: field.value, format: state.active.format,
