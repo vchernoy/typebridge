@@ -129,7 +129,7 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
   // discarded newer history must ask again, even after the counter catches up (#662).
   const invalidateNewerLinks = (accountId: string, revision: number, key: string) => {
     const invalidate = (links: Links | undefined): Links | undefined => {
-      const newer = Object.entries(links ?? {}).filter(([, link]) => link.accountId === accountId && link.revision > revision);
+      const newer = Object.entries(links ?? {}).filter(([, link]) => link && typeof link === 'object' && link.accountId === accountId && Number.isSafeInteger(link.revision) && link.revision > revision);
       return newer.length ? { ...links, ...Object.fromEntries(newer.map(([localId]) => [localId, { accountId, revision: 0 }])) } : undefined;
     };
     const pending = invalidate(unstored[key]);

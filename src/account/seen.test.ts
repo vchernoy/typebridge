@@ -372,3 +372,21 @@ it('does not revive an invalidated deleted link when a confirmed replacement con
   expect(await laptop.docs.save('original', doc('must still ask'))).toMatchObject({ ok: false, reason: 'conflict', current: 3 });
   expect(await phone.docs.open('original')).toMatchObject({ ok: true, content: doc('new three') });
 });
+
+it('ignores damaged unrelated link entries while retiring valid newer links (#662)', async () => {
+  const server = accountTestServer({ now: NOW });
+  const storage = memoryStorage();
+  const { docs, keyId } = await device(server, undefined, storage);
+  await docs.save('original', doc('one'));
+  const restore = server.backUp();
+  await docs.save('original', doc('two'));
+  const records = JSON.parse(storage.getItem('typebridge.accountLinks.v1')!);
+  records[keyId].broken = null;
+  records[keyId].number = 7;
+  storage.setItem('typebridge.accountLinks.v1', JSON.stringify(records));
+  restore();
+  docs.acceptStale('original', 1, keyId);
+  docs.link('restored-copy', 'original', 1, keyId);
+  expect(await docs.save('restored-copy', doc('new two'))).toEqual({ ok: true, revision: 2 });
+  expect(await docs.save('original', doc('old two'))).toMatchObject({ ok: false, reason: 'conflict', current: 2 });
+});
