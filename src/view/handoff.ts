@@ -201,14 +201,14 @@ export function handoffRefuseGuidance(reason: HandoffRefuseReason): string {
 /**
  * Buffered input while a handoff is in flight.
  * - `type`: replay via cancelable `beforeinput` insertText (transliteration).
- * - `paste` / `break`: literal insert (no transliteration pending sequence).
+ * - `paste`: literal insert; `break`: Enter with its optional literal-newline intent.
  * - `delete`: Backspace / Delete with the selection at the time of the key.
  * Tab is never buffered — it must leave the field for keyboard users.
  */
 export type BufferedInsert =
   | { kind: 'type'; text: string }
   | { kind: 'paste'; text: string }
-  | { kind: 'break'; text: string }
+  | { kind: 'break'; text: string; literal?: true }
   | { kind: 'delete'; direction: 'backward' | 'forward' };
 
 export function bufferInsertFromKeyboard(event: KeyboardEvent): BufferedInsert | undefined {
@@ -216,7 +216,7 @@ export function bufferInsertFromKeyboard(event: KeyboardEvent): BufferedInsert |
   if (event.ctrlKey || event.metaKey || event.altKey) return undefined;
   // Never trap Tab/Shift+Tab — focus must leave a read-only editor.
   if (event.key === 'Tab') return undefined;
-  if (event.key === 'Enter') return { kind: 'break', text: '\n' };
+  if (event.key === 'Enter') return { kind: 'break', text: '\n', ...(event.shiftKey ? { literal: true as const } : {}) };
   if (event.key === 'Backspace' || event.key === 'Delete') {
     return {
       kind: 'delete',
@@ -462,6 +462,14 @@ export function replayBufferedInsert(field: HTMLTextAreaElement, item: BufferedI
       inputType: item.direction === 'backward' ? 'deleteContentBackward' : 'deleteContentForward',
     }));
     return;
+  }
+  if (item.kind === 'break') {
+    // Restore this buffered key's modifier intent with a non-bubbling field keydown.
+    // Each break resets the state, including virtual-keyboard breaks without a prior keydown.
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: item.literal === true }));
+    const before = new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertLineBreak' });
+    field.dispatchEvent(before);
+    if (before.defaultPrevented) return;
   }
   if (item.kind === 'paste' || item.kind === 'break') {
     const start = field.selectionStart;

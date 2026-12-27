@@ -64,7 +64,10 @@ test('two ordinary tabs on one document: click and type hand off editing', async
   await expect(role(other)).toHaveAttribute('data-role', 'editor', { timeout: 10_000 });
   await expect(field).toHaveValue('Первый текст!');
   await expect(role(page)).toHaveAttribute('data-role', 'reader');
-  await expect(page.locator('#editor')).toHaveValue('Первый текст');
+  // A clean former owner follows the new saved revision; do not race Autosave with the old text.
+  await expect(other.locator('#save-indicator')).toHaveText('Saved');
+  await expect.poll(async () => (await readStoredDocs(other)).find(row => row.id === id)?.text).toBe('Первый текст!');
+  await expect(page.locator('#editor')).toHaveValue('Первый текст!');
   const record = await readOwnership(other, id);
   expect(record?.ownerInstanceId).toBe(await instanceOf(other));
 

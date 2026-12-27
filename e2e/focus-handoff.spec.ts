@@ -1,6 +1,7 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
 import { setAutosave, pickDocumentRow } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
+import type { FocusHandoffHooks } from '../src/view/handoff';
 
 /** #175 step 4: same-document focus handoff between two same-tab windows. */
 
@@ -28,17 +29,17 @@ async function placeCaret(frame: FrameLocator, where: 'start' | 'end'): Promise<
   }, where);
 }
 
-async function openSharedDocument(page: Page): Promise<{ alpha: FrameLocator; beta: FrameLocator; docId: string }> {
+async function openSharedDocument(page: Page, text = 'Shared handoff text'): Promise<{ alpha: FrameLocator; beta: FrameLocator; docId: string }> {
   await page.goto('/window-identity-harness.html');
   const alpha = page.frameLocator('#win-alpha');
   const beta = page.frameLocator('#win-beta');
   await waitReady(alpha);
   await waitReady(beta);
 
-  await alpha.locator('#editor').fill('Shared handoff text');
+  await alpha.locator('#editor').fill(text);
   await expect(alpha.locator('#save-indicator')).toHaveText('Saved');
-  await expect.poll(async () => (await readStoredDocs(page)).some(row => row.text === 'Shared handoff text')).toBe(true);
-  const docId = (await readStoredDocs(page)).find(row => row.text === 'Shared handoff text')!.id;
+  await expect.poll(async () => (await readStoredDocs(page)).some(row => row.text === text)).toBe(true);
+  const docId = (await readStoredDocs(page)).find(row => row.text === text)!.id;
 
   await reloadFrame(page, '#win-beta');
   await waitReady(beta);
@@ -354,4 +355,80 @@ test('selection maps onto owner private text that diverged before the range', as
   // Offsets measured on the reader text must land on "handoff" in the longer owner snapshot.
   await expect(beta.locator('#editor')).toHaveValue('PREFIX Shared ! text');
   await expect(alpha.locator('html')).toHaveAttribute('data-role', 'reader');
+});
+
+
+for (const key of ['Enter', 'Shift+Enter', 'virtual Enter'] as const) test(`first ${key} takes editing and preserves its indentation intent (#639)`, async ({ page }) => {
+  const original = ' \t word tail';
+  const { alpha, beta, docId } = await openSharedDocument(page, original);
+  const field = beta.locator('#editor');
+  // Focus alone does not request ownership: Enter itself must be the first buffered operation.
+  await field.focus();
+  await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(7, 8));
+  await expect(beta.locator('html')).toHaveAttribute('data-role', 'reader');
+  if (key === 'virtual Enter') await field.evaluate(el => el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertParagraph' })));
+  else await field.press(key);
+  await expect(beta.locator('html')).toHaveAttribute('data-role', 'editor');
+  const expected = key === 'Shift+Enter' ? ' \t word\ntail' : ' \t word\n \t tail';
+  const caret = key === 'Shift+Enter' ? 8 : 11;
+  await expect(field).toHaveValue(expected);
+  expect(await field.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([caret, caret]);
+  await expect.poll(async () => (await readStoredDocs(page)).find(row => row.id === docId)?.text).toBe(expected);
+  await expect(alpha.locator('html')).toHaveAttribute('data-role', 'reader');
+  await field.press('ControlOrMeta+z');
+  await expect(field).toHaveValue(original);
+  expect(await field.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([7, 8]);
+  await field.press('ControlOrMeta+Shift+z');
+  await expect(field).toHaveValue(expected);
+  expect(await field.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([caret, caret]);
+});
+
+test('buffered Shift+Enter then ordinary Enter do not share a stale modifier (#639)', async ({ page }) => {
+  const { alpha, beta, docId } = await openSharedDocument(page, '  abc');
+  // Hold the real owner response until every intended key is buffered, rather than racing a timer.
+  await alpha.locator('#editor').evaluate(el => {
+    const win = el.ownerDocument.defaultView! as Window & FocusHandoffHooks & {
+      heldYield?: boolean; releaseYield?: () => void;
+    };
+    const original = win.__typebridgeYieldForHandoff;
+    if (!original) throw new Error('Missing owner handoff hook');
+    win.__typebridgeYieldForHandoff = async request => {
+      win.heldYield = true;
+      await new Promise<void>(resolve => { win.releaseYield = resolve; });
+      return original(request);
+    };
+  });
+  const field = beta.locator('#editor');
+  await field.focus(); await placeCaret(beta, 'end');
+  await field.press('Shift+Enter');
+  await expect.poll(() => alpha.locator('#editor').evaluate(el => (el.ownerDocument.defaultView as unknown as { heldYield?: boolean }).heldYield)).toBe(true);
+  await field.pressSequentially('  1');
+  await field.press('Enter');
+  await expect(beta.locator('html')).toHaveAttribute('data-role', 'reader');
+  await alpha.locator('#editor').evaluate(el => (el.ownerDocument.defaultView as unknown as { releaseYield: () => void }).releaseYield());
+  await expect(beta.locator('html')).toHaveAttribute('data-role', 'editor');
+  await expect(field).toHaveValue('  abc\n  1\n  ');
+  expect(await field.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([12, 12]);
+  await expect.poll(async () => (await readStoredDocs(page)).find(row => row.id === docId)?.text).toBe('  abc\n  1\n  ');
+  await field.press('ControlOrMeta+z');
+  await expect(field).toHaveValue('  abc\n  1');
+});
+
+
+test('a cancelled buffered line break does not edit the document (#639)', async ({ page }) => {
+  const { beta, docId } = await openSharedDocument(page, '  unchanged');
+  const field = beta.locator('#editor');
+  await field.evaluate(el => {
+    el.addEventListener('beforeinput', event => {
+      if ((event as InputEvent).inputType === 'insertLineBreak') {
+        event.preventDefault(); el.setAttribute('data-cancelled-break', 'true');
+      }
+    });
+  });
+  await field.focus(); await placeCaret(beta, 'end');
+  await field.press('Enter');
+  await expect(beta.locator('html')).toHaveAttribute('data-role', 'editor');
+  await expect(field).toHaveAttribute('data-cancelled-break', 'true');
+  await expect(field).toHaveValue('  unchanged');
+  expect((await readStoredDocs(page)).find(row => row.id === docId)?.text).toBe('  unchanged');
 });
