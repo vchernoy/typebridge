@@ -36,3 +36,25 @@ test('reopens the editor and restores a saved Russian draft after offline refres
   await expect(field).toHaveValue('Редактирую без интернета');
   await context.setOffline(false);
 });
+
+test('offline reload initializes precached account UI without a lazy shared-runtime fetch', async ({ page, context }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  // Remove the browser HTTP-cache safety net: this checks the service-worker precache closure.
+  await context.route('**/*', route => route.continue());
+  await page.goto('/editor.html');
+  await expect(page.locator('#settings-account')).toBeAttached();
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+    }
+  });
+  await context.setOffline(true);
+  try {
+    await page.reload();
+    // Account settings is a dynamic UI import with static dependencies shared with lazy features.
+    await expect(page.locator('#settings-account')).toBeAttached();
+    expect(errors).toEqual([]);
+  } finally { await context.setOffline(false); }
+});

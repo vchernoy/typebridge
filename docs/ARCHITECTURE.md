@@ -142,7 +142,7 @@ Exported HTML files allow no Worker, so `standalone/render-document.ts` renders 
 calc and KaTeX. Only `renderActive`'s sanitized HTML enters `innerHTML`; raw document text is
 never interpreted as HTML by TypeBridge. Math uses MathML, with no KaTeX font/CSS download.
 Calc reader values live in the mounted runtime, not document persistence. Runtime teardown also
-occurs on pagehide. The service worker precaches the app shell, and caches renderer-only chunks/CSS on demand.
+occurs on pagehide. The service worker precaches the app shell and every static dependency of other precached UI chunks (including a runtime shared with the renderer), and caches renderer-only chunks/CSS on demand.
 The build graph excludes eager shared dependencies from the lazy set. First-time rendering
 needs connectivity; after its first online use the renderer works offline, including live math.
 This implements the explicit plain-document no-renderer-request requirement in #244.
