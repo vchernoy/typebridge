@@ -1,6 +1,6 @@
 # Contributing to TypeBridge
 
-These rules apply to every contributor: people, AI coding agents and review bots. Read [AGENTS.md](AGENTS.md) for coding and product constraints, and the [README](README.md) for local setup.
+These rules apply to every contributor: people, AI coding agents and review bots. They apply to every pull request, including outside contributions. Read [AGENTS.md](AGENTS.md) for coding and product constraints, and the [README](README.md) for local setup.
 
 ## Issues first
 
@@ -22,6 +22,8 @@ A pull request needs an **independent review** before it can be merged. Independ
 | **P2** | A real but limited defect, a missing test for changed behavior, or misleading documentation. | Does not block. Track it (see below). |
 | **P3** | Polish, style, cleanup or optional hardening. | Does not block. Track it if worth doing. |
 
+For an outside contribution, the independent review must come from the maintainer, a contributor or agent working for the maintainer, or a review bot selected by the maintainer. A second session or reviewer supplied only by the outside author does not satisfy this requirement.
+
 The author answers every finding on the PR: fixed (with the commit), or not fixed and why. If code changes after a review in a way that affects behavior, the reviewer looks at the new changes again. A clean merge of `main` into the branch does not need a new review.
 
 ## Ready to merge
@@ -32,10 +34,11 @@ A pull request is ready when all of these hold:
 2. CI is green on the final head commit (quality and Chromium, Firefox and WebKit).
 3. An independent review on the current changes reports no open P0 or P1 findings.
 4. It has no merge conflict.
+5. If the site change depends on a Worker change in `server/`, that prerequisite Worker revision has already been deployed and verified against the required API behavior. Record the deployed revision and verification evidence on the PR; keep the site PR unmerged while that prerequisite is pending.
 
-**Then merge it.** The maintainer or an agent working for the maintainer merges as soon as all four hold; no separate approval for each PR is needed. Resolve a conflict first (see below) and wait for green checks on the new head. If a check or a repository rule refuses the merge, do not work around it: fix the cause, or tell the maintainer exactly what was refused. Merge with **squash**, keeping the PR number in the commit title.
+**Then merge it.** The maintainer or an agent working for the maintainer merges as soon as all five hold; no separate approval for each PR is needed. Resolve a conflict first (see below) and wait for green checks on the new head. If a check or a repository rule refuses the merge, do not work around it: fix the cause, or tell the maintainer exactly what was refused. Merge with **squash**, keeping the PR number in the commit title.
 
-Merging to `main` publishes the site. The account and short-link Worker in `server/` is deployed separately, by the maintainer; say in the PR when it is needed.
+Merging to `main` publishes the site. The account and short-link Worker in `server/` is deployed separately, by the maintainer; say in the PR whether it is needed. When the site depends on new Worker behavior, deploy and verify the Worker first, then merge the site change. Merging a PR does not deploy the Worker or authorize a separate Worker deployment.
 
 ## Findings that remain after merging
 
