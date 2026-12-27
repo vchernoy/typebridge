@@ -36,7 +36,7 @@ test('unscoped / keeps legacy sessionStorage key names', async ({ page }) => {
 });
 
 test('the two-window test page is not part of the published build', async ({ request }) => {
-  // The offline worker lists every built file, so a page missing from it is missing from dist.
+  // Everything copied from public/ is listed in the offline worker, so this page would show up there.
   const worker = await (await request.get('/sw.js')).text();
   expect(worker).toContain('/read.html');
   expect(worker).not.toContain('window-identity-harness');
