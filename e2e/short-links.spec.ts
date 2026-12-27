@@ -539,10 +539,13 @@ test('the public preview fields follow the typing switch, its shortcut and their
   await title.pressSequentially('privet');
   await expect(title).toHaveValue('привет');
   await title.press('Control+Shift+Space');
+  await expect(dialog(page).getByRole('button', { name: 'Typing: Latin', exact: true })).toBeVisible();
+  await expect(dialog(page).getByRole('status').filter({ hasText: 'Typing mode: Latin.' })).toHaveText('Typing mode: Latin.');
   await expect(page.locator('#enabled')).not.toBeChecked();
   await description.pressSequentially('mir');
   await expect(description).toHaveValue('mir');
   await description.press('Control+Shift+Space');
+  await expect(dialog(page).getByRole('button', { name: 'Typing: Кириллица', exact: true })).toBeVisible();
   await expect(page.locator('#enabled')).toBeChecked();
   // Converted letters obey the limit as plain ones do. (At the limit WebKit withholds the key,
   // so "sh" becoming one letter is not tried there.)
@@ -980,4 +983,47 @@ test('a link made on the reading page is listed with its title (#568)', async ({
   await openSharedByMe(page);
   await expect(page.locator('#shared-by-me-list li strong')).toHaveText('Короткая ссылка');
   await expect(page.locator('#shared-by-me-list').getByRole('button', { name: 'Copy short link' })).toBeVisible();
+});
+
+
+test('public preview has an accessible typing control with the shortcut disabled (#635)', async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const api = await serveApi(context);
+  await page.addInitScript((key) => {
+    localStorage.setItem('typebridge.shortLinkOwnerKey.v1', key);
+    localStorage.setItem('typebridge.transliteration.shortcut.v1', 'off');
+  }, OWNER_KEY);
+  await openShare(page, 'Original document stays intact');
+  await page.locator('#share-short-toggle').click();
+  await dialog(page).getByLabel('Show title in link previews').check();
+  const title = page.locator('#share-short-preview-title');
+  const description = page.locator('#share-short-preview-description');
+  const mode = dialog(page).locator('#share-typing-mode');
+  await expect(mode).toHaveText('Typing: Кириллица');
+  await expect(mode).toBeInViewport();
+  await title.fill('');
+  await title.pressSequentially('privet');
+  await expect(title).toHaveValue('привет');
+  await mode.focus();
+  await mode.press('Enter');
+  await expect(mode).toBeFocused();
+  await expect(mode).toHaveText('Typing: Latin');
+  await expect(dialog(page).getByRole('status').filter({ hasText: 'Typing mode: Latin.' })).toHaveText('Typing mode: Latin.');
+  await description.pressSequentially('mir');
+  await expect(description).toHaveValue('mir');
+  await expect(title).toHaveValue('привет');
+  await mode.click();
+  await expect(mode).toHaveText('Typing: Кириллица');
+  await description.press('End');
+  await description.pressSequentially(' da');
+  await expect(description).toHaveValue('mir да');
+  await expect(title).toHaveValue('привет');
+  await mode.click();
+  await dialog(page).getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue('Original document stays intact');
+  await page.locator('#share-open').click();
+  await page.locator('#share-short-toggle').click();
+  await dialog(page).getByLabel('Show title in link previews').check();
+  await expect(dialog(page).locator('#share-typing-mode')).toHaveText('Typing: Latin');
+  expect(api.seen.filter(request => request.method === 'POST')).toEqual([]);
 });

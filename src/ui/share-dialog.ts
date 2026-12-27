@@ -31,6 +31,8 @@ export type ShareDialogDeps = {
   keepShortLink?: () => { documentId?: string } | undefined;
   /** Ties a field for document language to the page's typing mode, where the page has one (#632). */
   followTyping?: (field: HTMLInputElement) => void;
+  /** Optional visible page typing control inside the public preview fields (#635). */
+  typingControl?: () => HTMLElement;
   returnFocus: () => HTMLElement;
   /** Optional page lifecycle guard for asynchronous opening. */
   current?: () => boolean;
@@ -310,6 +312,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
       return kept && { title, ...kept };
     },
     followTyping: deps.followTyping,
+    typingControl: deps.typingControl,
     requestSignIn: (run) => {
       // Clerk uses the same confirmation queue. Release Share before opening its prompts.
       signIn = run;

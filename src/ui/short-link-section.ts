@@ -45,6 +45,7 @@ export function createShortLinkSection(deps: {
   keep?: () => { title: string; documentId?: string } | undefined;
   /** Ties the preview's title and description to the page's typing mode (#632). */
   followTyping?: (field: HTMLInputElement) => void;
+  typingControl?: () => HTMLElement;
 }): { element: HTMLElement; invalidate: () => void; activate: () => void } {
   // The dialog shows this panel when Short link is chosen; the privacy text is the dialog's.
   const section = document.createElement('div');
@@ -106,6 +107,8 @@ export function createShortLinkSection(deps: {
   const previewFields = document.createElement('div');
   previewFields.className = 'share-short-preview-fields';
   previewFields.hidden = true;
+  const typingControl = deps.typingControl?.();
+  if (typingControl) previewFields.append(typingControl);
   const textField = (id: string, label: string, max: number) => {
     const wrap = document.createElement('label');
     wrap.htmlFor = id;
