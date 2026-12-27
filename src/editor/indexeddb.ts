@@ -384,7 +384,7 @@ async function assertEditOwner(tx: IDBTransaction, documentId: string, owner: Wr
  * A commit that makes the document private also deletes its older versions. `replaced` is the row
  * the commit overwrote, for the caller to keep as a version (versions.ts).
  */
-export async function commitOrCreateConflictCopy(
+async function commitAttempt(
   db: IDBDatabase,
   draft: Omit<StoredDraft, 'revision'>,
   expectedRevision: number,
@@ -443,6 +443,51 @@ export async function commitOrCreateConflictCopy(
     try { tx.abort(); } catch { /* Already finished or aborted. */ }
     void done.catch(() => undefined);
     throw error;
+  }
+}
+
+
+/**
+ * A full browser store may still have room for the current edit after dropping one old version.
+ * Recheck both fences before deleting; never discard the newest version or another document's.
+ */
+async function freeOldestVersion(
+  db: IDBDatabase, draft: Omit<StoredDraft, 'revision'>, expectedRevision: number, owner: WriteFence | undefined,
+): Promise<boolean> {
+  if (!owner) return false;
+  const tx = db.transaction([STORE, OWNERSHIP, VERSIONS], 'readwrite');
+  const done = finished(tx);
+  try {
+    await assertEditOwner(tx, draft.id, owner);
+    const row = await request(tx.objectStore(STORE).get(draft.id)) as StoredDraft | undefined;
+    if (!row || row.private || row.revision !== expectedRevision || row.inputEpoch !== draft.inputEpoch) {
+      await done;
+      return false;
+    }
+    const store = tx.objectStore(VERSIONS);
+    // Primary keys are [documentId, revision], oldest first. Only keys, never old texts, are read.
+    const keys = await request(store.getAllKeys(versionsOf(draft.id), 2));
+    if (keys.length < 2) { await done; return false; }
+    await request(store.delete(keys[0]!));
+    await done;
+    return true;
+  } catch (error) {
+    try { tx.abort(); } catch { /* Already finished or aborted. */ }
+    void done.catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Commit with one quota recovery attempt; the retry keeps the original revision and owner fences. */
+export async function commitOrCreateConflictCopy(
+  ...args: Parameters<typeof commitAttempt>
+): ReturnType<typeof commitAttempt> {
+  try { return await commitAttempt(...args); }
+  catch (error) {
+    if (!(error instanceof DOMException) || error.name !== 'QuotaExceededError') throw error;
+    const [db, draft, expectedRevision, , owner] = args;
+    if (!await freeOldestVersion(db, draft, expectedRevision, owner)) throw error;
+    return commitAttempt(...args);
   }
 }
 

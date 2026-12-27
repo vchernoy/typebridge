@@ -265,3 +265,117 @@ test('a late version write keeps nothing for a document that changed in between'
     none: [result.now, 1], deleted: [null, 0], 'created again': [null, 0], private: [null, 0], 'private and back': [null, 0], 'not allowed': [null, 0], 'same text': [result.now, 1],
   });
 });
+
+
+for (const mode of ['one quota error', 'persistent quota error'] as const) test(`document save recovers from ${mode} at most once (#663)`, async ({ page }) => {
+  const id = await withVersion(page);
+  const [version] = await readVersions(page);
+  await putVersions(page, [
+    { ...version!, revision: 0, text: 'Oldest' },
+    { ...version!, documentId: 'other', text: 'Other document' },
+  ]);
+  await page.evaluate(mode => {
+    const put = IDBObjectStore.prototype.put;
+    const state = window as unknown as { saveAttempts: number };
+    state.saveAttempts = 0;
+    IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+      if (this.name === 'documents') {
+        state.saveAttempts++;
+        if (mode === 'persistent quota error' || state.saveAttempts === 1) throw new DOMException('Full', 'QuotaExceededError');
+      }
+      return put.apply(this, args);
+    };
+  }, mode);
+  const text = 'Edited despite storage pressure';
+  await page.locator('#editor').fill(text);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { saveAttempts: number }).saveAttempts)).toBe(2);
+  if (mode === 'one quota error') {
+    await expect.poll(async () => (await readStoredDocs(page)).find(row => row.id === id)?.text).toBe(text);
+    await expect(page.locator('#status-line')).toHaveText('Saved locally');
+  } else {
+    await expect(page.locator('#editor')).toHaveValue(text);
+    expect((await readStoredDocs(page)).find(row => row.id === id)?.text).toBe('Сегодняшний текст');
+    await expect(page.locator('#status-line')).toContainText('Save failed — your text is unsaved. Copy or export it');
+  }
+  expect((await readVersions(page)).map(row => row.text).sort()).toEqual(['Other document', version!.text].sort());
+});
+
+test('quota cleanup respects revision, ownership, privacy and newest-version fences (#663)', async ({ page }) => {
+  await page.goto('/icon-192.png');
+  await page.addScriptTag({ content: await versionStore() });
+  const results = await page.evaluate(async () => {
+    const api = (window as unknown as { VersionStore: typeof Store }).VersionStore;
+    const db = await api.openDraftDatabase();
+    const originalPut = IDBObjectStore.prototype.put;
+    const originalDelete = IDBObjectStore.prototype.delete;
+    const done = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error);
+    });
+    const results: Record<string, { attempts: number; error: string; versions: number[]; text: string }> = {};
+    for (const mode of ['once', 'asynchronous quota', 'persistent', 'not quota', 'only newest', 'no history', 'missing owner', 'owner changed', 'revision changed', 'epoch changed', 'private', 'cleanup failed', 'owner changed before retry'] as const) {
+      const id = mode;
+      const owner = { instanceId: 'w', fence: await api.claimEditOwnership(db, id, 'w', 1) };
+      const base = { id, title: 'Synthetic', text: 'Original', revision: 4, updatedAt: 1, inputEpoch: 'epoch' };
+      const tx = db.transaction(['documents', 'versions'], 'readwrite');
+      tx.objectStore('documents').put(base);
+      if (mode !== 'no history') for (const revision of mode === 'only newest' ? [3] : [1, 2, 3]) {
+        tx.objectStore('versions').put({ documentId: id, revision, savedAt: revision, keptAt: 1, size: 2, title: 'Synthetic', text: 'x' });
+      }
+      await done(tx);
+      let attempts = 0, error = '';
+      // Queue a competing write before the cleanup/retry transaction, without sleeps or timing assumptions.
+      const change = (store: string, row: object) => {
+        const tx = db.transaction(store, 'readwrite');
+        originalPut.call(tx.objectStore(store), row);
+      };
+      IDBObjectStore.prototype.put = function (...args: Parameters<typeof originalPut>) {
+        if (this.name !== 'documents') return originalPut.apply(this, args);
+        attempts++;
+        if (attempts > 1 && mode !== 'persistent') return originalPut.apply(this, args);
+        if (mode === 'owner changed') change('editOwnership', { documentId: id, ownerInstanceId: 'other', fence: owner.fence + 1, updatedAt: 2 });
+        if (mode === 'revision changed') change('documents', { ...base, revision: 5, text: 'Other edit' });
+        if (mode === 'epoch changed') change('documents', { ...base, inputEpoch: 'different' });
+        if (mode === 'private') change('documents', { ...base, private: true });
+        if (mode === 'asynchronous quota') {
+          // A real failing request aborts the first transaction. Present its request error as quota.
+          const req = this.add(base);
+          Object.defineProperty(req, 'error', { get: () => new DOMException('Full', 'QuotaExceededError') });
+          return req;
+        }
+        throw new DOMException('Injected storage failure', mode === 'not quota' ? 'SecurityError' : 'QuotaExceededError');
+      };
+      IDBObjectStore.prototype.delete = function (...args: Parameters<typeof originalDelete>) {
+        if (this.name === 'versions') {
+          if (mode === 'cleanup failed') throw new DOMException('Full', 'QuotaExceededError');
+          if (mode === 'owner changed before retry') change('editOwnership', { documentId: id, ownerInstanceId: 'other', fence: owner.fence + 1, updatedAt: 2 });
+        }
+        return originalDelete.apply(this, args);
+      };
+      try { await api.commitOrCreateConflictCopy(db, { ...base, text: 'Edited' }, 4, 'copy-' + id, mode === 'missing owner' ? undefined : owner); }
+      catch (caught) { error = (caught as Error).name; }
+      finally { IDBObjectStore.prototype.put = originalPut; IDBObjectStore.prototype.delete = originalDelete; }
+      const read = db.transaction(['documents', 'versions']);
+      const row = read.objectStore('documents').get(id), versions = read.objectStore('versions').getAll(api.versionsOf(id));
+      await done(read);
+      results[mode] = { attempts, error, versions: versions.result.map((v: { revision: number }) => v.revision), text: row.result.text };
+    }
+    db.close();
+    return results;
+  });
+  const kept = [1, 2, 3];
+  expect(results).toEqual({
+    once: { attempts: 2, error: '', versions: [2, 3], text: 'Edited' },
+    'asynchronous quota': { attempts: 2, error: '', versions: [2, 3], text: 'Edited' },
+    persistent: { attempts: 2, error: 'QuotaExceededError', versions: [2, 3], text: 'Original' },
+    'not quota': { attempts: 1, error: 'SecurityError', versions: kept, text: 'Original' },
+    'only newest': { attempts: 1, error: 'QuotaExceededError', versions: [3], text: 'Original' },
+    'no history': { attempts: 1, error: 'QuotaExceededError', versions: [], text: 'Original' },
+    'missing owner': { attempts: 1, error: 'QuotaExceededError', versions: kept, text: 'Original' },
+    'owner changed': { attempts: 1, error: 'EditOwnershipLostError', versions: kept, text: 'Original' },
+    'revision changed': { attempts: 1, error: 'QuotaExceededError', versions: kept, text: 'Other edit' },
+    'epoch changed': { attempts: 1, error: 'QuotaExceededError', versions: kept, text: 'Original' },
+    private: { attempts: 1, error: 'QuotaExceededError', versions: kept, text: 'Original' },
+    'cleanup failed': { attempts: 1, error: 'QuotaExceededError', versions: kept, text: 'Original' },
+    'owner changed before retry': { attempts: 1, error: 'EditOwnershipLostError', versions: [2, 3], text: 'Original' },
+  });
+});
