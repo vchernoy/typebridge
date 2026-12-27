@@ -6,6 +6,8 @@ export { mountDocument, renderTitle } from './mount-document';
 
 /** The largest document rendered here, in UTF-8 bytes; the same as for Edit's problem check. */
 export const MAX_RENDER_BYTES = 1_000_000;
+/** Time to download the Worker (about 280 KB) on a slow connection. A document can't lengthen it. */
+const STARTUP_MS = 60_000;
 
 /**
  * Markdown to sanitized HTML in a Worker with a deadline, so no document can freeze the page: even a
@@ -16,6 +18,7 @@ export function createDocumentRenderer() {
   const client = createRenderClient({
     createWorker: () => new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' }),
     maxSourceBytes: MAX_RENDER_BYTES,
+    startupMs: STARTUP_MS,
   });
   return {
     async render(text: string, locale: string): Promise<RenderPayload> {

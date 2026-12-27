@@ -2,17 +2,22 @@ import { expect, test, type Page } from '@playwright/test';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 import type * as Fixture from './fixtures/accepted-input-capture';
-let bundle: string | undefined;
+let bundle: { code: string; assets: { path: string; body: string }[] } | undefined;
 async function fixtureCode() {
   if (bundle) return bundle;
-  const built = await build({ configFile: false, build: { write: false,
+  const built = await build({ configFile: false,
+    // An IIFE has no import.meta.url; the render Worker's address is relative to it.
+    define: { 'import.meta.url': 'location.href' }, build: { write: false,
     lib: { entry: resolve('e2e/fixtures/accepted-input-capture.ts'), name: 'AcceptedInputFixture', formats: ['iife'] },
     rolldownOptions: { output: { codeSplitting: false } },
   } });
   const outputs = Array.isArray(built) ? built : [built];
-  const code = outputs.flatMap(output => 'output' in output ? output.output : []).find(output => output.type === 'chunk');
+  const files = outputs.flatMap(output => 'output' in output ? output.output : []);
+  const code = files.find(output => output.type === 'chunk');
   if (!code || code.type !== 'chunk') throw new Error('No fixture');
-  return bundle = code.code;
+  const assets = files.flatMap(file => file.type === 'asset' && file.fileName.endsWith('.js') ? [{ path: '/' + file.fileName, body: String(file.source) }] : []);
+  if (!assets.length) throw new Error('No render Worker');
+  return bundle = { code: code.code, assets };
 }
 type BrowserFixture = typeof Fixture;
 async function setup(page: Page, publicMemory = false, empty = false, stored = false) {
@@ -31,7 +36,9 @@ async function setup(page: Page, publicMemory = false, empty = false, stored = f
       return transaction.apply(this, args);
     };
   }, stored);
-  await page.goto('/read.html'); await page.addScriptTag({ content: await fixtureCode() });
+  const { code, assets } = await fixtureCode();
+  for (const { path, body } of assets) await page.route('**' + path, route => route.fulfill({ contentType: 'text/javascript', body }));
+  await page.goto('/read.html'); await page.addScriptTag({ content: code });
   await page.evaluate(async ({ publicMemory, empty, stored }) => {
     const fixture = (window as unknown as { AcceptedInputFixture: BrowserFixture }).AcceptedInputFixture;
     await fixture.setup(publicMemory, empty ? 'Ordinary Markdown with no numeric inputs.' : fixture.source, stored);

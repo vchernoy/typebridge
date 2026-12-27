@@ -134,7 +134,7 @@ exclude stale results and unbounded main-thread rendering. No synchronous fallba
 Worker bundle is lazy-cached for offline checks after first online use, independent of Preview.
 Preview, the Share preview, the reading page and embeds render in a Worker too: `view/render-worker.ts`,
 the self-contained renderer that ActiveMD 0.43.0 publishes. The source is limited to 1 MB, the result
-to 8 MiB / 2,000 messages, with a separate 10 s startup and a 3.5 s render deadline. A newer render or leaving the view
+to 8 MiB / 2,000 messages, with a separate 60 s to load the Worker and a 3.5 s render deadline. A newer render or leaving the view
 terminates the Worker. No synchronous fallback: past a limit the editor says so, and the reading page and
 embeds show the source with a notice. `mount()` still runs on the page's thread, under Calc's limits.
 Exported HTML files allow no Worker, so `standalone/render-document.ts` renders them synchronously.
