@@ -40,7 +40,7 @@ Proposed order; each item is one or a few small PRs.
 3. **Small follow-ups:** remaining items in [#242](https://github.com/vchernoy/typebridge/issues/242), excluding the completed #97 and share-dialog/first-visit work above. The #242 rename ownership timeout has no established common root cause with #269's fixed handoff assertion. Per-edit work on multi-megabyte documents still warrants measurement (status counts, caret readout and Undo diff; see [search timings](SEARCH.md#responsiveness-on-large-documents)). Normal protected typing now uses the change log; the whole-text recovery journal is a fallback, not an unconditional per-keystroke write.
 4. **Test knobs in production.** The `TestKnobs` in `src/view/embed-api.ts` are read-only, default off and ship because CI tests the deployed build. Moving them to a test-only build needs CI to test that build instead; low priority. The `__typebridge*` host↔window calls are the real multi-window contract and stay.
 
-Manual checks that automation cannot do (VoiceOver/NVDA, physical phones and tablets, 200% zoom) are tracked in [#11](https://github.com/vchernoy/typebridge/issues/11).
+Manual checks that automation cannot do (VoiceOver/NVDA, physical phones and tablets, 200% zoom) are tracked in [#637](https://github.com/vchernoy/typebridge/issues/637).
 
 Open questions: none from the previous list ([#7](https://github.com/vchernoy/typebridge/issues/7) closed as not planned; [#70](https://github.com/vchernoy/typebridge/issues/70) and [#12](https://github.com/vchernoy/typebridge/issues/12) closed).
 
