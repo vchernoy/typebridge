@@ -6,6 +6,8 @@ This describes the implemented workspace. [#123](https://github.com/vchernoy/typ
 
 The top bar contains a small TypeBridge heading, the document title edited in place, a ▾ **Documents** menu, compact save state, **Latin / Кириллица** typing switch, Focus and Settings. The switch is a real checkbox with the switch role and accessible name “Кириллица”; its description gives the configured shortcut. Clicking a word chooses that typing mode; Space toggles it. Shortcut labels (hint, tooltips, Settings picker, shortcut sheet) follow the platform: Apple symbols in Apple order with no separators on Mac, iPhone and iPad (⌘E, ⇧⌘Z, ⌘F), words joined by + elsewhere (Ctrl+Shift+Space). The visible hint appears only where a keyboard is likely: it is hidden at 640 px and below and on touch-only devices (no fine pointer), where the switch is tapped; it stays the switch's accessible description everywhere.
 
+A first Enter that takes editing from another window inherits the current line’s spaces/tabs just like an Enter in the editing window (#639). Shift+Enter keeps a literal newline, including when keys wait for the handoff. A virtual keyboard’s line-break input follows the same indentation path. Undo restores the replaced text and selection in one step.
+
 The document menu lists saved documents. Its actions are compact full-width rows under small headings (Export…, a single row, has none), so the panel reads top to bottom instead of as wrapped buttons (#459):
 
 - **+ New** beside Search is the panel's primary button (accessible name **New document**).

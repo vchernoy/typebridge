@@ -105,6 +105,21 @@ describe('handoff helpers', () => {
     expect(bufferInsertFromKeyboard(key({ key: 'Shift' }))).toBeUndefined();
   });
 
+  it('keeps Shift+Enter literal and ignores modified shortcuts and IME confirmation', () => {
+    const key = (partial: Partial<KeyboardEvent>) => partial as KeyboardEvent;
+    expect(bufferInsertFromKeyboard(key({ key: 'Enter', shiftKey: true }))).toEqual({ kind: 'break', text: '\n', literal: true });
+    for (const modifier of ['ctrlKey', 'metaKey', 'altKey', 'isComposing'] as const) {
+      expect(bufferInsertFromKeyboard(key({ key: 'Enter', [modifier]: true }))).toBeUndefined();
+    }
+  });
+
+  it('normalizes virtual-keyboard line breaks without a stale literal modifier', () => {
+    for (const inputType of ['insertLineBreak', 'insertParagraph']) {
+      expect(bufferInsertFromBeforeInput({ inputType, data: null, isComposing: false })).toEqual({ kind: 'break', text: '\n' });
+      expect(bufferInsertFromBeforeInput({ inputType, data: null, isComposing: true })).toBeUndefined();
+    }
+  });
+
   it('buffers virtual-keyboard deletes from beforeinput', () => {
     expect(bufferInsertFromBeforeInput({
       inputType: 'deleteContentBackward', data: null, isComposing: false,
