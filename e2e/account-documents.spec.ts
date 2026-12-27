@@ -519,9 +519,29 @@ for (const choice of ['accept', 'replace'] as const) {
     await save('First history two', 2);
     await save('First history three', 3);
     if (choice === 'replace') {
-      await documentAction(page, '#account-open');
-      await dialog(page, 'Open from account').getByRole('button', { name: /^Restore report/ }).click();
-      await expect(page.locator('#editor')).toHaveValue('First history three');
+      // The old document and the incoming copy have identical text. Hold GET so an
+      // unchanged textarea cannot accidentally stand in for completion of Open.
+      let release!: () => void, started!: () => void;
+      const held = new Promise<void>(done => { release = done; });
+      const requested = new Promise<void>(done => { started = done; });
+      const pattern = '**/api/v1/account/docs/*';
+      await context.route(pattern, async route => {
+        if (route.request().method() === 'GET') { started(); await held; }
+        await route.fallback();
+      });
+      try {
+        await documentAction(page, '#account-open');
+        await dialog(page, 'Open from account').getByRole('button', { name: /^Restore report/ }).click();
+        await requested;
+        expect(await currentDocumentId(page)).toBe(original);
+        release();
+        await expect(status(page)).toContainText('Opened a copy of “Restore report” from your account.');
+        await expect.poll(() => currentDocumentId(page)).not.toBe(original);
+        await expect(page.locator('#editor')).toHaveValue('First history three');
+      } finally {
+        release();
+        await context.unroute(pattern);
+      }
     }
     restore();
     if (choice === 'accept') {
