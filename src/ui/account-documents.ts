@@ -247,6 +247,9 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
       if (!listed.ok) return deps.announce(notice || LIST_PROBLEMS[listed.reason]);
       const usage = listed.quotaBytes === null ? `${formatBytes(listed.usedBytes)} used.` : `${formatBytes(listed.usedBytes)} of ${formatBytes(listed.quotaBytes)} used.`;
       const docs = [...listed.docs].sort((a, b) => b.updatedAt - a.updatedAt);
+      // A declined choice can resume before the confirmation queue opens its next question.
+      // Let that queue settle before deciding whether the native list may take modal focus.
+      await new Promise<void>(done => setTimeout(done, 0));
       // Leaving may ask its own question while the list loads; the list would cover it.
       if (document.querySelector('.confirm-backdrop')) {
         if (notice) deps.announce(notice);

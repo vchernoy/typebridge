@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { dialog, ORIGIN, serveAccount, setUp, signIn, unlockWithCode } from './account-helpers';
 import { accountTestServer } from '../server/src/test-account-server';
-import { closeSettings, documentAction, fillHostEditor, openSettings, setAutosave } from './settings-helpers';
+import { closeSettings, documentAction, fillHostEditor, openSettings, setAutosave, setHostAutosave } from './settings-helpers';
 
 // Documents → Save to account / Open from account… (#435): one document at a time, encrypted in
 // the browser, with a conflict choice when another device saved first.
@@ -429,3 +429,70 @@ test('locks after an hour without account use, keeps the text, and the next save
   await expect(status(page)).toContainText('Saved to your account, encrypted.');
   await expect(page.locator('#editor')).toHaveValue('Second');
 });
+
+for (const choice of ['delete', 'older-copy'] as const) {
+  test(`a declined ${choice} account question yields to a queued window close (#666)`, async ({ page, context }) => {
+    const server = accountTestServer({ now: () => Date.now(), origin: ORIGIN });
+    const { requests } = await serveAccount(context, 'user_a', ORIGIN, server);
+    await signIn(page, '/');
+    await setUp(page);
+    await closeSettings(page);
+    await expect(page.frameLocator('.host-window iframe').first().locator('#editor')).toBeEnabled();
+    await page.getByRole('button', { name: 'New window' }).click();
+    const shell = page.locator('.host-window[data-window-id="w2"]');
+    const frame = shell.frameLocator('iframe');
+    await expect(frame.locator('#editor')).toBeEnabled();
+    await shell.locator('.host-window-title').fill('Account note');
+    await shell.locator('.host-window-title').press('Enter');
+    await expect(frame.locator('#draft-title')).toHaveValue('Account note');
+    await fillHostEditor(frame, 'Original account text');
+    const action = async (selector: string) => {
+      if (await frame.locator('#doc-menu').isHidden()) await frame.locator('#doc-menu-open').click();
+      await frame.locator(selector).click();
+    };
+    const save = async () => {
+      await action('#account-save');
+      await expect(frame.locator('#account-save')).toBeEnabled();
+      await expect(frame.locator('#status-line')).toContainText('Saved to your account, encrypted.');
+    };
+    await save();
+    if (choice === 'older-copy') {
+      const restore = server.backUp();
+      await fillHostEditor(frame, 'Newer account text');
+      await save();
+      restore();
+    }
+    await setHostAutosave(page, false);
+    await fillHostEditor(frame, 'Private unsaved text');
+    await expect(frame.locator('#save-indicator')).toHaveText('Not saved');
+    await action('#account-open');
+    const list = frame.getByRole('dialog', { name: 'Open from account', exact: true });
+    const control = list.getByRole('button', { name: choice === 'delete' ? 'Delete “Account note” from your account' : /^Account note/ });
+    const question = frame.getByRole('dialog', { name: choice === 'delete' ? 'Delete “Account note” from your account?' : 'Older account copy', exact: true });
+    const cancel = question.getByRole('button', { name: choice === 'delete' ? 'Keep' : 'Cancel', exact: true });
+    // Without a competing question, cancellation must preserve the normal reopen/focus behavior.
+    await control.click();
+    await cancel.click();
+    await expect(list).toBeVisible();
+    await expect(control).toBeFocused();
+    await control.click();
+    await expect(question).toBeVisible();
+    await shell.locator('.host-window-close').click();
+    await cancel.click();
+    const close = frame.getByRole('dialog', { name: 'Close without saving?', exact: true });
+    await expect(close).toBeVisible();
+    await expect(frame.locator('#account-open-dialog')).toHaveCount(0);
+    await expect(close.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+    await close.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(close).toHaveCount(0);
+    await expect(shell).toBeVisible();
+    await expect(frame.locator('#editor')).toHaveValue('Private unsaved text');
+    await expect(page.locator('.host-window')).toHaveCount(2);
+    // Cancelling the host close leaves account controls usable for an explicit later reopen.
+    await action('#account-open');
+    await expect(list).toBeVisible();
+    await list.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(list).toHaveCount(0);
+    expect(requests.filter(r => r.method === 'DELETE')).toHaveLength(0);
+  });
+}
