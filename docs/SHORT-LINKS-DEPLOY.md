@@ -126,6 +126,8 @@ TypeBridge uses its own Clerk application, separate from other projects.
 
 With sign-in on, invited users can also keep encrypted documents under `/api/v1/account/`. The browser encrypts each document with its own key, wraps that key with the user's master key, and stores the master key only wrapped by the user's unlock methods (a recovery code, a passkey or, in older accounts, a passphrase). The server never sees any of these keys or the text.
 
+This encryption does not hide all account metadata: the service sees account/document associations, stored encrypted sizes, revision numbers and server-recorded save times ([#665](https://github.com/vchernoy/typebridge/issues/665)). It needs them for access checks, quotas, conflicting-save checks and listing documents. Stored size includes the encrypted content, wrapped document key and encrypted title, rather than counting plaintext characters.
+
 - `ACCOUNT_QUOTA_BYTES`: the stored bytes allowed per user (default 10 MB).
 - `ACCOUNT_MAX_DOC_BYTES`: the largest single document (default 4 MB).
 - `ACCOUNT_DOCUMENT_LIMIT`: how many documents a user may have at once (default 2,000). Deleting one makes room for another. See below.
