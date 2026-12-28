@@ -17,6 +17,7 @@ import { createPreferenceWarning } from './ui/preference-warning';
 import { setupTabIndent } from './ui/tab-indent';
 import { applyPrefs } from './view/prefs-apply';
 import { watchForUpdates } from './ui/update-notice';
+import { afterPageLoad } from './view/after-page-load';
 import { SHORTCUTS } from './editor/keyboard-shortcuts';
 import { setupKeyboardShortcuts } from './ui/keyboard-shortcuts';
 import './style.css';
@@ -1387,7 +1388,7 @@ window.addEventListener('storage', event => {
 
 // Host page registers the service worker and shows the update notice once (#175 step 3).
 if (!embedded && 'serviceWorker' in navigator && import.meta.env.PROD) {
-  window.addEventListener('load', () => {
+  afterPageLoad(() => {
     void navigator.serviceWorker.register('/sw.js', { scope: '/' })
       .then(registration => watchForUpdates(registration, {
         prepareReload: prepareUpdateReload,

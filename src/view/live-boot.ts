@@ -12,6 +12,20 @@ export interface EntryLocation {
   hash: string;
 }
 
+function attemptedLive(location: EntryLocation, early: string | undefined): boolean {
+  return early === 'disabled' || early === 'missing' || early === 'invalid' || early === 'scrub_failed'
+    || new URLSearchParams(location.search).has('live') || location.hash.startsWith('#live=');
+}
+
+/** Ensure the live-only referrer policy even when the first inline script was
+ * blocked. Existing early policy is reused, not inserted repeatedly. */
+export function setLiveNoReferrer(doc: Pick<Document, 'head' | 'createElement'>): void {
+  if (doc.head.querySelector('meta[name="referrer"][content="no-referrer"]')) return;
+  const policy = doc.createElement('meta');
+  policy.name = 'referrer'; policy.content = 'no-referrer';
+  doc.head.append(policy);
+}
+
 export function disabledLiveBoot(location: EntryLocation, early: string | undefined, history: Pick<History, 'replaceState'>): DisabledLiveBoot | undefined {
   // Never trust an arbitrary dataset value as permission to open a document.
   if (early === 'disabled' || early === 'missing' || early === 'invalid' || early === 'scrub_failed') return early;
@@ -38,8 +52,10 @@ export async function bootEditorEntry(deps: {
   root: HTMLElement;
   status: HTMLElement | null;
   close: HTMLElement | null;
+  document: Pick<Document, 'head' | 'createElement'>;
   ordinary: () => Promise<unknown>;
 }): Promise<'ordinary' | DisabledLiveBoot> {
+  if (attemptedLive(deps.location, deps.root.dataset.liveBoot)) setLiveNoReferrer(deps.document);
   const state = disabledLiveBoot(deps.location, deps.root.dataset.liveBoot, deps.history);
   if (!state) { await deps.ordinary(); return 'ordinary'; }
   deps.root.dataset.liveBoot = state;

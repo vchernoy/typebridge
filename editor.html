@@ -44,7 +44,12 @@
     <script>
       // Keep the stored palette on first paint, before the application bundle loads.
       (() => {
-        if (document.documentElement.dataset.liveBoot) return;
+        if (
+          document.documentElement.dataset.liveBoot ||
+          new URLSearchParams(window.location.search).has("live") ||
+          window.location.hash.startsWith("#live=")
+        )
+          return;
         let choice = "system";
         try {
           const saved = localStorage.getItem("typebridge.appearance.v1");

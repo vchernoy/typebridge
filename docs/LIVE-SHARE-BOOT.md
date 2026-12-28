@@ -15,7 +15,7 @@ accidentally restore a different local document behind a live link.
 - The entry module imports only the fail-closed decision/status helper. For
   ordinary pages it dynamically imports the unchanged main module, including
   existing comparison/embed paths. The fallback handles blocked inline
-  execution by still declining live launch. An accessible status replaces the
+  execution by applying the live-only no-referrer policy and still declining live launch. The palette independently skips attempted live routes even if the first script was blocked. An accessible status replaces the
   ordinary editor UI; if history replacement fails, the user is instructed to
   close the window rather than copy the address.
 - This cannot erase an originally copied link from clipboard/history of other
@@ -31,3 +31,7 @@ accidentally restore a different local document behind a live link.
   using synthetic browser surfaces, then the actual entry decision/status
   helper. This is not real browser acceptance. The build and offline asset
   manifest must retain ordinary editor assets after entry dynamic import.
+- The ordinary standalone service worker and update watcher initialize once
+  after page load, or immediately when the delayed main module arrives after
+  that event. This preserves offline support for delayed dynamic imports;
+  embedded windows still leave registration to their host.

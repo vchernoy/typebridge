@@ -7,6 +7,7 @@ void bootEditorEntry({
   location: window.location,
   history: window.history,
   root: document.documentElement,
+  document,
   status: document.getElementById('live-boot-message'),
   close: document.getElementById('live-boot-close'),
   ordinary: () => import('./main'),

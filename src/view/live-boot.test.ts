@@ -8,7 +8,7 @@ const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), match
 const secretLink = '#live=1.' + 'a'.repeat(32) + '.' + 'b'.repeat(32) + '.1.' + 'c'.repeat(42) + 'A.' + 'd'.repeat(42) + 'A';
 const base = 'https://typebridge.net';
 
-function actualHead(path: string, deny = false, runHead = true) {
+function actualHead(path: string, deny = false, runHead = true, runPalette = runHead) {
   let location = new URL(path, base);
   const root = { dataset: {} as Record<string, string> };
   const status = { textContent: 'Live Share is not available yet.' }, close = { hidden: false };
@@ -19,18 +19,19 @@ function actualHead(path: string, deny = false, runHead = true) {
   });
   const history = { replaceState };
   const window = { get location() { return location; }, history };
+  const document = { documentElement: root, createElement: () => ({}), head: {
+    append: (meta: Record<string, string>) => policy.push(meta),
+    querySelector: () => policy.find(p => p.name === 'referrer' && p.content === 'no-referrer'),
+  } };
   const context = vm.createContext({
-    window, document: { documentElement: root, createElement: () => ({}), head: { append: (meta: Record<string, string>) => policy.push(meta) } },
-    URLSearchParams, localStorage: { getItem: storage }, matchMedia: () => ({ matches: false }),
+    window, document, URLSearchParams, localStorage: { getItem: storage }, matchMedia: () => ({ matches: false }),
   });
-  if (runHead) {
-    vm.runInContext(scripts[0]!, context); // actual first inline script in editor.html
-    vm.runInContext(scripts[1]!, context); // actual stored-palette script
-  }
+  if (runHead) vm.runInContext(scripts[0]!, context); // actual first inline script in editor.html
+  if (runPalette) vm.runInContext(scripts[1]!, context); // actual stored-palette script
   const ordinary = vi.fn(async () => undefined);
   const boot = () => bootEditorEntry({
     location: window.location, root: root as unknown as HTMLElement, history,
-    status: status as unknown as HTMLElement, close: close as unknown as HTMLElement, ordinary,
+    status: status as unknown as HTMLElement, close: close as unknown as HTMLElement, document: document as unknown as Document, ordinary,
   });
   return { root, status, close, policy, storage, replaceState, ordinary, boot, get location() { return location; } };
 }
@@ -73,6 +74,16 @@ describe('disabled Live Share actual editor entry and early fragment gate', () =
     expect(f.location.hash).toBe('');
     expect(f.ordinary).not.toHaveBeenCalled();
     expect(f.root.dataset).toEqual({ liveBoot: 'disabled' });
+    expect(f.policy).toEqual([{ name: 'referrer', content: 'no-referrer' }]);
+  });
+
+  it('if only the early inline script is blocked the palette still does not read storage and fallback sets no-referrer', async () => {
+    const f = actualHead('/editor.html?live=1' + secretLink, false, false, true);
+    expect(f.storage).not.toHaveBeenCalled();
+    expect(f.policy).toEqual([]);
+    expect(await f.boot()).toBe('disabled');
+    expect(f.policy).toEqual([{ name: 'referrer', content: 'no-referrer' }]);
+    expect(f.ordinary).not.toHaveBeenCalled();
   });
 
   it.each(['/editor.html', '/editor.html?mode=view&doc=abc', '/editor.html?window=main&embed=1', '/editor.html#ordinary-position'])('ordinary route unchanged %s', async url => {
