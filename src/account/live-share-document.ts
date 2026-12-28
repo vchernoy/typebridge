@@ -12,13 +12,8 @@ import { decryptStoredDocument, saveDocument } from './session';
 import type { StoredVersion } from '../editor/versions';
 import { VERSIONS_MAX, VERSIONS_MAX_BYTES } from '../editor/version-policy';
 
-export interface LiveIdentity {
-  id: string;
-  generation: string;
-  revision: number;
-  commitId: string;
-  epoch: number;
-}
+import { isLiveId, liveRecord, parseLiveIdentity, parseLiveContent, parseLiveEnvelope, sameLiveIdentity, type LiveIdentity } from './live-share-protocol';
+export type { LiveIdentity } from './live-share-protocol';
 
 export interface ReviewedLiveRevision {
   identity: LiveIdentity;
@@ -44,22 +39,16 @@ export class LiveSaveBackError extends Error {
   }
 }
 
-const isId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
-const record = (v: unknown): Record<string, unknown> | undefined => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
-const validIdentity = (h: LiveIdentity): boolean =>
-  isId(h.id) && isId(h.generation) && isId(h.commitId) && Number.isSafeInteger(h.revision) && h.revision >= 1 && h.revision <= 4096 &&
-  Number.isSafeInteger(h.epoch) && h.epoch >= 1 && h.epoch <= h.revision;
-
+const isId = isLiveId;
+const record = liveRecord;
+const validIdentity = (h: LiveIdentity): boolean => parseLiveIdentity(h) !== undefined;
 function sameIdentity(a: LiveIdentity, b: Record<string, unknown>): boolean {
-  return a.id === b.id && a.generation === b.generation && a.revision === b.revision && a.commitId === b.commitId && a.epoch === b.epoch;
+  const parsed = parseLiveIdentity(b); return !!parsed && sameLiveIdentity(a, parsed);
 }
-
 function documentContent(value: unknown): AccountDocumentContent {
-  const c = record(value);
-  if (!c || Object.keys(c).length !== 3 || typeof c.title !== 'string' || typeof c.text !== 'string' || (c.format !== 'plain' && c.format !== 'markdown')) {
-    throw new LiveSaveBackError('invalid_source');
-  }
-  return { title: c.title, text: c.text, format: c.format };
+  const c = parseLiveContent(value);
+  if (!c) throw new LiveSaveBackError('invalid_source');
+  return c;
 }
 
 function sameContent(a: AccountDocumentContent, b: AccountDocumentContent): boolean {
@@ -67,12 +56,12 @@ function sameContent(a: AccountDocumentContent, b: AccountDocumentContent): bool
 }
 
 function envelope(value: unknown) {
-  const c = record(value);
-  if (!c || Object.keys(c).length !== 3 || c.v !== 1 || typeof c.iv !== 'string' || typeof c.ct !== 'string') throw new LiveSaveBackError('invalid_source');
-  return { v: 1 as const, iv: c.iv, ct: c.ct };
+  const c = parseLiveEnvelope(value);
+  if (!c) throw new LiveSaveBackError('invalid_source');
+  return c;
 }
 
-type OwnerAccount = Pick<Account, 'client' | 'use' | 'unlocked'>;
+export type OwnerAccount = Pick<Account, 'client' | 'use' | 'unlocked'>;
 
 async function readOwnedPayload(account: OwnerAccount, identity: LiveIdentity, historical = false) {
   const { id, generation, revision, commitId, epoch } = identity;

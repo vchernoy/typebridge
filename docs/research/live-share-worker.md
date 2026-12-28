@@ -224,3 +224,24 @@ returns false for that attempted promotion; the host must open a separately
 constructed ordinary writable session/mirror with the usual ownership and Saver.
 An initially writable host may return from temporary View mode to Edit, still
 subject to its live grant and ordinary ownership/write policy.
+
+### Encrypted recipient transport / link lifecycle (disabled candidate)
+
+The experimental link is an editor-path marker `?live=1` with the two distinct
+32-byte capabilities (token and encryption key), document ID/generation/epoch,
+in a strictly validated `#live=1.…` fragment. Consumption replaces the current
+URL with the marker before returning any capability and fails closed on malformed,
+missing, wrong-route or unscrubbable input. Neither secret is written to storage;
+reload requires reopening the original secret link, and independently opening it
+in two windows gives independent memory-only handles. Clipboard/browser or other
+pre-app history and already-downloaded content cannot be recalled. There is no
+production bootstrap or analytics hook; a real route must consume before any
+telemetry or other script reads the fragment.
+
+Recipient transport builds only the trusted current page origin's fixed
+`/api/v1/live/<id>` path, with exact revision metadata in query parameters, Live
+authorization in a header, encrypted bodies, no cookies, referrer, redirects,
+caching, or logging. It authenticates exact AES-GCM content at the pinned
+generation/epoch and refuses stale/conflicting head writes. This is not a change
+to deployed origins: the existing separate Worker origin would require an
+approved same-origin deployment/proxy before this route can be enabled.
