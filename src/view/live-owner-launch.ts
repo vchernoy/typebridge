@@ -39,6 +39,11 @@ export function createOwnerWindowLauncher(deps: Dependencies) {
       status.textContent = 'A fresh account session is required in this owner window.'; return Promise.resolve({ kind: 'denied' });
     }
     const account: Account = candidate;
+    // The existing account prompts append a confirmation backdrop directly
+    // to body. The disabled-live boot veil must keep hiding every unrelated
+    // child until ordinary mount, including during owner authentication.
+    const root = deps.document.documentElement;
+    const clearSignInPresentation = () => { delete root.dataset.liveOwnerSignIn; };
     const controls = deps.document.createElement('div');
     anchor.append(controls); if (fallback) fallback.hidden = true;
     let busy = false, mounted = false;
@@ -49,7 +54,7 @@ export function createOwnerWindowLauncher(deps: Dependencies) {
       let settled = false;
       function finish(result: LiveHostResult) {
         if (settled) return;
-        settled = true; clearInputs(); controls.replaceChildren(); controls.remove();
+        settled = true; clearSignInPresentation(); clearInputs(); controls.replaceChildren(); controls.remove();
         if (fallback) fallback.hidden = false;
         if (result.kind !== 'mounted') {
           deps.signal.removeEventListener('abort', close);
@@ -85,8 +90,15 @@ export function createOwnerWindowLauncher(deps: Dependencies) {
           if (updateStatus) say('Sign in to your owner account in this window.');
           button('Sign in', async () => {
             if (!active()) return;
-            if (!await account.signInAndLoad()) say('Sign-in not completed. Try again.');
-            else say('Signed in. Unlock the selected owner account here.');
+            root.dataset.liveOwnerSignIn = '1';
+            life.signal.addEventListener('abort', clearSignInPresentation, { once: true });
+            try {
+              if (!await account.signInAndLoad()) say('Sign-in not completed. Try again.');
+              else if (active()) say('Signed in. Unlock the selected owner account here.');
+            } finally {
+              life.signal.removeEventListener('abort', clearSignInPresentation);
+              clearSignInPresentation();
+            }
           });
         } else if (state.kind === 'locked') {
           if (updateStatus) say('Unlock your owner account in this window. The original remains in the other window.');

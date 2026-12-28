@@ -1175,9 +1175,14 @@ describe('owner independent child launcher: actual account and ordinary host', (
     const descriptor = { identity: made.identity, originalId, keyId: unlocked.keyId, mode: 'view' as const };
     const windowFor = (selection: import('./live-owner-descriptor').OwnerLaunchDescriptor, userToken = token, enabled = () => true) => {
       let signedIn = false;
+      let signInHold: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;
       const requests: Request[] = [];
       let held: { remaining: number; entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;
-      const account = new Account({ signIn: async () => { signedIn = true; return true; }, signOut: async () => { signedIn = false; },
+      const account = new Account({ signIn: async () => {
+        const hold = signInHold;
+        if (hold) { hold.entered.resolve(); await hold.release.promise; }
+        signedIn = true; return true;
+      }, signOut: async () => { signedIn = false; },
         signedIn: () => signedIn, token: async () => signedIn ? userToken : null }, origin + '/api/v1', async (u, init) => {
         const request = new Request(u, init); requests.push(request);
         const response = await server.fetch(u, init);
@@ -1189,7 +1194,8 @@ describe('owner independent child launcher: actual account and ordinary host', (
       });
       const root = new Node(), status = new Node(), fallback = new Node();
       const nodes: Record<string, Node> = { 'live-boot-status': root, 'live-boot-message': status, 'live-boot-close': fallback };
-      const document = { getElementById: (id: string) => nodes[id], createElement: (tag: string) => new Node(tag) } as unknown as Document;
+      const documentElement = { dataset: { liveBoot: 'missing' } as Record<string, string> };
+      const document = { documentElement, getElementById: (id: string) => nodes[id], createElement: (tag: string) => new Node(tag) } as unknown as Document;
       const life = new AbortController();
       let ordinary: Awaited<ReturnType<typeof mountThroughMainBoot>> | undefined;
       const mount = vi.fn(async (seed: LiveHostSeed, signal: AbortSignal, consent: boolean) => {
@@ -1208,10 +1214,32 @@ describe('owner independent child launcher: actual account and ordinary host', (
         await vi.waitFor(() => expect(field.value).toBe(''));
         await vi.waitFor(() => expect(account.unlocked?.keyId).toBe(unlocked.keyId));
       };
-      return { life, account, result, button, click, login, requests, mount, status, root, holdKeyRead(remaining: number) { const h = { remaining, entered: deferred<void>(), release: deferred<void>() }; held = h; return h; }, get ordinary() { return ordinary; } };
+      return { life, account, result, button, click, login, requests, mount, status, root, documentElement,
+        holdSignIn() { const h = { entered: deferred<void>(), release: deferred<void>() }; signInHold = h; return h; }, holdKeyRead(remaining: number) { const h = { remaining, entered: deferred<void>(), release: deferred<void>() }; held = h; return h; }, get ordinary() { return ordinary; } };
     };
     return { server, owner, client, unlocked, originalId, made, descriptor, windowFor };
   }
+
+  it('reveals only the verified owner sign-in prompt while pending, clearing the presentation marker on completion or abort', async () => {
+    const f = await fixture(), completed = f.windowFor(f.descriptor), cancelled = f.windowFor(f.descriptor);
+    expect(completed.documentElement.dataset.liveOwnerSignIn).toBeUndefined();
+    const first = completed.holdSignIn();
+    await completed.click('Sign in'); await first.entered.promise;
+    expect(completed.documentElement.dataset.liveOwnerSignIn).toBe('1');
+    expect(completed.mount).not.toHaveBeenCalled();
+    first.release.resolve();
+    await vi.waitFor(() => expect(completed.button('Unlock with recovery code')?.disabled).toBe(false));
+    expect(completed.documentElement.dataset.liveOwnerSignIn).toBeUndefined();
+    completed.life.abort();
+    const second = cancelled.holdSignIn();
+    await cancelled.click('Sign in'); await second.entered.promise;
+    expect(cancelled.documentElement.dataset.liveOwnerSignIn).toBe('1');
+    cancelled.life.abort();
+    expect(cancelled.documentElement.dataset.liveOwnerSignIn).toBeUndefined();
+    second.release.resolve();
+    expect(await cancelled.result).toEqual({ kind: 'disabled' });
+    expect(cancelled.mount).not.toHaveBeenCalled();
+  });
 
   it('two owner windows authenticate separately, consent View/Edit, publish as owner and lock immediately without touching original', async () => {
     const f = await fixture(), view = f.windowFor(f.descriptor), edit = f.windowFor({ ...f.descriptor, mode: 'edit' });

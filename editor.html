@@ -49,6 +49,15 @@
       html[data-live-boot]:not([data-live-mounted]) #live-boot-status {
         display: block !important;
       }
+      /* The verified independent owner may use the existing account sign-in
+       * confirmation prompts before any ordinary editor is mounted. Only
+       * the two Clerk dialogs can escape the live-boot hiding layer, and
+       * only during the explicit owner sign-in action. */
+      html[data-live-boot="missing"][data-live-owner-sign-in="1"]:not([data-live-mounted])
+        body
+        > .confirm-backdrop:has(#account-sign-in-email, #account-sign-in-code) {
+        display: flex !important;
+      }
       html[data-live-boot="scrub_failed"] #live-boot-close {
         display: none !important;
       }

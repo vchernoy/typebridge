@@ -1,10 +1,13 @@
 # Live Share #692: isolated local acceptance preview
 
-**Not a production feature, deployment, PR or public preview.** This branch
+**Not a production feature, deployment or public preview.** This branch
 adds only an opt-in local Vite harness, with source injection into the
 existing disabled entry and ordinary editor account picker. It serves the
 real TypeBridge editor, owner controls, recipient/owner launchers, synthetic
-Clerk sign-in dialogs, and actual Worker/D1/R2 from pinned local Workerd.
+Clerk sign-in dialogs, and actual Worker/D1/R2 from pinned local Workerd. The live-boot veil admits
+only the ordinary account email/code confirmation backdrop during the verified
+owner child’s explicit sign-in action; no ordinary editor or unrelated dialog
+is exposed. Its temporary presentation marker is cleared on return or abort.
 No real credentials, production URLs/data, account or infrastructure are
 used. The synthetic backend disappears when the harness stops; local
 browser storage does not, so use and discard a fresh disposable profile.
@@ -12,7 +15,7 @@ The shipped gate still contains literal `const localRecipientLaunch = null;`.
 
 ## Reproduce
 
-From the exact isolated branch `dot/live-share-692-local-preview` (not
+From the isolated acceptance branch `dot/live-share-692-integrated` (not
 `main`), in a fresh checkout with its pinned dependencies:
 
 ```sh
@@ -50,7 +53,7 @@ Ordinary editor/session integration has synthetic DOM unit tests.
 The fixture's local-only CSP blocks external network: containment only,
 not proof of production telemetry/referrer behavior.
 
-In this cloud environment the three Playwright executable paths were
+In the original cloud preview environment the three Playwright executable paths were
 absent, and the installed `/usr/bin/chromium` wrapper failed because
 `/usr/lib/chromium/chromium` was missing. The earlier official
 Playwright browser download was blocked (403); no retry, binary
@@ -58,6 +61,63 @@ substitution, or user's computer workaround was used. **The following
 manual real-browser acceptance remains unverified.** Run it with an
 already available supported browser; record browser/version and each
 expected observation, not just a screenshot of opened windows.
+
+## Opt-in automated browser acceptance
+
+The approved isolated Draft PR can run a dedicated **Live Share acceptance**
+job in CI. It runs only for a pull request with head branch
+`dot/live-share-692-integrated`, or a follow-up PR with the literal
+`<!-- live-share-acceptance -->` marker in its body. It does not run as a
+production push, Pages workflow call or deployment. It adds one runner to
+the unchanged quality and three-browser matrix; no browser-download steps
+are added. The regular production-build browser configuration does not
+discover the acceptance file.
+
+The dedicated job reuses the official pinned Playwright Chromium image,
+installs the exact Miniflare version in a scratch prefix, runs the real
+Worker integration suite and local HTTP preflight, then runs the separate
+headed Chromium config in a 1920×1080 Xvfb display. To run the same test
+locally with an already installed matching Chromium and available desktop
+(or Xvfb):
+
+```sh
+export LIVE_SHARE_MINIFLARE_PREFIX="$TOOLS"
+npx playwright test --config=playwright.live-share.config.ts
+# Linux CI without a display:
+xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+  npx playwright test --config=playwright.live-share.config.ts
+```
+
+The acceptance uses the actual account dialogs with the single synthetic
+Clerk adapter, real Worker/D1/R2, actual owner picker/clipboard and fresh
+popup, independent browser contexts, and the existing editor, renderer,
+Undo/Redo, local recovery and shared history. It sets two distinct
+Chromium window bounds and checks both windows' visibility before/throughout
+the automatic Edit → Rendered update (no viewer activation or manual
+Publish); logs the observed end-to-end latency, and checks unchanged
+metadata polls do not request ciphertext again. It exercises a disconnected
+editor conflicting with another independently authenticated owner editor,
+recovery before adopting the latest revision, original isolation, retained
+history, explicit Save Back, revocation in existing windows, old-link denial,
+fresh View-only reissue, malicious View writes/owner-route probes and
+scrubbed-link reload. It observes actual browser requests and disposable
+storage, not intercepted test API responses. The quality job also asserts
+the real production-build gate is still literal null and that no preview
+fixture token route/fixture email was emitted into its JavaScript assets.
+
+This is a synthetic local test, not a production auth/CSP/security/rollout
+proof. No trace, video, screenshot or HAR is retained by this dedicated
+job; do not upload capability-bearing diagnostics. The acceptance is
+headed Chromium only; standard Chromium, Firefox and WebKit CI still
+runs, but Firefox/WebKit Live Share clipboard/popup/visibility, actual
+OS IME, real account authentication/passkeys, external-origin/production
+security behavior, and all operational rollout gates remain separate.
+The test has no retry; failure remains visible for diagnosis. Local cloud
+browser binaries were absent, so its addition has only local TypeScript,
+ESLint, HTML formatter and workflow-structure validation plus focused
+transpiled owner-launcher checks with DOM/account doubles until CI runs it.
+A green compile or ordinary browser suite is not evidence of passing
+this dedicated browser acceptance.
 
 ## Manual browser acceptance (synthetic content only)
 
@@ -202,8 +262,8 @@ route/proxy or deployment authorized. Production still disabled:
   telemetry/referrer/CSP/opener/clipboard; real account auth/passkeys;
   offline/IME/recovery/owner idle-lock; browser-specific regressions.
 - Full existing CI on exact integrated head (Chromium, Firefox, WebKit,
-  unit/lint/type/build) and independent review; no hosted CI launched
-  from this preview branch.
+  unit/lint/type/build) and independent review; the isolated Draft PR's dedicated acceptance and ordinary CI are
+  separate from any rollout. No merge or deployment is authorized here.
 
 At the 2026-12-28 rollover comparison, upstream main was
 `3d87692e8d1f21c508edf87e5562b1729de10e9d`, common ancestor

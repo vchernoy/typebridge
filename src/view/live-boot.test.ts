@@ -110,6 +110,8 @@ describe('disabled Live Share actual editor entry and early fragment gate', () =
     expect(html).toContain('role="status" aria-live="polite"');
     expect(html).toContain('#live-boot-status {\n        display: none;');
     expect(html).toContain('html[data-live-boot]:not([data-live-mounted]) body > :not(#live-boot-status)');
+    expect(html).toContain('html[data-live-boot="missing"][data-live-owner-sign-in="1"]:not([data-live-mounted])');
+    expect(html).toContain('.confirm-backdrop:has(#account-sign-in-email, #account-sign-in-code)');
     expect(html).toContain('src="/src/editor-entry.ts"');
     expect(html).not.toContain('src="/src/main.ts"');
   });
