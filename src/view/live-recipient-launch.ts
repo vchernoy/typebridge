@@ -9,6 +9,7 @@ import type { LiveDocumentStore, LiveMode } from './live-document-session';
 
 type Parts = Pick<Location, 'pathname' | 'search' | 'hash'>;
 type Dependencies = {
+  apiBase?: string;
   document: Document;
   location: Pick<Location, 'origin' | 'pathname' | 'search' | 'hash'>;
   enabled: () => boolean;
@@ -24,7 +25,7 @@ async function openCapturedStore(parts: Parts, deps: Dependencies, active: () =>
   return { kind: 'store' as const, store: await createRecipientLiveStore(deps.location.origin, route.capability, (url, init) => {
     if (!active()) return Promise.reject(new Error('Live request cancelled'));
     return (deps.fetchImpl ?? fetch)(url, init);
-  }) };
+  }, deps.apiBase) };
 }
 
 /** View is always the primary action. Edit expressly names plaintext device
@@ -119,7 +120,7 @@ export function createRecipientLauncher(deps: Dependencies) {
 /** Actual application adapter for an isolated source-injected test entry only.
  * The early callback must supply captured parts after DOM/disabled entry boot.
  * No production entry imports or calls this function. */
-export function createExistingRecipientLauncher(options: { enabled: () => boolean; signal: AbortSignal }) {
+export function createExistingRecipientLauncher(options: { enabled: () => boolean; signal: AbortSignal; apiBase?: string }) {
   return createRecipientLauncher({
     document, get location() { return window.location; }, ...options,
     isolated: () => window.top === window && document.documentElement.dataset.liveBoot === 'disabled',

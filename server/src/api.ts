@@ -338,7 +338,7 @@ async function liveShare(deps: Deps, request: Request, url: URL, path: string[])
     const kind = headRead ? 'live-head' : request.method === 'GET' ? 'read' : 'upload';
     const lane = headRead ? 'head' : contentRead ? 'content' : 'other';
     if (deps.limiter && !(await deps.limiter.allow(kind, 'live-guest-ip:' + lane + ':' + clientKey(request)))) return limited();
-    authority = { tokenHash: await sha256Hex(token) };
+    authority = { tokenHash: await sha256Hex(token), admittedOwners: () => deps.auth?.config.allowedUsers ?? [] };
     // Never send the raw capability into the limiter. The active token
     // hash is unique per share grant; this scopes the budget across IPs.
     // Do not charge invalid arbitrary tokens to a known share id: that

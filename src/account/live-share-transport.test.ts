@@ -78,7 +78,12 @@ describe('strict live link fragment lifecycle', () => {
   });
 });
 
-describe('actual same-origin recipient transport via Worker/SQLite/R2', () => {
+describe('actual pinned API recipient transport via Worker/SQLite/R2', () => {
+  it('rejects an untrusted API before any capability request', async () => {
+    const f = await fixture(), route = consume(f.href), fetcher = vi.fn();
+    await expect(createRecipientLiveStore(TEST_ORIGIN, route.capability, fetcher, 'https://evil.example/api/v1')).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it('independent windows decrypt and CAS; stale writer conflicts, original stays unchanged, no secret in URLs/body', async () => {
     const f = await fixture(), a = consume(f.href), b = consume(f.href);
     const requests: Request[] = [];
@@ -87,13 +92,13 @@ describe('actual same-origin recipient transport via Worker/SQLite/R2', () => {
       expect(b.replaced).toHaveBeenCalled();
       const request = new Request(url, init);
       requests.push(request.clone());
-      expect(new URL(request.url).origin).toBe(TEST_ORIGIN);
+      expect(new URL(request.url).origin).toBe(new URL(TEST_API).origin);
       expect(request.url).not.toContain(f.token);
       expect(request.url).not.toContain(f.key);
       expect(request.headers.get('Authorization')).toBe('Live ' + f.token);
       expect(request.credentials).toBe('omit'); expect(request.cache).toBe('no-store');
       expect(request.redirect).toBe('error'); expect(request.referrerPolicy).toBe('no-referrer');
-      expect(request.mode).toBe('same-origin');
+      expect(request.mode).toBe('cors');
       if (request.method === 'PUT') {
         const body = await request.clone().text();
         expect(body).not.toContain(f.token); expect(body).not.toContain(f.key); expect(body).not.toContain(edited.text);
@@ -213,8 +218,8 @@ describe('explicit owner sharing controls and real owner transport', () => {
     const server = accountTestServer({ now: NOW });
     server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId, TEST_LIVE_INCARNATION);
     const token = await testToken('user_a', NOW), requests: Request[] = [];
-    // The disabled host uses same-origin account Worker routing here. No deployed proxy change.
-    const client = new AccountClient(TEST_ORIGIN + '/api/v1', async () => token, async (url, init) => {
+    // The exact configured cross-origin production API is used by owner transport too.
+    const client = new AccountClient(TEST_API, async () => token, async (url, init) => {
       const request = new Request(url, init); requests.push(request.clone());
       if (request.url.includes('/live/')) {
         expect(request.redirect).toBe('error'); expect(request.referrerPolicy).toBe('no-referrer');

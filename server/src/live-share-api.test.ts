@@ -3,7 +3,7 @@ import worker, { LIVE_CLEANUP_BATCH, LIVE_CLEANUP_ROUNDS, type Env } from './wor
 import type { D1Like } from './store';
 import { randomBytes } from 'node:crypto';
 import { accountTestServer, TEST_LIVE_INCARNATION, TEST_API, testToken } from './test-account-server';
-import { sha256Hex } from './api';
+import { handle, sha256Hex } from './api';
 import { VERSIONS_MAX, VERSIONS_MAX_BYTES, versionsToDrop } from '../../src/editor/version-policy';
 import { LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_REVISION, LIVE_MAX_UPLOAD_CLAIMS, LIVE_SWEEP_RETRY_MS, LiveShareStore } from './live-share-store';
 
@@ -56,6 +56,58 @@ function deferred() {
 }
 
 describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
+  test('cross-origin API permits only the deployed site Origin, never credentials', async () => {
+    const f = await fixture(), a = await f.create();
+    const target = TEST_API + a.path;
+    // Invoke the real handler directly: accountTestServer.fetch normalizes Origin.
+    const preflight = await handle(new Request(target, { method: 'OPTIONS', headers: {
+      Origin: 'https://typebridge.net', 'Access-Control-Request-Method': 'PUT',
+      'Access-Control-Request-Headers': 'authorization,content-type',
+    } }), f.deps);
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('https://typebridge.net');
+    expect(preflight.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+    const good = await handle(new Request(target, { headers: { Origin: 'https://typebridge.net', Authorization: a.auth } }), f.deps);
+    expect(good.status).toBe(200);
+    expect(good.headers.get('Vary')).toBe('Origin');
+    expect(good.headers.get('Cache-Control')).toBe('no-store');
+    expect(good.headers.get('Access-Control-Allow-Origin')).toBe('https://typebridge.net');
+    for (const origin of ['https://evil.example', 'null', 'https://api.typebridge.net']) {
+      const denied = await handle(new Request(target, { headers: { Origin: origin, Authorization: a.auth } }), f.deps);
+      expect(denied.status).toBe(403);
+      expect(denied.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    }
+  });
+
+  test('existing invitation membership gates guest reads and the final upload CAS; explicit revoked grants stay closed on readmission', async () => {
+    const f = await fixture(), a = await f.create();
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(200);
+    const prior = f.deps.auth!.config.allowedUsers.slice();
+    // Emulate a configuration change while an already accepted upload is held.
+    const entered = deferred(), resume = deferred();
+    const originalPut = f.r2.put.bind(f.r2);
+    f.r2.put = async (key, value) => { entered.resolve(); await resume.promise; await originalPut(key, value); };
+    const stalled = f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    await entered.promise;
+    f.deps.auth!.config.allowedUsers = prior.filter(user => user !== 'user_a');
+    resume.resolve();
+    expect((await stalled).status).not.toBe(200);
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path, 'GET', f.owner)).status).toBe(403);
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() })).status).toBe(404);
+    f.deps.auth!.config.allowedUsers = [];
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect(f.d1.db.prepare('SELECT revision FROM live_share_docs WHERE id=?').get(a.doc)).toEqual({ revision: 1 });
+    // Readmission is an operator action: durably close all old grants while
+    // the account is excluded and old Worker traffic has been drained.
+    f.d1.db.prepare('UPDATE live_share_docs SET token_hash=NULL,role=NULL,expires_at=NULL WHERE owner_id=? AND token_hash IS NOT NULL').run('user_a');
+    f.deps.auth!.config.allowedUsers = prior;
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path, 'GET', f.owner)).status).toBe(200);
+  });
+
   test('feature off by default; same-origin, authentication, owner identity, and separate private data', async () => {
     const disabled = await fixture(false);
     expect((await disabled.request('/live/' + ID(), 'GET', disabled.owner)).status).toBe(404);

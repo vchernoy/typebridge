@@ -4,6 +4,7 @@ import { expect, test, type BrowserContext, type CDPSession, type Page, type Req
 import { dialog, group, setUp } from './account-helpers';
 import { closeSettings, documentAction, openSettings } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
+import { inspectLiveRequest, type AuditRecipient } from './fixtures/live-share-audit';
 
 const ORIGIN = 'http://127.0.0.1:4179';
 const TITLE = 'Synthetic Live Share original';
@@ -228,23 +229,16 @@ async function probeDenied(page: Page, grant: Capability, original: string) {
   expect([401, 403, 404]).toContain(result[5]);
 }
 
-async function audit(items: Observation[], capabilities: Capability[], recipient = false) {
-  const secrets = capabilities.flatMap(c => [c.token, c.key]);
+async function audit(items: Observation[], capabilities: Capability[], recipient?: AuditRecipient) {
   let usedGrant = false;
   const violations = new Set<string>();
   for (const item of items) {
-    const url = new URL(item.url);
-    const header = await auditedHeaders(item);
-    if (url.origin !== ORIGIN) violations.add('unexpected network origin');
-    const nonAuth = Object.entries(header).filter(([name]) => name.toLowerCase() !== 'authorization');
-    if (secrets.some(secret => (url.pathname + url.search + item.body + JSON.stringify(nonAuth)).includes(secret))) violations.add('capability outside its authorization header');
-    if (['VERSION-ONE', 'VERSION-TWO', 'VERSION-THREE', 'PRIVATE-CONFLICT', TITLE].some(marker => item.body.includes(marker))) violations.add('document plaintext in network body');
-    if (header.authorization?.startsWith('Live ')) {
-      usedGrant = true;
-      if (!url.pathname.startsWith('/api/v1/live/')) violations.add('grant sent to an unrelated path');
-      if (!capabilities.some(c => header.authorization === 'Live ' + c.token)) violations.add('unknown grant authorization');
-      if (header.referer) violations.add('grant request includes a referrer');
-    } else if (recipient && url.pathname.startsWith('/api/v1/')) violations.add('recipient API request lacks the scoped grant');
+    const result = inspectLiveRequest({ ...item, headers: await auditedHeaders(item) }, {
+      origin: ORIGIN, capabilities, recipient,
+      plaintextMarkers: ['VERSION-ONE', 'VERSION-TWO', 'VERSION-THREE', 'PRIVATE-CONFLICT', TITLE],
+    });
+    usedGrant ||= result.usedGrant;
+    for (const violation of result.violations) violations.add(violation);
   }
   // Print only the invariant categories on failure, never observed URLs,
   // headers, plaintext or capability values.
@@ -474,10 +468,10 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     // guest app traffic must contain only the scoped Live authorization.
     const grants = [grant, freshGrant];
     await audit(ownerRequests, grants);
-    await audit(editRequests, grants, true);
-    await audit(viewRequests, grants, true);
-    await audit(deniedRequests, grants, true);
-    await audit(freshRequests, grants, true);
+    await audit(editRequests, grants, { grant, mayWrite: true });
+    await audit(viewRequests, grants, { grant, mayWrite: false });
+    await audit(deniedRequests, grants, { grant, mayWrite: false });
+    await audit(freshRequests, grants, { grant: freshGrant, mayWrite: false });
     const secrets = grants.flatMap(g => [g.token, g.key]);
     for (const page of [owner, edit, view, denied, freshView]) {
       expect(await storageContains(page, secrets), 'no capability in Web Storage or IndexedDB').toBe(false);

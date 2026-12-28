@@ -14,7 +14,7 @@ export const LIVE_MAX_EXPIRY_MS = 7 * 86_400_000;
 export const LIVE_SWEEP_RETRY_MS = 60_000;
 export const LIVE_MAX_SWEEP_KEYS = 500;
 export type LiveRole = 'view' | 'edit';
-export type LiveAuthority = { owner: string } | { tokenHash: string };
+export type LiveAuthority = { owner: string } | { tokenHash: string; admittedOwners: () => readonly string[] };
 export interface LiveBase {
   generation: string;
   revision: number;
@@ -76,8 +76,10 @@ const authoritySql = (authority: LiveAuthority, write: boolean, now: number) =>
   'owner' in authority
     ? { sql: 'owner_id = ?', params: [authority.owner] }
     : {
-        sql: `token_hash = ? AND expires_at > ? AND role ${write ? "= 'edit'" : "IN ('view', 'edit')"}`,
-        params: [authority.tokenHash, now],
+        // The existing account invitation list is the sole owner admission. Bind
+        // the current list again at each head read and final mutation CAS.
+        sql: `token_hash = ? AND expires_at > ? AND role ${write ? "= 'edit'" : "IN ('view', 'edit')"} AND owner_id IN (SELECT value FROM json_each(?))`,
+        params: [authority.tokenHash, now, JSON.stringify(authority.admittedOwners())],
       };
 const baseSql = 'generation = ? AND revision = ? AND commit_id = ? AND epoch = ?';
 const baseParams = (base: LiveBase) => [base.generation, base.revision, base.commitId, base.epoch];
