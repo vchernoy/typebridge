@@ -284,3 +284,13 @@ conditional polling/rate-limit budget; external restore epoch fencing and
 definitive cleanup/revision-cap handling; cross-browser end-to-end and
 independent security review. No production entry point/route, deployment or
 hosted CI is added.
+
+Verification of this disabled transport/host slice: 127 test files / 1,165 tests
+passed, including 25 focused transport/ordinary-editor host tests. Lint,
+typecheck, format check and build passed. The pinned Miniflare 4.20260730.0
+actual local Workerd/D1/R2 harness also bundled and ran the real recipient
+link codec and transport against Workerd: 142 assertions passed, including
+two independently consumed links, same-origin headers/no referrer/no redirect,
+encrypted save, stale CAS conflict, latest read and revoked-link denial.
+No browser was installed via an alternate provider or workaround; the prior
+Playwright Chromium CDN HTTP 403 remains the browser gate.

@@ -32,6 +32,22 @@ const { output } = await bundle.generate({ format: 'esm' });
 await bundle.close();
 assert.equal(output.length, 1);
 const worker = output[0].code;
+// Bundle the actual recipient codec and transport, not a hand-written wire client.
+const clientBundle = await rolldown({
+  input: 'live-client-test-entry', platform: 'node',
+  plugins: [{
+    name: 'client-entry',
+    resolveId(id) { if (id === 'live-client-test-entry') return '\0live-client-test-entry'; },
+    load(id) {
+      if (id === '\0live-client-test-entry') return `export { createRecipientLiveStore } from ${JSON.stringify(resolve('src/account/live-share-transport.ts'))}; export { liveShareHref, consumeLiveLink } from ${JSON.stringify(resolve('src/account/live-share-link.ts'))};`;
+    },
+  }],
+});
+const { output: clientOutput } = await clientBundle.generate({ format: 'esm' });
+await clientBundle.close();
+assert.equal(clientOutput.length, 1);
+const { createRecipientLiveStore, liveShareHref, consumeLiveLink } = await import('data:text/javascript;base64,' + Buffer.from(clientOutput[0].code).toString('base64'));
+
 const issuer = 'https://typebridge.test';
 const origin = 'https://editor.typebridge.test';
 const api = 'https://worker.typebridge.test/api/v1';
@@ -200,6 +216,43 @@ try {
   eq((await db.prepare('SELECT COUNT(*) AS count FROM account_docs').first()).count,1);
   eq((await r2.list({prefix:'live/'})).objects.length,3);
   eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_versions').first()).count,2);
+
+  // Real recipient client against this same actual Workerd/D1/R2 instance.
+  const clientDoc=id(), clientGrant=link(), clientHead={id:clientDoc,generation:id(),revision:1,commitId:id(),epoch:1};
+  const clientInitial={title:'Synthetic shared client',text:'original client data',format:'markdown'};
+  const privateCurrent={id:originalId,revision:savedOriginal.revision,fingerprint:savedOriginal.fingerprint};
+  await dispatch('/live/'+clientDoc,'POST',owner,{generation:clientHead.generation,original:privateCurrent,
+    ...grant(clientDoc,clientHead.generation,1,originalId,clientGrant,'edit'),
+    ...payload(clientDoc,clientHead,clientGrant,JSON.stringify(clientInitial))},201);
+  const clientKey=await crypto.subtle.importKey('raw',clientGrant.key,{name:'AES-GCM',length:256},true,['encrypt','decrypt']);
+  const href=await liveShareHref('/editor.html',clientHead,clientGrant.token,clientKey);
+  const openClient=async()=>{
+    let scrubbed=false;
+    const route=consumeLiveLink(new URL(href,origin),{replaceState(state,title,url){eq(url,'/editor.html?live=1');scrubbed=true;}});
+    eq(route.kind,'live');
+    return createRecipientLiveStore(origin,route.capability,async(input,init)=>{
+      eq(scrubbed,true);
+      const request=new Request(input,init);
+      eq(new URL(request.url).origin,origin);
+      eq(request.headers.get('Authorization'),'Live '+clientGrant.token);
+      eq(request.referrerPolicy,'no-referrer');
+      eq(request.redirect,'error');
+      eq(request.credentials,'omit');
+      return mf.dispatchFetch(request.url,{...init,headers:{...Object.fromEntries(request.headers),Origin:origin}});
+    });
+  };
+  const clientA=await openClient(),clientB=await openClient();
+  const clientSignal=()=>new AbortController().signal;
+  eq((await clientA.read(clientSignal())).snapshot.content,clientInitial);
+  eq((await clientB.read(clientSignal())).snapshot.content,clientInitial);
+  const clientEdited={...clientInitial,text:'client persisted via actual transport'};
+  const clientSaved=await clientA.commit(clientHead,clientEdited,clientSignal());
+  eq(clientSaved.kind,'saved');
+  eq((await clientB.commit(clientHead,{...clientInitial,text:'stale'},clientSignal())).kind,'conflict');
+  eq((await clientB.read(clientSignal())).snapshot.content,clientEdited);
+  await dispatch('/live/'+clientDoc+'/revoke','POST',owner,head(clientSaved.identity));
+  eq((await clientA.read(clientSignal())).kind,'denied');
+  eq((await clientB.read(clientSignal())).kind,'denied');
   process.stdout.write(`Miniflare ${version}: ${checks} actual local Worker/D1/R2 assertions passed\n`);
 } finally {
   await mf?.dispose();

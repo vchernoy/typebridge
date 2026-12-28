@@ -1,5 +1,6 @@
-/** Disabled #692 route contract. Both secrets travel ONLY in the fragment, never
- * query/path, a request, storage or a diagnostic. Link consumption replaces the
+/** Disabled #692 route contract. Both secrets are delivered ONLY in the fragment,
+ * never query/path, storage or a diagnostic. The token is sent only in the
+ * Authorization header; the encryption key never travels to the Worker. Link consumption replaces the
  * current URL before the caller gets ANY capability (including malformed links).
  * Reload requires reopening the original link; future explicit multi-window
  * handoff is a host decision. Browser history before the app boots/clipboard or
