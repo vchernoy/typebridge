@@ -8,6 +8,8 @@ import { newLiveId, newLiveToken, liveTokenHash, liveShareHref, consumeLiveLink 
 import { createRecipientLiveStore, readLiveJson, trustedLiveOrigin } from './live-share-transport';
 import { setUpAccount, saveDocument, openStoredDocument } from './session';
 import type { LiveIdentity } from './live-share-protocol';
+import { readConfirmedOriginal, readOwnedLiveRevision, saveReviewedLiveRevisionBack } from './live-share-document';
+import { createOwnedLiveShare, createOwnerLiveStore, revokeOwnedLiveShare, reissueOwnedLiveShare } from './live-share-owner';
 
 const NOW = 1_700_000_000_000;
 const initial = { title: 'Document', text: 'secret original 👋', format: 'markdown' } as const;
@@ -135,5 +137,80 @@ describe('actual same-origin recipient transport via Worker/SQLite/R2', () => {
     expect(await store.read(c.signal)).toEqual({ kind: 'unavailable' });
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(await readLiveJson(new Response('x'.repeat(4 * 1024 * 1024 + 4097)))).toBeUndefined();
+  });
+});
+
+describe('explicit owner sharing controls and real owner transport', () => {
+  it('owner creates bound View link, edits independently, revokes all, reissues fresh epoch and explicitly Saves Back', async () => {
+    const server = accountTestServer({ now: NOW });
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId);
+    const token = await testToken('user_a', NOW), requests: Request[] = [];
+    // The disabled host uses same-origin account Worker routing here. No deployed proxy change.
+    const client = new AccountClient(TEST_ORIGIN + '/api/v1', async () => token, async (url, init) => {
+      const request = new Request(url, init); requests.push(request.clone());
+      if (request.url.includes('/live/')) {
+        expect(request.redirect).toBe('error'); expect(request.referrerPolicy).toBe('no-referrer');
+        expect(request.credentials).toBe('omit'); expect(request.cache).toBe('no-store');
+        expect(request.headers.get('Authorization')).toBe('Bearer ' + token);
+      }
+      return server.fetch(url, init);
+    });
+    const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked };
+    const originalId = newLiveId();
+    await saveDocument(client, unlocked, originalId, 0, { title: initial.title, content: { text: initial.text, format: initial.format } });
+    const confirmed = await readConfirmedOriginal(owner, originalId);
+    const made = await createOwnedLiveShare(owner, confirmed, '/editor.html', 'view', NOW + 60_000);
+    expect(made.kind).toBe('shared');
+    if (made.kind !== 'shared') throw new Error('Unexpected create failure');
+    const secrets = new URL(made.href, TEST_ORIGIN).hash.split('.').slice(-2);
+    const createBody = await requests.find(r => r.method === 'POST' && r.url.includes('/live/'))!.text();
+    expect(createBody).not.toContain(secrets[0]!); expect(createBody).not.toContain(secrets[1]!);
+    expect(createBody).not.toContain(initial.text);
+    const reader = await createRecipientLiveStore(TEST_ORIGIN, consume(made.href).capability, server.fetch);
+    const ownerStore = createOwnerLiveStore(owner, made.identity);
+    expect(await reader.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { role: 'view', content: initial } });
+    expect(await ownerStore.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { role: 'edit', content: initial } });
+    const saved = await ownerStore.commit(made.identity, edited, signal());
+    expect(saved.kind).toBe('saved');
+    if (saved.kind !== 'saved') throw new Error('Unexpected owner edit failure');
+    expect(await reader.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { role: 'view', content: edited } });
+    // No implicit Save Back after owner edits.
+    expect(await openStoredDocument(client, unlocked, originalId)).toEqual({ revision: 1, title: initial.title, content: { text: initial.text, format: initial.format } });
+    const reviewed = await readOwnedLiveRevision(owner, saved.identity);
+    expect(await revokeOwnedLiveShare(owner, reviewed)).toEqual({ kind: 'revoked', identity: saved.identity });
+    expect(await reader.read(signal())).toEqual({ kind: 'denied' });
+    expect(await ownerStore.read(signal())).toEqual({ kind: 'denied' });
+    // Owner still has access to the explicitly revoked working copy for recovery.
+    const closed = await readOwnedLiveRevision(owner, saved.identity);
+    expect(closed.grantPresent).toBe(false);
+    const next = await reissueOwnedLiveShare(owner, closed, '/editor.html', 'edit', NOW + 60_000);
+    expect(next.kind).toBe('shared');
+    if (next.kind !== 'shared') throw new Error('Unexpected reissue failure');
+    expect(next.identity.epoch).toBe(made.identity.epoch + 1);
+    expect(next.identity.revision).toBe(saved.identity.revision + 1);
+    const rotated = new URL(next.href, TEST_ORIGIN).hash.split('.').slice(-2);
+    expect(rotated[0]).not.toBe(secrets[0]); expect(rotated[1]).not.toBe(secrets[1]);
+    expect(await (await createRecipientLiveStore(TEST_ORIGIN, consume(made.href).capability, server.fetch)).read(signal())).toEqual({ kind: 'denied' });
+    expect(await (await createRecipientLiveStore(TEST_ORIGIN, consume(next.href).capability, server.fetch)).read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { role: 'edit', content: edited } });
+    const reviewedAgain = await readOwnedLiveRevision(owner, next.identity);
+    expect(await saveReviewedLiveRevisionBack(owner, reviewedAgain, confirmed)).toBe(2);
+    expect(await openStoredDocument(client, unlocked, originalId)).toEqual({ revision: 2, title: edited.title, content: { text: edited.text, format: edited.format } });
+    const history = await client.liveOwnerHistory(next.identity.id) as { versions: { revision: number }[] };
+    expect(history.versions.map(v => v.revision)).toEqual([2, 1]);
+  });
+
+  it('stale original creation is refused; owner lock invalidates saved transport key and prevents remote write', async () => {
+    const f = await fixture();
+    let unlocked: typeof f.unlocked | null = f.unlocked;
+    const owner = { client: f.client, use: () => unlocked, get unlocked() { return unlocked; } };
+    const original = await readConfirmedOriginal(owner, f.originalId);
+    await saveDocument(f.client, f.unlocked, f.originalId, 1, { title: 'new original', content: { text: 'newer', format: 'plain' } });
+    expect(await createOwnedLiveShare(owner, original, '/editor.html', 'edit', NOW + 60_000)).toEqual({ kind: 'conflict' });
+    const store = createOwnerLiveStore(owner, f.identity);
+    expect(await store.read(signal())).toMatchObject({ kind: 'snapshot' });
+    unlocked = null;
+    expect(await store.commit(f.identity, edited, signal())).toEqual({ kind: 'denied' });
+    const guest = await createRecipientLiveStore(TEST_ORIGIN, consume(f.href).capability, f.server.fetch);
+    expect(await guest.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { content: initial, identity: f.identity } });
   });
 });

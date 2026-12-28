@@ -5,6 +5,7 @@
  */
 import type { ShortExpiry } from '../editor/short-link';
 import type { Sealed, UnlockMethod, WrappedMasterKey } from './keys';
+import { readLiveJson, trustedLiveOrigin } from './live-share-transport';
 
 /** The API base, e.g. https://api.typebridge.net/api/v1. Empty until accounts are switched on: then no account UI is shown. */
 export const ACCOUNT_API: string = (import.meta.env.VITE_ACCOUNT_API as string | undefined) ?? '';
@@ -95,20 +96,36 @@ export class AccountClient {
     private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init),
   ) {}
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, live?: { signal?: AbortSignal }): Promise<T> {
+    if (live) {
+      const base = new URL(this.api);
+      if (base.pathname.replace(/\/$/, '') !== '/api/v1' || base.username || base.password || base.search || base.hash) throw new Error('Invalid live API configuration');
+      trustedLiveOrigin(base.origin);
+      if (live.signal?.aborted) throw new Error('Live request cancelled');
+    }
     const token = await this.token();
     if (!token) throw new AccountError(401, 'not_signed_in', {});
+    if (live?.signal?.aborted) throw new Error('Live request cancelled');
     const response = await this.fetchImpl(`${this.api.replace(/\/$/, '')}/${path}`, {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'omit',
       cache: 'no-store',
+      ...(live ? { signal: live.signal, redirect: 'error' as const, referrerPolicy: 'no-referrer' as const } : {}),
     });
-    const text = await response.text();
     let parsed: Record<string, unknown>;
     try {
-      parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      if (live) {
+        const value = await readLiveJson(response);
+        parsed = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+        // A live conflict is an instruction to reread; never copy returned owner
+        // envelopes or arbitrary error payloads into diagnostic/error objects.
+        if (!response.ok) parsed = { error: typeof parsed.error === 'string' && /^[a-z_]{1,40}$/.test(parsed.error) ? parsed.error : 'http_error' };
+      } else {
+        const text = await response.text();
+        parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      }
     } catch {
       parsed = {}; // Not JSON: a proxy or platform error page.
     }
@@ -171,15 +188,35 @@ export class AccountClient {
   }
 
   /** Owner-only exact live working-copy read; the caller validates/decrypts the response. */
-  async liveOwnerContent(id: string, base: { generation: string; revision: number; commitId: string; epoch: number }): Promise<unknown> {
+  async liveOwnerContent(id: string, base: { generation: string; revision: number; commitId: string; epoch: number }, signal?: AbortSignal): Promise<unknown> {
     const params = new URLSearchParams({ generation: base.generation, revision: String(base.revision), commitId: base.commitId, epoch: String(base.epoch) });
-    return this.request('GET', `live/${encodeURIComponent(id)}/content?${params}`);
+    return this.request('GET', `live/${encodeURIComponent(id)}/content?${params}`, undefined, { signal });
   }
 
   /** Owner-only retained history list or exact historical ciphertext; no live capability. */
-  async liveOwnerHistory(id: string, base?: { generation: string; revision: number; commitId: string; epoch: number }): Promise<unknown> {
+  async liveOwnerHistory(id: string, base?: { generation: string; revision: number; commitId: string; epoch: number }, signal?: AbortSignal): Promise<unknown> {
     const query = base ? '?' + new URLSearchParams({ generation: base.generation, revision: String(base.revision), commitId: base.commitId, epoch: String(base.epoch) }) : '';
-    return this.request('GET', `live/${encodeURIComponent(id)}/history${query}`);
+    return this.request('GET', `live/${encodeURIComponent(id)}/history${query}`, undefined, { signal });
+  }
+
+  async liveOwnerHead(id: string, signal?: AbortSignal): Promise<unknown> {
+    return this.request('GET', `live/${encodeURIComponent(id)}`, undefined, { signal });
+  }
+
+  async liveOwnerCreate(id: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.request('POST', `live/${encodeURIComponent(id)}`, body, { signal });
+  }
+
+  async liveOwnerPut(id: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.request('PUT', `live/${encodeURIComponent(id)}`, body, { signal });
+  }
+
+  async liveOwnerRevoke(id: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.request('POST', `live/${encodeURIComponent(id)}/revoke`, body, { signal });
+  }
+
+  async liveOwnerReissue(id: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.request('POST', `live/${encodeURIComponent(id)}/reissue`, body, { signal });
   }
 
   /** Deletes revision `revision`, only from the account whose master key is `keyId`. */

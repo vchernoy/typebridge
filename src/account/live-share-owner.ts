@@ -1,0 +1,147 @@
+/** Disabled owner operations for #692. Keep owner JWT/account key separate from
+ * anonymous capability. Create/reissue return the explicit share href only after
+ * successful CAS; revoke and Save Back are never automatic or part of polling. */
+import { AccountError } from './client';
+import { generateKey, openLiveDocument, sealLiveDocument, unwrapLiveKey, wrapLiveKey } from './keys';
+import { liveShareHref, liveTokenHash, newLiveId, newLiveToken, type LiveLinkIdentity } from './live-share-link';
+import { readConfirmedOriginal, readOwnedLiveRevision, type ConfirmedOriginal, type OwnerAccount, type ReviewedLiveRevision } from './live-share-document';
+import { LIVE_REVISION_MAX, liveRecord, parseLiveContent, parseLiveEnvelope, parseLiveIdentity, sameLiveCopy, sameLiveIdentity, type LiveIdentity } from './live-share-protocol';
+import { parseActiveLiveHead } from './live-share-transport';
+import type { AccountDocumentContent } from './documents';
+import type { LiveDocumentStore, LiveCommit, LiveMode, LiveRead } from '../view/live-document-session';
+import type { Unlocked } from './session';
+
+export type LiveOwnerResult =
+  | { kind: 'shared'; identity: LiveIdentity; href: string }
+  | { kind: 'revoked'; identity: LiveIdentity }
+  | { kind: 'conflict' | 'denied' | 'unavailable' };
+
+const contentEquals = (a: AccountDocumentContent, b: AccountDocumentContent) => a.title === b.title && a.text === b.text && a.format === b.format;
+const checkedAccount = (account: OwnerAccount, keyId: string): Unlocked | null => {
+  const unlocked = account.use(); return unlocked?.keyId === keyId ? unlocked : null;
+};
+const active = (account: OwnerAccount, unlocked: Unlocked, signal?: AbortSignal) => account.unlocked === unlocked && !signal?.aborted;
+const deniedError = (e: unknown) => e instanceof AccountError && [401, 403, 404, 410].includes(e.status);
+const conflictError = (e: unknown) => e instanceof AccountError && e.status === 409;
+function failure(e: unknown): LiveOwnerResult {
+  return { kind: deniedError(e) ? 'denied' : conflictError(e) ? 'conflict' : 'unavailable' };
+}
+function sameOriginal(a: ConfirmedOriginal, b: ConfirmedOriginal) {
+  return a.id === b.id && a.keyId === b.keyId && a.revision === b.revision && a.fingerprint === b.fingerprint && contentEquals(a.content, b.content);
+}
+function sameReviewed(a: ReviewedLiveRevision, b: ReviewedLiveRevision) {
+  return a.keyId === b.keyId && a.originalId === b.originalId && a.grantPresent === b.grantPresent && sameLiveIdentity(a.identity, b.identity) && contentEquals(a.content, b.content);
+}
+
+async function createGrant(unlocked: Unlocked, identity: LiveIdentity, originalId: string, content: AccountDocumentContent, role: LiveMode, expiresAt: number, editorPath: string) {
+  if (!Number.isSafeInteger(expiresAt) || expiresAt < 1 || (role !== 'view' && role !== 'edit')) throw new Error('Invalid live grant');
+  const key = await generateKey(), token = newLiveToken();
+  // Build href before sending; only return it after verified acceptance.
+  const href = await liveShareHref(editorPath, identity, token, key);
+  const wrappedKey = await wrapLiveKey(unlocked.masterKey, key, identity.id, identity.generation, identity.epoch, originalId);
+  const sealed = await sealLiveDocument(key, identity, content);
+  if (!parseLiveEnvelope(sealed)) throw new Error('Live snapshot exceeds bound');
+  const grant = { keyId: unlocked.keyId, tokenHash: await liveTokenHash(token), role, expiresAt, wrappedKey, content: sealed, nextCommitId: identity.commitId };
+  return { href, grant };
+}
+function acceptedShare(answer: unknown, expected: LiveIdentity, originalId: string, role: LiveMode): boolean {
+  const head = parseActiveLiveHead(answer), data = liveRecord(answer);
+  return !!head && sameLiveIdentity(head.identity, expected) && head.role === role && data?.originalId === originalId && data.grantPresent === true;
+}
+
+/** From an explicitly confirmed existing private account document (not an
+ * arbitrary local draft). The server independently verifies exact original CAS. */
+export async function createOwnedLiveShare(account: OwnerAccount, original: ConfirmedOriginal, editorPath: string, role: LiveMode, expiresAt: number, signal?: AbortSignal): Promise<LiveOwnerResult> {
+  const unlocked = checkedAccount(account, original.keyId);
+  if (!unlocked) return { kind: 'denied' };
+  try {
+    const fresh = await readConfirmedOriginal(account, original.id);
+    if (!sameOriginal(original, fresh)) return { kind: 'conflict' };
+    const identity: LiveIdentity = { id: newLiveId(), generation: newLiveId(), revision: 1, commitId: newLiveId(), epoch: 1 };
+    const { href, grant } = await createGrant(unlocked, identity, fresh.id, fresh.content, role, expiresAt, editorPath);
+    if (!active(account, unlocked, signal)) return { kind: 'denied' };
+    const response = await account.client.liveOwnerCreate(identity.id, { ...grant, generation: identity.generation,
+      original: { id: fresh.id, revision: fresh.revision, fingerprint: fresh.fingerprint } }, signal);
+    if (!active(account, unlocked, signal) || !acceptedShare(response, identity, fresh.id, role)) return { kind: 'unavailable' };
+    return { kind: 'shared', identity, href };
+  } catch (e) { return failure(e); }
+}
+
+/** Explicit owner action, current full-head CAS; conflict requires review/retry. */
+export async function revokeOwnedLiveShare(account: OwnerAccount, reviewed: ReviewedLiveRevision, signal?: AbortSignal): Promise<LiveOwnerResult> {
+  const unlocked = checkedAccount(account, reviewed.keyId);
+  if (!unlocked) return { kind: 'denied' };
+  try {
+    const fresh = await readOwnedLiveRevision(account, reviewed.identity);
+    if (!sameReviewed(reviewed, fresh) || !fresh.grantPresent) return { kind: 'conflict' };
+    if (!active(account, unlocked, signal)) return { kind: 'denied' };
+    const response = liveRecord(await account.client.liveOwnerRevoke(fresh.identity.id, fresh.identity, signal)), identity = parseLiveIdentity(response);
+    if (!active(account, unlocked, signal) || !identity || !sameLiveIdentity(identity, fresh.identity) || response?.grantPresent !== false || response.role !== null || response.originalId !== fresh.originalId) return { kind: 'unavailable' };
+    return { kind: 'revoked', identity };
+  } catch (e) { return failure(e); }
+}
+
+/** Reissue changes token AND encryption key/epoch, retaining the exact reviewed content and immutable original binding. */
+export async function reissueOwnedLiveShare(account: OwnerAccount, reviewed: ReviewedLiveRevision, editorPath: string, role: LiveMode, expiresAt: number, signal?: AbortSignal): Promise<LiveOwnerResult> {
+  const unlocked = checkedAccount(account, reviewed.keyId);
+  if (!unlocked) return { kind: 'denied' };
+  try {
+    const fresh = await readOwnedLiveRevision(account, reviewed.identity);
+    if (!sameReviewed(reviewed, fresh) || fresh.identity.revision >= LIVE_REVISION_MAX) return { kind: 'conflict' };
+    const identity = { ...fresh.identity, revision: fresh.identity.revision + 1, epoch: fresh.identity.epoch + 1, commitId: newLiveId() };
+    const { href, grant } = await createGrant(unlocked, identity, fresh.originalId, fresh.content, role, expiresAt, editorPath);
+    if (!active(account, unlocked, signal)) return { kind: 'denied' };
+    const response = await account.client.liveOwnerReissue(identity.id, { ...fresh.identity, ...grant }, signal);
+    if (!active(account, unlocked, signal) || !acceptedShare(response, identity, fresh.originalId, role)) return { kind: 'unavailable' };
+    return { kind: 'shared', identity, href };
+  } catch (e) { return failure(e); }
+}
+
+/** Active owner editor store. Guest View role restricts guests, not the owner.
+ * Owner keys come from owner-only wrapped metadata, never from a guest URL.
+ * Closed/reissued epochs stop this session; owner historical/read/Save Back
+ * remain separate explicit operations. */
+export function createOwnerLiveStore(account: OwnerAccount, pin: LiveLinkIdentity): LiveDocumentStore {
+  const pinned = { ...pin };
+  let cached: { identity: LiveIdentity; key: CryptoKey; unlocked: Unlocked; originalId: string } | undefined;
+  const denied = () => { cached = undefined; return { kind: 'denied' as const }; };
+  async function read(signal: AbortSignal): Promise<LiveRead> {
+    const unlocked = account.use();
+    if (!unlocked) return denied();
+    try {
+      if (signal.aborted) return { kind: 'unavailable' };
+      const inspected = await account.client.liveOwnerHead(pinned.id, signal), latest = parseActiveLiveHead(inspected);
+      if (!latest || !sameLiveCopy(pinned, latest.identity)) return denied();
+      if (cached && (latest.identity.revision < cached.identity.revision ||
+          (latest.identity.revision === cached.identity.revision && !sameLiveIdentity(latest.identity, cached.identity)))) return denied();
+      if (!active(account, unlocked, signal)) return denied();
+      const reply = liveRecord(await account.client.liveOwnerContent(pinned.id, latest.identity, signal));
+      const current = parseActiveLiveHead(reply?.head), metadata = liveRecord(reply?.head), envelope = parseLiveEnvelope(reply?.content);
+      const wrapped = parseLiveEnvelope(metadata?.wrappedKey);
+      if (!current || !sameLiveIdentity(current.identity, latest.identity) || latest.role !== current.role || !envelope || !wrapped ||
+          typeof metadata?.originalId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(metadata.originalId)) return denied();
+      const key = await unwrapLiveKey(unlocked.masterKey, current.identity.id, current.identity.generation, current.identity.epoch, metadata.originalId, wrapped);
+      const content = parseLiveContent(await openLiveDocument(key, current.identity, envelope));
+      if (!content || !active(account, unlocked, signal)) return denied();
+      cached = { identity: current.identity, key, unlocked, originalId: metadata.originalId };
+      return { kind: 'snapshot', snapshot: { identity: current.identity, role: 'edit', content } };
+    } catch (e) { return deniedError(e) ? denied() : { kind: 'unavailable' }; }
+  }
+  async function commit(base: LiveIdentity, value: AccountDocumentContent, signal: AbortSignal): Promise<LiveCommit> {
+    const prior = cached, unlocked = account.use();
+    if (!prior || unlocked !== prior.unlocked) return denied();
+    try {
+      const copy = parseLiveIdentity(base), content = parseLiveContent(value);
+      if (!copy || !content || !sameLiveCopy(pinned, copy) || !sameLiveIdentity(prior.identity, copy) || copy.revision >= LIVE_REVISION_MAX) return { kind: 'conflict' };
+      const next = { ...copy, revision: copy.revision + 1, commitId: newLiveId() };
+      const envelope = await sealLiveDocument(prior.key, next, content);
+      if (!parseLiveEnvelope(envelope) || !active(account, unlocked, signal)) return { kind: 'unavailable' };
+      const response = await account.client.liveOwnerPut(pinned.id, { ...copy, nextCommitId: next.commitId, content: envelope }, signal);
+      const ack = parseActiveLiveHead(response), metadata = liveRecord(response);
+      if (!active(account, unlocked, signal) || !ack || !sameLiveIdentity(next, ack.identity) || metadata?.originalId !== prior.originalId) return denied();
+      cached = { ...prior, identity: next };
+      return { kind: 'saved', identity: next };
+    } catch (e) { return deniedError(e) ? denied() : conflictError(e) ? { kind: 'conflict' } : { kind: 'unavailable' }; }
+  }
+  return { read, commit };
+}

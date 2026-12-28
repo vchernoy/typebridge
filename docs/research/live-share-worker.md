@@ -245,3 +245,16 @@ caching, or logging. It authenticates exact AES-GCM content at the pinned
 generation/epoch and refuses stale/conflicting head writes. This is not a change
 to deployed origins: the existing separate Worker origin would require an
 approved same-origin deployment/proxy before this route can be enabled.
+
+Explicit owner Create, Revoke and Reissue use the existing signed-in account API,
+with no-referrer/no-redirect live requests, bounded response reads and sanitized
+live error objects. Create rechecks the confirmed private original and returns
+the owner-generated link only after the Worker accepts the exact binding. Reissue
+uses a fresh token and fresh encryption key/epoch while retaining the reviewed
+content; old recipients cannot fetch the new ciphertext. The ordinary account
+client retains its trusted configured endpoint (the same-origin host must supply
+that approved endpoint); it cannot be selected by a fragment. Owner editing unwraps
+the same owner-only epoch key without needing the guest capability. A guest View
+grant still permits owner edits. A closed/reissued epoch ends the old live session;
+explicit owner history and Save Back remain separate. An ambiguous response does
+not mint another share, refresh a CAS automatically, or claim a save succeeded.
