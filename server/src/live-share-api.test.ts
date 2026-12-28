@@ -1,0 +1,228 @@
+import { describe, expect, test } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { accountTestServer, TEST_API, testToken } from './test-account-server';
+import { sha256Hex } from './api';
+import { LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_REVISION, LiveShareStore } from './live-share-store';
+
+const ID = () => randomBytes(16).toString('hex');
+const TOKEN = () => randomBytes(32).toString('base64url');
+const KEY_ID = ID();
+const INITIAL = 1_700_000_000_000;
+type Head = { generation: string; revision: number; commitId: string; epoch: number };
+const fields = ({ generation, revision, commitId, epoch }: Head) => ({ generation, revision, commitId, epoch });
+const params = (h: Head) => new URLSearchParams({ generation: h.generation, revision: String(h.revision), commitId: h.commitId, epoch: String(h.epoch) }).toString();
+const wrap = () => ({ v: 1, iv: randomBytes(12).toString('base64url'), ct: randomBytes(48).toString('base64url') });
+const cipher = () => ({ v: 1, iv: randomBytes(12).toString('base64url'), ct: randomBytes(50).toString('base64url') });
+const next = () => ({ nextCommitId: ID(), content: cipher() });
+type Reply = { status: number; body: Record<string, unknown>; headers: Headers };
+
+async function fixture(enabled = true) {
+  let now = INITIAL;
+  const env = accountTestServer({ now: () => now });
+  if (enabled) env.deps.liveShare = new LiveShareStore(env.d1, env.r2, ID);
+  const owner = 'Bearer ' + await testToken('user_a', now, { seconds: 1_000_000 });
+  const other = 'Bearer ' + await testToken('user_b', now, { seconds: 1_000_000 });
+  async function request(path: string, method: string, auth?: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
+    const r = await env.fetch(TEST_API + path, { method, headers: { ...(auth ? { Authorization: auth } : {}), 'Content-Type': 'application/json', ...headers }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    return { status: r.status, body: await r.json() as Record<string, unknown>, headers: r.headers };
+  }
+  const setup = await request('/account/keys/recovery-code?base=0', 'PUT', owner, { wrapped: { method: 'recovery-code', ...wrap() }, keyId: KEY_ID });
+  expect(setup.status).toBe(200);
+  async function grant(role: 'view' | 'edit' = 'edit', token = TOKEN(), expiresAt = now + 60_000) {
+    return { token, value: { tokenHash: await sha256Hex(token), role, expiresAt, wrappedKey: wrap(), keyId: KEY_ID } };
+  }
+  async function create(role: 'view' | 'edit' = 'edit', token?: string, expiresAt?: number) {
+    const doc = ID(), generation = ID(), g = await grant(role, token, expiresAt), encrypted = next();
+    const result = await request('/live/' + doc, 'POST', owner, { generation, ...g.value, ...encrypted });
+    expect(result.status).toBe(201);
+    return { doc, path: '/live/' + doc, head: result.body as Head, auth: 'Live ' + g.token, token: g.token, grant: g, encrypted, result };
+  }
+  return { ...env, owner, other, request, create, grant, advance: (ms: number) => { now += ms; }, now: () => now };
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((yes) => { resolve = yes; });
+  return { resolve, promise };
+}
+
+describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
+  test('feature off by default; same-origin, authentication, owner identity, and separate private data', async () => {
+    const disabled = await fixture(false);
+    expect((await disabled.request('/live/' + ID(), 'GET', disabled.owner)).status).toBe(404);
+    const f = await fixture();
+    const privateDoc = ID();
+    expect((await f.request('/account/docs/' + privateDoc + '?base=0&key=' + KEY_ID, 'PUT', f.owner,
+      { wrappedKey: wrap(), sealedTitle: wrap(), content: cipher() })).status).toBe(200);
+    const before = f.d1.db.prepare('SELECT * FROM account_docs').all();
+    const a = await f.create(), b = await f.create();
+    expect((await f.request(a.path, 'GET')).status).toBe(401);
+    expect((await f.request(a.path, 'GET', f.other)).status).toBe(404);
+    expect((await f.request(a.path, 'GET', 'Live invalid')).status).toBe(404);
+    expect((await f.request(a.path, 'GET', 'Live ' + TOKEN())).status).toBe(404);
+    expect((await f.request(b.path, 'GET', a.auth)).status).toBe(404);
+    expect((await f.request('/account/docs/' + privateDoc, 'GET', a.auth)).status).toBe(401);
+    expect((await f.request(a.path + '/revoke', 'POST', a.auth, fields(a.head))).status).toBe(404);
+    expect((await f.request(a.path + '/reissue', 'POST', a.auth, {})).status).toBe(404);
+    expect((await f.request(a.path, 'POST', a.auth, {})).status).toBe(404);
+    expect((await f.request(a.path + '/revoke', 'POST', f.other, fields(a.head))).status).toBe(404);
+    expect((await f.request(a.path + '?secret=not-a-token', 'GET', a.auth)).status).toBe(400);
+    const owner = await f.request(a.path, 'GET', f.owner);
+    expect(owner.body.wrappedKey).toEqual(a.grant.value.wrappedKey);
+    const guest = await f.request(a.path, 'GET', a.auth);
+    expect(guest.status).toBe(200);
+    expect(guest.headers.get('Cache-Control')).toBe('no-store');
+    expect(guest.body).not.toHaveProperty('wrappedKey');
+    expect(guest.body).not.toHaveProperty('tokenHash');
+    expect(guest.body).not.toHaveProperty('owner_id');
+    expect(guest.body).not.toHaveProperty('object_key');
+    expect(guest.body).not.toHaveProperty('content');
+    const data = await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth);
+    expect(data.status).toBe(200);
+    expect(data.body.content).toEqual(a.encrypted.content);
+    expect(data.body.head).not.toHaveProperty('wrappedKey');
+    expect(f.d1.db.prepare('SELECT * FROM account_docs').all()).toEqual(before);
+  });
+
+  test('view-only cannot write; owner can save, explicit revoke disables all link copies; fresh grant, key and epoch required', async () => {
+    const f = await fixture();
+    const a = await f.create('view');
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() })).status).toBe(403);
+    const saved = await f.request(a.path, 'PUT', f.owner, { ...fields(a.head), ...next() });
+    expect(saved.status).toBe(200);
+    const h = saved.body as Head;
+    expect(h.revision).toBe(2);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(409);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(h))).status).toBe(200);
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path + '/content?' + params(h), 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path + '/content?' + params(h), 'GET', f.owner)).status).toBe(200);
+    expect((await f.request(a.path, 'PUT', f.owner, { ...fields(h), ...next() })).status).toBe(409);
+    // The revoked token may not be reused in another epoch OR another document.
+    const reused = await f.grant('edit', a.token);
+    expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(h), ...reused.value, ...next() })).status).toBe(409);
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { generation: ID(), ...reused.value, ...next() })).status).toBe(409);
+    const fresh = await f.grant();
+    expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(h), ...fresh.value, wrappedKey: a.grant.value.wrappedKey, ...next() })).status).toBe(409);
+    const issued = await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(h), ...fresh.value, ...next() });
+    expect(issued.status).toBe(200);
+    const updated = issued.body as Head;
+    expect(updated).toMatchObject({ generation: h.generation, revision: 3, epoch: 2 });
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path, 'GET', 'Live ' + fresh.token)).status).toBe(200);
+    expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(updated), ...(await f.grant()).value, ...next() })).status).toBe(409);
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_tokens').get()?.count).toBe(2);
+  });
+
+  test('same-base concurrent saves choose exactly one winner; historical commit ID and wrong generation/epoch refused', async () => {
+    const f = await fixture(), a = await f.create();
+    const new1 = next(), new2 = next();
+    const results = await Promise.all([new1, new2].map((n) => f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...n })));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const winner = results.find((r) => r.status === 200)!.body as Head;
+    const data = await f.request(a.path + '/content?' + params(winner), 'GET', a.auth);
+    expect(data.body.content).toEqual(winner.commitId === new1.nextCommitId ? new1.content : new2.content);
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(winner), ...next(), nextCommitId: a.head.commitId })).status).toBe(409);
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(winner), generation: ID(), ...next() })).status).toBe(409);
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(winner), epoch: 2, ...next() })).status).toBe(409);
+    expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(409);
+    expect(f.r2.objects.size).toBe(1);
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(0);
+  });
+
+  test('revocation fences an upload already in progress; expiry is checked again at commit time', async () => {
+    const f = await fixture(), a = await f.create();
+    const originalPut = f.r2.put.bind(f.r2);
+    let arrived = deferred(), release = deferred();
+    f.r2.put = async (key, value) => {
+      arrived.resolve();
+      await release.promise;
+      await originalPut(key, value);
+    };
+    const pending = f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    await arrived.promise;
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(200);
+    release.resolve();
+    expect((await pending).status).toBe(404);
+    expect(f.r2.objects.size).toBe(1);
+    f.r2.put = originalPut;
+    const b = await f.create('edit', undefined, f.now() + 10);
+    arrived = deferred(); release = deferred();
+    f.r2.put = async (key, value) => { arrived.resolve(); await release.promise; await originalPut(key, value); };
+    const late = f.request(b.path, 'PUT', b.auth, { ...fields(b.head), ...next() });
+    await arrived.promise;
+    f.advance(10);
+    release.resolve();
+    expect((await late).status).toBe(404);
+    expect((await f.request(b.path, 'GET', b.auth)).status).toBe(404);
+    expect(f.r2.objects.size).toBe(2);
+  });
+
+  test('revocation fences a content response still waiting on R2', async () => {
+    const f = await fixture(), a = await f.create();
+    const originalGet = f.r2.get.bind(f.r2), arrived = deferred(), release = deferred();
+    f.r2.get = async (key) => {
+      const value = await originalGet(key);
+      arrived.resolve();
+      await release.promise;
+      return value;
+    };
+    const pending = f.request(a.path + '/content?' + params(a.head), 'GET', a.auth);
+    await arrived.promise;
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(200);
+    release.resolve();
+    expect((await pending).status).toBe(404);
+  });
+
+  test('a fenced upload cannot become live after its delayed R2 write; failed deletion can be swept', async () => {
+    const f = await fixture(), a = await f.create('edit', undefined, INITIAL + 7_200_000);
+    const originalPut = f.r2.put.bind(f.r2);
+    const arrived = deferred(), release = deferred();
+    f.r2.put = async (key, value) => { arrived.resolve(); await release.promise; await originalPut(key, value); };
+    const pending = f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    await arrived.promise;
+    f.advance(3_600_001);
+    expect(await f.deps.liveShare!.sweep(f.now(), 3_600_000, 10)).toBe(1);
+    release.resolve();
+    expect((await pending).status).toBe(409);
+    expect(f.r2.objects.size).toBe(1);
+    f.r2.put = originalPut;
+    const originalDelete = f.r2.delete.bind(f.r2);
+    f.r2.delete = async () => { throw new Error('synthetic failure'); };
+    const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    expect(saved.status).toBe(200);
+    expect(f.r2.objects.size).toBe(2);
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(1);
+    f.r2.delete = originalDelete;
+    expect(await f.deps.liveShare!.sweep(f.now(), 0, 10)).toBe(1);
+    expect(f.r2.objects.size).toBe(1);
+    expect((await f.request(a.path + '/content?' + params(saved.body as Head), 'GET', a.auth)).status).toBe(200);
+  });
+
+  test('uses existing account and IP read/upload rate gates without using document secrets as keys', async () => {
+    const f = await fixture(), a = await f.create();
+    const seen: Array<[string, string]> = [];
+    f.deps.limiter = { allow: async (kind, key) => { seen.push([kind, key]); return false; } };
+    expect((await f.request(a.path, 'GET', a.auth, undefined, { 'CF-Connecting-IP': '192.0.2.1' })).status).toBe(429);
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() }, { 'CF-Connecting-IP': '192.0.2.1' })).status).toBe(429);
+    expect((await f.request(a.path, 'GET', f.owner)).status).toBe(429);
+    expect(seen).toEqual([['read', '192.0.2.1'], ['upload', '192.0.2.1'], ['account', 'user_a']]);
+  });
+
+  test('wrong key, malformed ciphertext, limits and caller-controlled fields fail safely', async () => {
+    const f = await fixture();
+    const data = { generation: ID(), ...(await f.grant()).value, ...next() };
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, keyId: ID() })).body.error).toBe('wrong_key');
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, content: { ...data.content, text: 'secret' } })).status).toBe(400);
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, content: { ...data.content, ct: 'Z'.repeat(LIVE_MAX_DOC_BYTES + 5000) } })).status).toBe(413);
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, role: 'owner' })).status).toBe(400);
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, expiresAt: f.now() })).status).toBe(400);
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, wrappedKey: { ...data.wrappedKey, ct: 'a' } })).status).toBe(400);
+    const a = await f.create();
+    f.d1.db.prepare('UPDATE live_share_docs SET revision = ? WHERE id = ?').run(LIVE_MAX_REVISION, a.doc);
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), revision: LIVE_MAX_REVISION, ...next() })).status).toBe(409);
+    for (let i = 1; i < LIVE_MAX_DOCUMENTS; i++) await f.create();
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, data)).status).toBe(409);
+    expect(f.r2.objects.size).toBe(LIVE_MAX_DOCUMENTS);
+  });
+});

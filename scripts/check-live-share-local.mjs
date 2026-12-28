@@ -1,0 +1,168 @@
+/**
+ * Opt-in #692 integration check: actual Worker entry running in Miniflare/workerd,
+ * in-memory D1 and R2, and a synthetic JWKS issuer. Never runs deploy or uses remote bindings.
+ * Install the separately pinned Miniflare in a scratch prefix and pass that prefix as argv[2].
+ */
+import assert from 'node:assert/strict';
+import { randomBytes, createHash, generateKeyPairSync, sign, createCipheriv, createDecipheriv } from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import { readFile, readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { URLSearchParams } from 'node:url';
+import { createRequire } from 'node:module';
+import process from 'node:process';
+import { rolldown } from 'rolldown';
+
+const prefix = process.argv[2];
+if (!prefix) throw new Error('Pass an isolated Miniflare installation prefix');
+const requireTool = createRequire(resolve(prefix, 'package.json'));
+const { Miniflare, Response } = requireTool('miniflare');
+const { version } = requireTool('miniflare/package.json');
+// workerd exports must be handlers/classes; the repo also exports constants for unit tests.
+// The test entry re-exports only the unchanged default handler, exactly as a deployment entry.
+const bundle = await rolldown({
+  input: 'live-share-test-entry', platform: 'neutral',
+  plugins: [{
+    name: 'test-entry',
+    resolveId(id) { if (id === 'live-share-test-entry') return '\0live-share-test-entry'; },
+    load(id) { if (id === '\0live-share-test-entry') return `export { default } from ${JSON.stringify(resolve('server/src/worker.ts'))}`; },
+  }],
+});
+const { output } = await bundle.generate({ format: 'esm' });
+await bundle.close();
+assert.equal(output.length, 1);
+const worker = output[0].code;
+const issuer = 'https://typebridge.test';
+const origin = 'https://editor.typebridge.test';
+const api = 'https://worker.typebridge.test/api/v1';
+const keyId = randomBytes(16).toString('hex');
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwks = { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'synthetic', alg: 'RS256' }] };
+const jwt = (sub) => {
+  const segments = [ { alg: 'RS256', kid: 'synthetic' }, { iss: issuer, sub, azp: origin, exp: Math.floor(Date.now()/1000) + 600 } ].map(v => Buffer.from(JSON.stringify(v)).toString('base64url')).join('.');
+  return 'Bearer ' + segments + '.' + sign('RSA-SHA256', Buffer.from(segments), privateKey).toString('base64url');
+};
+const owner = jwt('owner'), other = jwt('other');
+let checks = 0;
+const eq = (a,b) => { assert.deepEqual(a,b); checks++; };
+const id = () => randomBytes(16).toString('hex');
+const link = () => ({ token: randomBytes(32).toString('base64url'), key: randomBytes(32) });
+const master = randomBytes(32);
+function seal(key, plain, aad) {
+  const iv = randomBytes(12), c = createCipheriv('aes-256-gcm', key, iv);
+  c.setAAD(Buffer.from(aad));
+  return { v: 1, iv: iv.toString('base64url'), ct: Buffer.concat([c.update(plain), c.final(), c.getAuthTag()]).toString('base64url') };
+}
+function open(key, box, aad) {
+  const data = Buffer.from(box.ct, 'base64url'), d = createDecipheriv('aes-256-gcm', key, Buffer.from(box.iv, 'base64url'));
+  d.setAAD(Buffer.from(aad)); d.setAuthTag(data.subarray(-16));
+  return Buffer.concat([d.update(data.subarray(0,-16)), d.final()]);
+}
+const aad = (doc, h) => JSON.stringify(['live-share-v1', doc, h.generation, h.revision, h.commitId, h.epoch]);
+const wrappedAAD = (doc, gen, epoch) => JSON.stringify(['live-share-key-v1', doc, gen, epoch]);
+const head = ({generation, revision, commitId, epoch}) => ({generation, revision, commitId, epoch});
+const grant = (doc, gen, epoch, l, role, expiry = Date.now()+120000) => ({
+  keyId, tokenHash: createHash('sha256').update(l.token).digest('hex'), role, expiresAt: expiry,
+  wrappedKey: seal(master, l.key, wrappedAAD(doc, gen, epoch)),
+});
+const payload = (doc, h, l, text) => ({ nextCommitId: h.commitId, content: seal(l.key, Buffer.from(text), aad(doc,h)) });
+const params = h => new URLSearchParams(Object.entries(head(h)).map(([k,v])=>[k,String(v)])).toString();
+let mf;
+function setup(enabled) {
+  return new Miniflare({
+    modules: true, script: worker, compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'local-live-share' }, r2Buckets: { BLOBS: 'local-live-share' },
+    bindings: { ALLOWED_ORIGIN: origin, AUTH_ISSUER: issuer, AUTH_ALLOWED_USERS: 'owner,other',
+      ...(enabled ? { LIVE_SHARE_ENABLED: '1' } : {}) },
+    outboundService: async req => {
+      if (req.url === issuer + '/.well-known/jwks.json') return Response.json(jwks);
+      throw new Error('Unexpected network in offline test');
+    },
+  });
+}
+async function dispatch(path, method='GET', auth, data, want=200, originOverride=origin) {
+  const result = await mf.dispatchFetch(api+path, { method, headers: { Origin: originOverride, ...(auth ? {Authorization:auth} : {}), 'Content-Type':'application/json' }, ...(data !== undefined ? {body: JSON.stringify(data)} : {}) });
+  const content = await result.json();
+  assert.equal(result.status,want,JSON.stringify(content));
+  checks++;
+  return content;
+}
+try {
+  mf = setup(false);
+  await dispatch('/live/'+id(),'GET',owner,undefined,404); // even without schema or data
+  await mf.dispose();
+  mf = setup(true);
+  const db = await mf.getD1Database('DB');
+  const r2 = await mf.getR2Bucket('BLOBS');
+  // Split real migrations at top-level statement boundaries, preserving trigger bodies.
+  for (const file of (await readdir('server/migrations')).filter(x=>x.endsWith('.sql')).sort()) {
+    let sql = [];
+    for (const line of (await readFile('server/migrations/'+file,'utf8')).split('\n')) {
+      if (!line.trim() || /^\s*--/.test(line)) continue;
+      sql.push(line);
+      if (line.trimEnd().endsWith(';') && (!/^CREATE TRIGGER/i.test(sql[0]) || /^END;\s*$/.test(line))) {
+        await db.prepare(sql.join('\n')).run(); sql=[];
+      }
+    }
+    eq(sql,[]);
+  }
+  const wrappedMaster = seal(randomBytes(32), master, 'setup');
+  await dispatch('/account/keys/recovery-code?base=0','PUT',owner,{keyId,wrapped:{method:'recovery-code',...wrappedMaster}});
+  const doc=id(), l=link(), path='/live/'+doc, h1={generation:id(),revision:1,commitId:id(),epoch:1};
+  const g=grant(doc,h1.generation,1,l,'edit');
+  const initial='synthetic document\n\n:slider[Test]{input=quantity}';
+  await dispatch(path,'POST',owner,{generation:h1.generation,...g,...payload(doc,h1,l,initial)},201);
+  await dispatch(path,'GET',other,undefined,404);
+  await dispatch(path,'GET','Live '+link().token,undefined,404);
+  await dispatch(path,'GET',undefined,undefined,401);
+  const guest='Live '+l.token;
+  const h=await dispatch(path,'GET',guest);
+  eq(head(h),h1);
+  eq(Object.hasOwn(h,'wrappedKey'),false);
+  eq(Object.hasOwn(h,'content'),false);
+  eq(Object.hasOwn(h,'owner_id'),false);
+  await dispatch(path,'GET',guest,undefined,403,'https://unexpected.test');
+  const row=await db.prepare('SELECT * FROM live_share_docs WHERE id = ?').bind(doc).first();
+  eq(row.token_hash,g.tokenHash);eq(row.owner_id,'owner');
+  eq(JSON.stringify(row).includes(initial),false);
+  eq(JSON.stringify(row).includes(l.token),false);
+  eq(JSON.stringify(row).includes(l.key.toString('base64url')),false);
+  const stored=await r2.get(row.object_key);
+  const sealed=JSON.parse(await stored.text());
+  eq(open(l.key,sealed,aad(doc,h1)).toString(),initial);
+  const content=await dispatch(path+'/content?'+params(h1),'GET',guest);
+  eq(open(l.key,content.content,aad(doc,h1)).toString(),initial);
+  const h2a={...h1,revision:2,commitId:id()}, h2b={...h1,revision:2,commitId:id()};
+  const requests=[h2a,h2b].map(async (next,i)=>{
+    const r=await mf.dispatchFetch(api+path,{method:'PUT',headers:{Origin:origin,Authorization:guest,'Content-Type':'application/json'},body:JSON.stringify({...h1,...payload(doc,next,l,'new '+i)})});
+    return {status:r.status,body:await r.json()};
+  });
+  const results=await Promise.all(requests);
+  eq(results.map(x=>x.status).sort(),[200,409]);
+  const winner=head(results.find(x=>x.status===200).body);
+  const winnerIndex=winner.commitId===h2a.commitId?0:1;
+  const read=await dispatch(path+'/content?'+params(winner),'GET',guest);
+  eq(open(l.key,read.content,aad(doc,winner)).toString(),'new '+winnerIndex);
+  await dispatch(path,'PUT',guest,{...winner,...payload(doc,{...winner,revision:3,commitId:h1.commitId},l,'reuse')},409);
+  await dispatch(path+'/revoke','POST',owner,winner);
+  await dispatch(path,'GET',guest,undefined,404);
+  await dispatch(path+'/content?'+params(winner),'GET',guest,undefined,404);
+  const old=await dispatch(path+'/content?'+params(winner),'GET',owner);
+  eq(open(l.key,old.content,aad(doc,winner)).toString(),'new '+winnerIndex);
+  const fresh=link(), h3={...winner,revision:3,epoch:2,commitId:id()};
+  await dispatch(path+'/reissue','POST',owner,{...winner,...grant(doc,h1.generation,2,fresh,'view'),...payload(doc,h3,fresh,'retained view')});
+  await dispatch(path,'GET',guest,undefined,404);
+  const newGuest='Live '+fresh.token;
+  const got=await dispatch(path+'/content?'+params(h3),'GET',newGuest);
+  eq(open(fresh.key,got.content,aad(doc,h3)).toString(),'retained view');
+  assert.throws(()=>open(l.key,got.content,aad(doc,h3)));checks++;
+  await dispatch(path,'PUT',newGuest,{...h3,...payload(doc,{...h3,revision:4,commitId:id()},fresh,'blocked')},403);
+  eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_commits').first()).count,3);
+  eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_tokens').first()).count,2);
+  eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').first()).count,0);
+  eq((await db.prepare('SELECT COUNT(*) AS count FROM account_docs').first()).count,0);
+  eq((await r2.list({prefix:'live/'})).objects.length,1);
+  process.stdout.write(`Miniflare ${version}: ${checks} actual local Worker/D1/R2 assertions passed\n`);
+} finally {
+  await mf?.dispose();
+}

@@ -1,0 +1,89 @@
+# Live Share local Worker slice (#692)
+
+**Experimental, disabled by default.** This slice implements a separate working-version backend,
+not the full Share UI or a deployable collaboration service. The production Wrangler config is
+unchanged. It does not enable an endpoint, provision infrastructure, apply a production migration
+or modify any private account document. No named invitees, history UI, live polling, browser
+integration, or Save Back is implemented here.
+
+## Local API contract
+
+The endpoint prefix is `/api/v1/live/<id>`, with all IDs (document, generation, commit) independently
+generated 128-bit random lowercase hex strings by a trusted client. Account owners use their existing
+signed Clerk session as `Authorization: Bearer <JWT>`; a recipient uses only `Authorization: Live
+<32-byte canonical base64url token>`. Account JWTs and link tokens are not interchangeable, and neither
+token nor key is placed in an API URL. The client must generate separate 256-bit random encryption and
+authorization secrets. Keep these in the link fragment, not server logs or URL query parameters.
+
+| Operation | Authorization | Request |
+| --- | --- | --- |
+| POST document | Account owner | generation, nextCommitId, content, tokenHash, role (view/edit), expiresAt, wrappedKey, keyId |
+| GET document | Owner or current link | Metadata only; owner also receives the encrypted key envelope |
+| GET document/content | Owner or current link | generation, revision, commitId, epoch query (non-secret metadata only) |
+| PUT document | Owner or current Edit link | current head fields + nextCommitId + content |
+| POST document/revoke | Owner only | current head fields |
+| POST document/reissue | Owner only, after revoke or expiry | current head fields + nextCommitId + content + new grant fields |
+
+The create initializes revision and epoch to 1; save increments only revision; revoke closes the
+link without changing its sealed revision; reissue increments revision and epoch. Each mutation is
+CAS against generation, revision, commit ID, and epoch, with role/expiry checked at the actual D1
+mutation, after the R2 upload. Wrong document/old capability receives 404; a current View link
+attempting a write receives 403; conflicts receive 409 and current authorized head if available.
+Authorized content reads recheck the head after retrieving the immutable R2 object. An already
+authorized response cannot be recalled.
+
+The backend accepts only compact `{v:1,iv,ct}` AES-GCM envelope shape (canonical base64url, 12-byte
+IV, ciphertext/tag; a wrapped live key is 32 bytes plus tag). It does not decrypt or authenticate
+ciphertext on behalf of clients. A future trusted client must bind ciphertext to the version and
+document, validate decryptions and generate new IVs. The actual local test uses UTF-8 JSON tuples
+`["live-share-v1",docId,generation,revision,commitId,epoch]` for document AAD and
+`["live-share-key-v1",docId,generation,epoch]` for wrapping AAD. Owner wrapping uses the existing
+account master key in the browser; the Worker verifies the owner's existing account key ID on
+create/reissue, and never accesses private document content. Reissue refuses historical token hashes
+and unchanged wrapped envelopes; the server cannot prove the underlying random encryption key
+changed. Real client key rotation and envelope/AAD review are still release gates.
+
+D1 contains operational metadata and bounded historical commit/digest ledgers, R2 contains
+ciphertext under immutable random keys, and a separate orphan table fences claimed uploads. A
+prior revision is not persisted as a recoverable history entry: it is eligible for deletion once
+a newer one wins. Limits in this local slice: 16 working versions/account, 4 MiB sealed content
+per version, at most 4096 revisions per document, link expiry within seven days. Existing rate-limit
+bindings are reused for guest IP and owner account requests; actual request budget (multiple
+windows behind one NAT), pricing and a suitable dedicated limit are not yet assessed. These are
+conservative **local test bounds**, not approved production product limits.
+
+## Tests and remaining gates
+
+The Vitest suite exercises actual handler routes, SQLite migrations and SQL, signed synthetic
+sessions, and a controllable R2 double for interleaving writes/reads. To exercise actual Worker,
+D1, and R2 implementations with a pinned local tool (no Cloudflare account or remote binding):
+
+```sh
+npm ci
+npm install --prefix /tmp/typebridge-live-local-tools --no-save --package-lock=false miniflare@4.20260730.0
+node scripts/check-live-share-local.mjs /tmp/typebridge-live-local-tools
+npx vitest run server/src/live-share-api.test.ts
+```
+
+The local script bundles the unchanged default Worker handler, with an entry that omits its
+unrelated named numeric test exports (unsupported by the local workerd). It enables the prototype
+only in an ephemeral instance with one synthetic issuer, local in-memory D1/R2 and no external
+network calls. The installed workerd supports compatibility dates through 2026-08-06, earlier
+than the production date 2026-11-01; the script uses its supported date **only for this local test**.
+
+Before any production enablement:
+
+- Independently review auth, token/key handling, URL fragment lifecycle, client encryption,
+  conditional poll budget and rate limits, D1 semantics, per-user quota and retention.
+- Add recovery/deletion/expiry and restore fencing; restoring older D1 backups must not restore a
+  revoked token. No restore of this experimental metadata is supported.
+- Design and verify scheduled cleanup with the existing Worker query budget and abandoned-upload
+  failure modes (notably process termination after R2 writes). Currently the bounded cleanup is
+  invoked by writes and tested directly; it is not wired to production cron. Expired/closed
+  current ciphertext remains owner-readable, and consumes the finite document limit.
+- Explicit owner-only Save Back must use the private account document's own CAS and key ID,
+  with a chosen destination and known revision; never auto-overwrite the original.
+- Implement UI and real two-window/independent-client acceptance, including focused clean Edit,
+  visible unfocused Rendered companion, dirty conflict, hidden/offline catch-up, and local reader
+  calculator state. Verify actual production-compatible workerd and browser execution before
+  enabling or deploying; the local prototype is not a production-ready service.

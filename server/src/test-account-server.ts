@@ -66,5 +66,5 @@ export function accountTestServer(options: { now: number | (() => number); users
       for (const [key, value] of objects) r2.objects.set(key, value);
     };
   };
-  return { deps, r2, store: deps.account!.store, fetch: fetchImpl as typeof fetch, backUp };
+  return { deps, d1, r2, store: deps.account!.store, fetch: fetchImpl as typeof fetch, backUp };
 }

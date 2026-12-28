@@ -131,6 +131,7 @@ export class LiveShareStore {
   }
 
   private async upload(id: string, content: Uint8Array, at: number): Promise<string> {
+    if (content.byteLength === 0 || content.byteLength > LIVE_MAX_DOC_BYTES) throw new Error('Live Share size limit');
     const key = `live/${id}/${this.objectSuffix()}`;
     // INSERT fails on collision rather than replacing the claim. Never overwrite an existing
     // immutable object even if a random suffix collides with a live pointer.
