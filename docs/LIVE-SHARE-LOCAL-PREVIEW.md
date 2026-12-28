@@ -219,3 +219,29 @@ the resulting exact tree independently, run the local/full gates, and
 only then consider an explicitly approved PR/CI/deployment. Do not
 merge the prototype or alter main/scheduled production configuration
 as part of this preview.
+
+### Isolated integration checkpoint
+
+Latest upstream `main` rechecked as `3d87692e8d1f21c508edf87e5562b1729de10e9d`.
+The exact reviewed preview `7e2109575f53bdd533a1e8fdf7e624d445bd550b`
+was 50 commits ahead / 7 behind, common ancestor
+`52fbb698c316545365c3acfa5ee9353d43cb7912`. On the new isolated
+`dot/live-share-692-integrated` branch, merge current main into that
+exact preview with two parents (no squashing or force update).
+The merge completed automatically with no textual conflicts; all 13
+upstream changed files and their tests are retained.
+
+The only filename overlap is `src/view/markdown-view.ts`:
+upstream #700 retains the last visible same-document Preview while the
+new render stages off-screen, disables/inerts its old controls, cancels
+obsolete render generations, updates aria-busy, and clears the old
+stage on document switch or render failure. The reviewed Live Share
+delta only provides a memory-only initial presentation option and skips
+reading/writing the ordinary sessionStorage view preference when that
+option is supplied. A diff of the merged source against exact upstream
+shows only that option and its three preference guards; all upstream
+render/staging/error/cancellation code is retained. The ordinary
+presentation preference behavior is unchanged. No new product feature
+or production activation is introduced by the merge. Browser execution
+of the new upstream Preview end-to-end tests remains pending alongside
+Live Share real-browser acceptance (no working installed browser).

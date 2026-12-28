@@ -85,7 +85,7 @@ export function setupActivePressCopy(deps: {
     const checking = mayHaveQuiz(source.text);
     if (checking) deps.announce('Checking the document…', { keepConflict: true });
     const quiz = await hasQuiz(source.text);
-    if (checking) deps.announce('Document checked.', { keepConflict: true });
+    if (checking) deps.announce('Check finished.', { keepConflict: true });
     const content = paragraphs(
       `One block for an ActivePress lesson or site page, with ${made.bytes.toLocaleString()} bytes of Markdown.`,
       'Copies your full Markdown, including formulas and comments. Current input values and quiz attempts stay here; values written in the text are part of it. Later edits need another copy.',

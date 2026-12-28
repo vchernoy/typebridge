@@ -159,7 +159,16 @@ test('says that it is checking a document that may have a quiz', async ({ page }
   await page.evaluate(() => { (window as unknown as { releaseWorkers: () => void }).releaseWorkers(); });
   await expect(page.locator('#activepress-quiz-warning')).toBeVisible();
   await confirmation(page).getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.locator('#status-line')).toContainText('Document checked.');
+  await expect(page.locator('#status-line')).toContainText('Check finished.');
+  expect(await writes(page)).toEqual([]);
+  // A failed checker must finish the attempt without claiming a successful check.
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'Worker', { value: function () { throw new DOMException('Blocked', 'NotSupportedError'); } });
+  });
+  await exportAction(page, '#export-activepress');
+  await expect(page.locator('#activepress-quiz-warning')).toBeVisible();
+  await confirmation(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('#status-line')).toContainText('Check finished.');
   expect(await writes(page)).toEqual([]);
 });
 
