@@ -373,7 +373,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     const keys = Array.from({ length: 4 }, () => 'live/' + ID() + '/' + ID());
     for (const key of keys) { seed.run(key, 'user_a', 'discard', 0); await f.r2.put(key, new Uint8Array([1])); }
     const deleteOriginal = f.r2.delete.bind(f.r2), entered = deferred(), release = deferred();
-    let first = true, deleted: string[] = [];
+    let first = true; const deleted: string[] = [];
     f.r2.delete = async value => {
       const batch = typeof value === 'string' ? [value] : value;
       deleted.push(...batch);
