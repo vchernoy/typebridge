@@ -114,8 +114,11 @@ test("local Markdown links preserve the share payload and live reader state", as
   expect(page.url()).toBe(url);
   await expect(page.locator("#read-text output")).toHaveText("15");
   await expect(page.locator("#read-title")).toHaveText("Shared Markdown");
+  // Reader inputs persist independently of the share payload; wait for their commit.
+  await expect(page.locator("#reader-input-status")).toHaveText("Inputs saved on this device.");
   await page.reload();
-  await expect(page.locator("#read-text output")).toHaveText("6");
+  await expect(page.locator("#read-text input")).toHaveValue("5");
+  await expect(page.locator("#read-text output")).toHaveText("15");
 });
 
 test('rendering failure falls back to source without requiring a source control', async ({ page }) => {
