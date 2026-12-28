@@ -30,7 +30,7 @@ async function fixture() {
   let auth: string | null = null;
   let failOwnerPut = false;
   let waitForToken: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;
-  let holdResponse: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>>; matches: (r: Request) => boolean } | undefined;
+  let holdResponse: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>>; matches: (r: Request) => boolean; replace?: (response: Response) => Promise<Response> | Response } | undefined;
   const provider: SignInProvider = {
     token: async () => {
       const waiting = waitForToken;
@@ -49,7 +49,7 @@ async function fixture() {
     if (failOwnerPut && r.method === 'PUT' && r.url.includes('/live/')) return new Response('{}', { status: 503 });
     const response = await server.fetch(url, init);
     const waiting = holdResponse;
-    if (waiting?.matches(r)) { holdResponse = undefined; waiting.entered.resolve(); await waiting.release.promise; }
+    if (waiting?.matches(r)) { holdResponse = undefined; waiting.entered.resolve(); await waiting.release.promise; return waiting.replace?.(response) ?? response; }
     return response;
   });
   await account.signInAndLoad();
@@ -63,7 +63,7 @@ async function fixture() {
   const reviewed = () => readOwnedLiveRevision(account, made.identity);
   const armed = { entered: deferred<void>(), release: deferred<void>() };
   const arm = () => { waitForToken = armed; };
-  const armResponse = (matches: (r: Request) => boolean) => { holdResponse = { ...armed, matches }; };
+  const armResponse = (matches: (r: Request) => boolean, replace?: (response: Response) => Promise<Response> | Response) => { holdResponse = { ...armed, matches, replace }; };
   const mutationCount = () => requests.filter(r => r.method !== 'GET').length;
   const serverHead = () => server.d1.db.prepare('SELECT revision, epoch, token_hash FROM live_share_docs WHERE id=?').get(made.identity.id);
   const privateRevision = () => server.d1.db.prepare('SELECT revision FROM account_docs WHERE id=?').get(originalId)?.revision;
@@ -90,11 +90,20 @@ describe('live owner account idle lock and actual network dispatch fencing', () 
     store.dispose?.();
   });
 
-  it('cancelling unlock while refresh is held clears that key, not a later independent unlock', async () => {
+  it.each(['normal', '401', '403', 'mismatched', 'empty'] as const)('late guarded refresh (%s) cannot mutate a later independent unlock', async result => {
     const f = await fixture();
     f.account.lock();
     let reads = 0;
-    f.armResponse(request => request.url.endsWith('/account/keys') && ++reads === 2);
+    f.armResponse(request => request.url.endsWith('/account/keys') && ++reads === 2, async response => {
+      if (result === '401') return Response.json({ error: 'not_signed_in' }, { status: 401 });
+      if (result === '403') return Response.json({ error: 'not_invited' }, { status: 403 });
+      if (result === 'empty') return Response.json({ keys: [] });
+      if (result === 'mismatched') {
+        const body = await response.json() as { keys: { keyId: string }[] };
+        return Response.json({ keys: body.keys.map(key => ({ ...key, keyId: newLiveId() })) });
+      }
+      return response;
+    });
     const life = new AbortController();
     const pending = f.account.unlock('recovery-code', f.recoveryCode, { signal: life.signal });
     const rejection = expect(pending).rejects.toMatchObject({ name: 'AccountLockedError' });
@@ -107,6 +116,23 @@ describe('live owner account idle lock and actual network dispatch fencing', () 
     expect(fresh.keyId).toBe(old.keyId); expect(fresh.token).not.toBe(old.token);
     f.armed.release.resolve(); await rejection;
     expect(unlockStamp(f.account.unlocked)).toBe(fresh);
+    expect(f.account.state.kind).toBe('unlocked');
+  });
+
+  it.each(['401', '403', 'mismatched', 'empty'] as const)('current guarded refresh (%s) still applies the authoritative account state', async result => {
+    const f = await fixture(); f.account.lock(); let reads = 0;
+    f.armResponse(request => request.url.endsWith('/account/keys') && ++reads === 2, async response => {
+      if (result === '401') return Response.json({ error: 'not_signed_in' }, { status: 401 });
+      if (result === '403') return Response.json({ error: 'not_invited' }, { status: 403 });
+      if (result === 'empty') return Response.json({ keys: [] });
+      const body = await response.json() as { keys: { keyId: string }[] };
+      return Response.json({ keys: body.keys.map(key => ({ ...key, keyId: newLiveId() })) });
+    });
+    const life = new AbortController(), pending = f.account.unlock('recovery-code', f.recoveryCode, { signal: life.signal });
+    await f.armed.entered.promise;
+    expect(f.account.unlocked).not.toBeNull(); f.armed.release.resolve(); await pending;
+    expect(f.account.unlocked).toBeNull();
+    expect(f.account.state.kind).toBe(result === '401' ? 'signed-out' : result === '403' ? 'not-invited' : result === 'empty' ? 'needs-setup' : 'locked');
   });
 
   it('a bound owner store ends permanently on lock, observed disable or dispose; fresh same-key unlock cannot revive it', async () => {

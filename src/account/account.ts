@@ -180,21 +180,29 @@ export class Account {
   }
 
   /** Re-reads which unlock methods exist. Keeps the key unlocked if the account still uses it. */
-  async refresh(): Promise<void> {
+  async refresh(guard?: () => boolean): Promise<void> {
+    // A guarded unlock's refresh belongs only to that exact installed stamp.
+    // A late response, including 401/403 or a different/empty key list, must
+    // never mutate the state of a newer independently unlocked session.
+    const current = () => { if (guard && !guard()) throw new AccountLockedError(); };
+    current();
     this.checkIdle();
+    current();
     if (!this.signIn.signedIn()) return this.expired();
     let keys;
     try {
-      keys = await this.client.keys();
+      keys = guard ? await this.client.keys(guard) : await this.client.keys();
     } catch (error) {
+      current();
       if (error instanceof AccountError && error.status === 403 && error.code === 'not_invited') return this.set({ kind: 'not-invited' });
       if (error instanceof AccountError && error.status === 401) return this.expired();
       throw error;
     }
+    current();
     const methods = keys.map((key) => key.method);
     if (keys.length === 0) return this.set({ kind: 'needs-setup' });
     // An earlier set-up from this page landed although its answer was lost.
-    if (this.pending && keys.every((key) => key.keyId === this.pending!.keyId)) {
+    if (!guard && this.pending && keys.every((key) => key.keyId === this.pending!.keyId)) {
       this.keep({ masterKey: this.pending.masterKey, keyId: this.pending.keyId });
       this.setPending(null);
       this.current = { kind: 'unlocked', methods };
@@ -265,7 +273,8 @@ export class Account {
       }
       // Keep methods already known in case the refresh below fails.
       this.current = { kind: 'unlocked', methods: known };
-      await this.refresh();
+      if (guard) await this.refresh(() => allowed() && !!installed && unlockStamp(this.key) === installed);
+      else await this.refresh();
       if (!allowed()) { cancel(); throw new AccountLockedError(); }
     } finally {
       if (!allowed()) cancel();

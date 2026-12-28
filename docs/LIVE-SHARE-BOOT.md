@@ -304,3 +304,10 @@ locked by an older cancellation. Ordinary account callers retain their
 existing unguarded behavior. Deferred actual Account/Worker tests cover
 closing before install and after install while refresh remains withheld,
 plus same-account fresh unlock, disable and disposal.
+
+The optional guarded unlock refresh also fences all account state changes
+against that exact installed stamp, before network dispatch and after any
+response. Delayed valid, 401, not-invited 403, different-key or empty-key
+responses from a cancelled old flow cannot expire or lock a later fresh
+unlock; the same responses for the still-current stamp continue to apply
+the authoritative account state. Ordinary unguarded refresh is unchanged.

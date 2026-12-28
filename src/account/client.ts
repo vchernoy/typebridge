@@ -169,8 +169,8 @@ export class AccountClient {
     };
   }
 
-  async keys(): Promise<StoredKey[]> {
-    return (await this.request<{ keys: StoredKey[] }>('GET', 'account/keys')).keys;
+  async keys(guard?: AccountDispatchGuard): Promise<StoredKey[]> {
+    return (await this.request<{ keys: StoredKey[] }>('GET', 'account/keys', undefined, undefined, guard)).keys;
   }
 
   /** Adds a method (`base` 0) or replaces it at `base`; returns the new version. */

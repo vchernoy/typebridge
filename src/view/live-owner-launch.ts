@@ -97,7 +97,7 @@ export function createOwnerWindowLauncher(deps: Dependencies) {
               const secret = field.value; field.value = '';
               if (!active()) return;
               await account.unlock(method, secret, { signal: life.signal, allowed: active });
-              if (active()) say('Account unlocked. Confirm how to open the working copy.');
+              if (active()) say(account.unlocked?.keyId === descriptor.keyId ? 'Account unlocked. Confirm how to open the working copy.' : 'The selected owner account is not unlocked. Check sign-in or close this window.');
             });
           };
           if (state.methods.includes('recovery-code')) addUnlock('recovery-code', 'Recovery code');
@@ -105,7 +105,7 @@ export function createOwnerWindowLauncher(deps: Dependencies) {
           if (state.methods.includes('passkey-prf') && account.passkeys.supported()) button('Unlock with passkey', async () => {
             if (!active()) return;
             await account.unlockWithPasskey({ signal: life.signal, allowed: active });
-            if (active()) say('Account unlocked. Confirm how to open the working copy.');
+            if (active()) say(account.unlocked?.keyId === descriptor.keyId ? 'Account unlocked. Confirm how to open the working copy.' : 'The selected owner account is not unlocked. Check sign-in or close this window.');
           });
         } else if (state.kind === 'unlocked' && account.unlocked?.keyId === descriptor.keyId) {
           if (updateStatus) say('Account unlocked. Confirm how to open the working copy.');
