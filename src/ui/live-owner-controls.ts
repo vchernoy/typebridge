@@ -66,9 +66,11 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   if (!identity && page?.copies.length === 1) identity = parseLiveIdentity(page.copies[0]);
   if (deps.initialIdentity && !identity) return;
   let archived = page?.copies.some(copy => copy.id === identity?.id && copy.originalDeleted) === true;
-  // Presentation hint from the selected listing or an acknowledged owner action,
-  // not authorization. Launch still verifies the exact current head and role.
+  // A listing is a snapshot. Preserve subsequently observed metadata while
+  // selecting among its rows, including an unknown/closed grant after a
+  // mutation. These are not credentials; launch still verifies the current head.
   let roleHint = page?.copies.find(copy => copy.id === identity?.id)?.role ?? null;
+  const observedCopies = new Map<string, { identity: LiveIdentity; role: LiveMode | null; archived: boolean }>();
   let link: OwnerGrant | undefined, detached = false, busy = false;
   const life = new AbortController(), confirm = deps.confirm ?? askConfirmChoice, history = deps.history ?? showOwnedLiveHistoryComparison;
   const clipboard = deps.clipboard ?? (value => navigator.clipboard.writeText(value));
@@ -91,7 +93,17 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   status.textContent = 'Links expire in 24 hours. A View or Edit link can be copied only in this owner session.';
   const active = () => !detached && deps.enabled() && !life.signal.aborted && !deps.signal.aborted &&
     unlockStamp(deps.account.unlocked) === ownerUnlock;
-  const remember = (next: LiveIdentity) => { identity = { ...next }; refreshChoices(); };
+  const rememberPresentation = () => {
+    // Only a row in this bounded listing can be reselected. Unknown attempted
+    // identities outside it need no cache entry (and cannot accumulate here).
+    if (identity && page?.copies.some(copy => copy.id === identity?.id)) {
+      observedCopies.set(identity.id, { identity: { ...identity }, role: roleHint, archived });
+    }
+  };
+  const forgetGrant = () => {
+    link = undefined; roleHint = null; rememberPresentation();
+  };
+  const remember = (next: LiveIdentity) => { identity = { ...next }; rememberPresentation(); refreshChoices(); };
   function refreshChoices() {
     if (!page) return;
     const option = (value: string, label: string) => {
@@ -167,7 +179,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
       // No capability is returned on ambiguous acceptance. Preserve only
       // non-secret attempted identity, for explicit owner read/reissue/revoke.
       if (result.attemptedIdentity && !identity) remember(result.attemptedIdentity);
-      link = undefined; roleHint = null;
+      forgetGrant();
       tell(continuedFrom ? 'Continuation could not be confirmed. The old copy stays closed; a new copy may already exist. Refresh the working-copy list before another action.' : 'Link creation or change could not be confirmed. It may have committed; check the shared state before another action.');
     } else if (result.kind === 'owner-limit') tell('The account has reached its working-copy limit (16). No new copy was created. Keep the latest local copy or explicitly Save Back; existing history is retained.');
     else if (result.kind === 'revision-limit') tell('This copy reached its revision limit. Revoke its link then explicitly continue as a new working copy, or recover/Save Back.');
@@ -208,7 +220,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (!latest.reviewed.grantPresent) { link = undefined; tell('There is no link to revoke.'); return; }
     if (!await ask(opener, 'Revoke all access?', `Stop future access through the selected link (epoch ${latest.reviewed.identity.epoch}). Any edits accepted before revocation remain in the working copy and its history. People may retain content already downloaded. The original remains unchanged.`, 'Revoke access')) return;
     // Never offer an old capability after an unknown mutation.
-    link = undefined; roleHint = null;
+    forgetGrant();
     const result = await revokeOwnedLiveShare(deps.account, latest.reviewed, life.signal, active); ensure();
     if (result.kind === 'revoked') { remember(result.identity); tell('Link revoked for everyone. The owner retains the shared copy and history.'); }
     else shareResult(result, selectedRole());
@@ -218,7 +230,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (latest.reviewed.originalDeleted) { tell('The original was deleted; this shared copy cannot be reissued. Recover a separate local copy.'); return; }
     if (latest.reviewed.identity.revision >= LIVE_REVISION_MAX) { tell('Revision limit reached. Revoke this link then explicitly continue as a new working copy.'); return; }
     if (!await ask(opener, 'Replace Live Share link?', `Replace the selected link (epoch ${latest.reviewed.identity.epoch}) with a fresh encryption key and ${permission === 'edit' ? 'Edit' : 'View'} link for 24 hours. An active link will first be revoked for everyone; the replacement uses the latest accepted closed revision. If issuing the new link fails, there may be no active link. The working copy and original binding are preserved.`, 'Reissue link')) return;
-    link = undefined; roleHint = null;
+    forgetGrant();
     // The Worker deliberately permits reissue only after revoke/expiry. Do
     // not broaden that policy; these are two explicit reviewed CAS actions.
     let reviewed: ReviewedLiveRevision, revoked = false;
@@ -320,6 +332,8 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     ensure();
     // Switching copies releases the only copyable link; reissue if needed.
     link = undefined; page = next;
+    // This is a newly fetched listing, not a return to its previous snapshot.
+    observedCopies.clear();
     const selected = next.copies.length === 1 ? next.copies[0] : undefined;
     identity = selected && parseLiveIdentity(selected);
     archived = selected?.originalDeleted === true; roleHint = selected?.role ?? null;
@@ -334,7 +348,14 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (copySelect.value && !selected) { refreshChoices(); return; }
     const next = selected && parseLiveIdentity(selected);
     if (identity?.id !== next?.id) link = undefined;
-    identity = next; roleHint = selected?.role ?? null; archived = selected?.originalDeleted === true; refreshChoices(); refresh();
+    // A confirmed mutation/inspection can supersede the listed head. Never
+    // resurrect an outdated role, archived flag or revision limit by reselecting.
+    const observed = next && observedCopies.get(next.id);
+    const current = observed && observed.identity.generation === next?.generation ? observed : undefined;
+    identity = current ? { ...current.identity } : next;
+    roleHint = current ? current.role : selected?.role ?? null;
+    archived = current ? current.archived : selected?.originalDeleted === true;
+    refreshChoices(); refresh();
     tell(identity ? 'Working copy selected. Check its current shared state before making changes.' +
       (roleHint === 'edit' && canOpenOwner && !archived && identity.revision < LIVE_REVISION_MAX ? ' To edit with guests, open the owner Edit window below.' : '') : 'New separate working copy selected. Existing links remain unchanged.');
   });
@@ -402,7 +423,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     create, copy, ownerWindows, check, revoke, reissue, recoverLatest, continuation, historyButton, saveBack, firstPage, nextPage, close);
   const detach = () => {
     if (detached) return;
-    detached = true; link = undefined; identity = undefined; life.abort();
+    detached = true; link = undefined; identity = undefined; observedCopies.clear(); life.abort();
     deps.signal.removeEventListener('abort', detach); unsubscribe(); panel.replaceChildren(); panel.remove();
   };
   const unsubscribe = deps.account.onChange(state => {
