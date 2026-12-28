@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { accountTestServer, TEST_API, testToken } from './test-account-server';
 import { sha256Hex } from './api';
+import { VERSIONS_MAX, VERSIONS_MAX_BYTES, versionsToDrop } from '../../src/editor/version-policy';
 import { LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_REVISION, LIVE_MAX_UPLOAD_CLAIMS, LiveShareStore } from './live-share-store';
 
 const ID = () => randomBytes(16).toString('hex');
@@ -20,8 +21,8 @@ async function fixture(enabled = true) {
   let now = INITIAL;
   const env = accountTestServer({ now: () => now });
   if (enabled) env.deps.liveShare = new LiveShareStore(env.d1, env.r2, ID);
-  const owner = 'Bearer ' + await testToken('user_a', now, { seconds: 1_000_000 });
-  const other = 'Bearer ' + await testToken('user_b', now, { seconds: 1_000_000 });
+  const owner = 'Bearer ' + await testToken('user_a', now, { seconds: 10_000_000 });
+  const other = 'Bearer ' + await testToken('user_b', now, { seconds: 10_000_000 });
   async function request(path: string, method: string, auth?: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
     const r = await env.fetch(TEST_API + path, { method, headers: { ...(auth ? { Authorization: auth } : {}), 'Content-Type': 'application/json', ...headers }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
     return { status: r.status, body: await r.json() as Record<string, unknown>, headers: r.headers };
@@ -168,7 +169,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect((await f.request(a.path, 'PUT', a.auth, { ...fields(winner), generation: ID(), ...next() })).status).toBe(409);
     expect((await f.request(a.path, 'PUT', a.auth, { ...fields(winner), epoch: 2, ...next() })).status).toBe(409);
     expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(409);
-    expect(f.liveObjects()).toBe(1);
+    expect(f.liveObjects()).toBe(2); // previous accepted revision and current head
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(0);
   });
 
@@ -243,14 +244,23 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(0);
     expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(200);
     f.r2.put = originalPut;
+    // The previous head is now retained. Fill the same-day history to its newest-10 cap,
+    // then the next successful save prunes the oldest version while preserving the head.
+    let head = a.head;
+    for (let i = 0; i < 10; i++) {
+      const kept = await f.request(a.path, 'PUT', a.auth, { ...fields(head), ...next() });
+      expect(kept.status).toBe(200);
+      head = kept.body as Head;
+    }
+    expect(f.liveObjects()).toBe(11);
     f.r2.delete = async () => { throw new Error('synthetic failure'); };
-    const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(head), ...next() });
     expect(saved.status).toBe(200);
-    expect(f.liveObjects()).toBe(2);
+    expect(f.liveObjects()).toBe(12);
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(1);
     f.r2.delete = originalDelete;
     expect(await f.deps.liveShare!.sweep(f.now(), 0, 10)).toBe(1);
-    expect(f.liveObjects()).toBe(1);
+    expect(f.liveObjects()).toBe(11);
     expect((await f.request(a.path + '/content?' + params(saved.body as Head), 'GET', a.auth)).status).toBe(200);
   });
 
@@ -299,6 +309,48 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(await f.deps.liveShare!.sweep(f.now(), 3_600_000, LIVE_MAX_UPLOAD_CLAIMS)).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1);
     expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1); // no unsafe forgetting of unknown writers
     expect(f.liveObjects()).toBe(1); // live contents excluded from sweep
+  });
+
+  test('atomic retained snapshots match the ordinary retention policy at UTC day/count limits', async () => {
+    const f = await fixture(), a = await f.create();
+    let head = a.head, kept: { revision: number; savedAt: number; size: number }[] = [];
+    const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
+    for (let i = 0; i < 48; i++) {
+      const previous = f.d1.db.prepare('SELECT revision, saved_at AS savedAt, size FROM live_share_docs WHERE id = ?').get(a.doc) as typeof kept[number];
+      const candidates = [previous, ...kept];
+      const drop = new Set(versionsToDrop(candidates, utcDay));
+      kept = candidates.filter(v => !drop.has(v));
+      // Some saves on the same day; others rotate through expired grants/new key epochs.
+      const daily = i % 9 !== 0;
+      if (daily) f.advance(86_400_000);
+      const response = daily
+        ? await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(head), ...(await f.grant()).value, ...next() })
+        : await f.request(a.path, 'PUT', f.owner, { ...fields(head), ...next() });
+      expect(response.status).toBe(200);
+      head = response.body as Head;
+      expect(f.d1.db.prepare('SELECT revision, saved_at AS savedAt, size FROM live_share_versions WHERE doc_id = ? ORDER BY revision DESC').all(a.doc)).toEqual(kept);
+      expect(f.liveObjects()).toBe(kept.length + 1);
+    }
+    expect(kept.length).toBe(VERSIONS_MAX);
+    expect(() => f.d1.db.prepare('UPDATE live_share_versions SET size=1 WHERE doc_id=?').run(a.doc)).toThrow('immutable live version');
+    expect((await f.request(a.path + '/content?' + params(head), 'GET', f.owner)).status).toBe(200);
+  });
+
+  test('sealed byte cap prunes previous objects atomically and never current content', async () => {
+    const f = await fixture(), a = await f.create();
+    let head = a.head;
+    const big = { v: 1, iv: randomBytes(12).toString('base64url'), ct: randomBytes(1_500_000).toString('base64url') };
+    // The old small snapshot and two ~2MB versions fit; adding another prunes old versions.
+    for (let i = 0; i < 5; i++) {
+      const saved = await f.request(a.path, 'PUT', f.owner, { ...fields(head), nextCommitId: ID(), content: big });
+      expect(saved.status).toBe(200);
+      head = saved.body as Head;
+      const history = f.d1.db.prepare('SELECT COUNT(*) AS n, SUM(size) AS bytes FROM live_share_versions WHERE doc_id=?').get(a.doc)!;
+      expect(Number(history.bytes)).toBeLessThanOrEqual(VERSIONS_MAX_BYTES);
+      expect(f.liveObjects()).toBe(Number(history.n) + 1);
+    }
+    expect(f.liveObjects()).toBe(3);
+    expect((await f.request(a.path + '/content?' + params(head), 'GET', f.owner)).status).toBe(200);
   });
 
   test('uses existing account and IP read/upload rate gates without using document secrets as keys', async () => {

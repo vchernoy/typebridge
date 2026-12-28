@@ -1,5 +1,6 @@
 /** Disabled-by-default Live Share storage (#692). Creation only verifies an owned private document fence; live edits never write private data. */
 import type { D1Like, R2Like } from './store';
+export { VERSIONS_MAX as LIVE_HISTORY_MAX, VERSIONS_MAX_BYTES as LIVE_HISTORY_MAX_BYTES } from '../../src/editor/version-policy';
 
 export const LIVE_MAX_DOC_BYTES = 4 * 1024 * 1024;
 export const LIVE_MAX_DOCUMENTS = 16;
@@ -31,6 +32,7 @@ export interface LiveRow {
   object_key: string;
   size: number;
   updated_at: number;
+  saved_at: number;
 }
 export interface LiveRevision {
   commitId: string;
@@ -54,6 +56,11 @@ const baseSql = 'generation = ? AND revision = ? AND commit_id = ? AND epoch = ?
 const baseParams = (base: LiveBase) => [base.generation, base.revision, base.commitId, base.epoch];
 const revisionFree = 'NOT EXISTS (SELECT 1 FROM live_share_commits WHERE doc_id = live_share_docs.id AND commit_id = ?)';
 const tokenFree = 'NOT EXISTS (SELECT 1 FROM live_share_tokens WHERE token_hash = ?)';
+// A successful commit consumes its claim and can prune at most the number of already
+// retained versions (the just-replaced head is always kept). Reserve this many discard slots
+// in the same CAS, even if fewer actually need pruning.
+const historyRoom = '(SELECT COUNT(*) FROM live_share_orphans WHERE owner_id = live_share_docs.owner_id) + (SELECT COUNT(*) FROM live_share_versions WHERE doc_id = live_share_docs.id) <= ?';
+const historyClaimLimit = LIVE_MAX_UPLOAD_CLAIMS + 1;
 const claimFree = "EXISTS (SELECT 1 FROM live_share_orphans WHERE object_key = ? AND state = 'written')";
 
 export class LiveShareStore {
@@ -85,12 +92,12 @@ export class LiveShareStore {
     const object = await this.upload(id, owner, revision.content, now());
     const at = now();
     const won = await this.db
-      .prepare(`INSERT INTO live_share_docs (id, owner_id, original_id, generation, revision, commit_id, epoch, token_hash, role, expires_at, wrapped_key, object_key, size, updated_at)
-        SELECT ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?
+      .prepare(`INSERT INTO live_share_docs (id, owner_id, original_id, generation, revision, commit_id, epoch, token_hash, role, expires_at, wrapped_key, object_key, size, updated_at, saved_at)
+        SELECT ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?
         WHERE (SELECT COUNT(*) FROM live_share_docs WHERE owner_id = ?) < ? AND ${tokenFree} AND ${claimFree} AND ? > ?
         AND EXISTS (SELECT 1 FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ? AND object_key = ?)
         ON CONFLICT(id) DO NOTHING RETURNING *`)
-      .bind(id, owner, original.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at,
+      .bind(id, owner, original.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at, at,
         owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, grant.expiresAt, at, owner, original.id, original.revision, original.objectKey)
       .first<LiveRow>();
     return this.finish(object, won, at);
@@ -105,11 +112,11 @@ export class LiveShareStore {
     // Even the account owner may save through this path only while the epoch is active.
     // Closed/expired epochs stay unchanged until reissue with fresh ciphertext and keys.
     const won = await this.db
-      .prepare(`UPDATE live_share_docs SET revision = revision + 1, commit_id = ?, object_key = ?, size = ?, updated_at = ?
+      .prepare(`UPDATE live_share_docs SET revision = revision + 1, commit_id = ?, object_key = ?, size = ?, updated_at = ?, saved_at = ?
         WHERE id = ? AND ${baseSql} AND ${auth.sql} AND role IS NOT NULL AND expires_at > ?
-        AND revision < ? AND ${revisionFree} AND ${claimFree} RETURNING *`)
-      .bind(revision.commitId, object, revision.content.byteLength, at, id, ...baseParams(base), ...auth.params, at,
-        LIVE_MAX_REVISION, revision.commitId, object)
+        AND revision < ? AND ${revisionFree} AND ${claimFree} AND ${historyRoom} RETURNING *`)
+      .bind(revision.commitId, object, revision.content.byteLength, at, at, id, ...baseParams(base), ...auth.params, at,
+        LIVE_MAX_REVISION, revision.commitId, object, historyClaimLimit)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }
@@ -128,11 +135,11 @@ export class LiveShareStore {
     // Reissue advances epoch AND revision even when the logical document did not change. The
     // owner must supply a new ciphertext and wrapped key; the server cannot verify key freshness.
     const won = await this.db.prepare(`UPDATE live_share_docs SET revision = revision + 1, commit_id = ?, epoch = epoch + 1,
-        token_hash = ?, role = ?, expires_at = ?, wrapped_key = ?, object_key = ?, size = ?, updated_at = ?
+        token_hash = ?, role = ?, expires_at = ?, wrapped_key = ?, object_key = ?, size = ?, updated_at = ?, saved_at = ?
       WHERE id = ? AND owner_id = ? AND ${baseSql} AND (role IS NULL OR expires_at <= ?)
-        AND revision < ? AND ${revisionFree} AND ${tokenFree} AND wrapped_key <> ? AND ${claimFree} AND ? > ? RETURNING *`)
-      .bind(revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at,
-        id, owner, ...baseParams(base), at, LIVE_MAX_REVISION, revision.commitId, grant.tokenHash, grant.wrappedKey, object, grant.expiresAt, at)
+        AND revision < ? AND ${revisionFree} AND ${tokenFree} AND wrapped_key <> ? AND ${claimFree} AND ? > ? AND ${historyRoom} RETURNING *`)
+      .bind(revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at, at,
+        id, owner, ...baseParams(base), at, LIVE_MAX_REVISION, revision.commitId, grant.tokenHash, grant.wrappedKey, object, grant.expiresAt, at, historyClaimLimit)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }
@@ -141,12 +148,13 @@ export class LiveShareStore {
     if (content.byteLength === 0 || content.byteLength > LIVE_MAX_DOC_BYTES) throw new Error('Live Share size limit');
     const key = `live/${id}/${this.objectSuffix()}`;
     // The cap is enforced in the same statement as the reservation, even for unsuccessful
-    // creates using arbitrary document IDs. A successful commit consumes one written claim
-    // and may add one discard for the previous object, so it cannot increase the claim count.
+    // creates using arbitrary document IDs. A successful commit consumes its written claim. History pruning is separately
+    // guarded by the CAS, which reserves enough room for every discarded historical object.
     const row = await this.db.prepare(`INSERT INTO live_share_orphans(object_key, owner_id, state, since)
       SELECT ?, ?, 'pending', ? WHERE NOT EXISTS (SELECT 1 FROM live_share_docs WHERE object_key = ?)
+      AND NOT EXISTS (SELECT 1 FROM live_share_versions WHERE object_key = ?)
       AND (SELECT COUNT(*) FROM live_share_orphans WHERE owner_id = ?) < ?
-      ON CONFLICT(object_key) DO NOTHING RETURNING object_key`).bind(key, owner, at, key, owner, LIVE_MAX_UPLOAD_CLAIMS).first();
+      ON CONFLICT(object_key) DO NOTHING RETURNING object_key`).bind(key, owner, at, key, key, owner, LIVE_MAX_UPLOAD_CLAIMS).first();
     if (!row) throw new Error('Live Share upload claim unavailable');
     // An exception/termination may leave the outcome of the R2 operation uncertain, so do not
     // remove a pending/fenced record on that path. Future cleanup may repeatedly delete it.
@@ -168,7 +176,7 @@ export class LiveShareStore {
       // A competing sweep may already have removed the discard; that is safe for a settled
       // write. Mark any remaining non-live written claim for deletion before attempting R2.
       await this.db.prepare(`UPDATE live_share_orphans SET state = 'discard', since = 0
-        WHERE object_key = ? AND state = 'written' AND object_key NOT IN (SELECT object_key FROM live_share_docs)`).bind(object).run();
+        WHERE object_key = ? AND state = 'written' AND object_key NOT IN (SELECT object_key FROM live_share_docs) AND object_key NOT IN (SELECT object_key FROM live_share_versions)`).bind(object).run();
     }
     await this.sweep(at, 0, 10);
     return row;
@@ -186,6 +194,7 @@ export class LiveShareStore {
         WHERE object_key IN (SELECT object_key FROM live_share_orphans
           WHERE (state = 'discard' OR (? > 0 AND since <= ?))
             AND object_key NOT IN (SELECT object_key FROM live_share_docs)
+            AND object_key NOT IN (SELECT object_key FROM live_share_versions)
           ORDER BY CASE state WHEN 'discard' THEN 0 WHEN 'written' THEN 1 ELSE 2 END, since, object_key LIMIT ?)
         RETURNING object_key, state`).bind(now, minAgeMs, cutoff, limit).all<{ object_key: string; state: 'discard' | 'fenced' }>();
       if (!results.length) return 0;

@@ -55,8 +55,7 @@ can become live; only settled discards can be forgotten after successful deletio
 IDs; it deliberately fails closed when too many unknown writers remain. This is bounded local
 prototype recovery, not a full automated production retention policy.
 
-A prior revision is not persisted as a recoverable history entry: it is eligible for deletion
-once a newer one wins. Other limits in this local slice: 16 working versions/account, 4 MiB
+Earlier checkpoints discarded replaced content; the owner-history checkpoint below retains a bounded subset of prior saved revisions. Other limits in this local slice: 16 working versions/account, 4 MiB
 sealed content per version, at most 4096 revisions per document, link expiry within seven days. Existing rate-limit
 bindings are reused for guest IP and owner account requests; actual request budget (multiple
 windows behind one NAT), pricing and a suitable dedicated limit are not yet assessed. These are
@@ -117,12 +116,10 @@ the document and wrapped key with the live id, generation, epoch, revision and c
 as appropriate. It checks the explicitly confirmed private target and its reviewed
 content, then writes through the usual private revision CAS with `keepDeleted` enabled.
 A moved source/destination, wrong account, unauthenticated source, or deleted original
-does not silently refresh/retry/recreate. The copy reflects the inspected source revision:
-another live save may arrive after its read, independently of private CAS.
+does not silently refresh/retry/recreate. The original unbound checkpoint copied the inspected source revision; the later guarded binding checkpoint now checks both source and private target in the final CAS.
 
 This is a disabled local foundation, **not** a production Save Back UI or general-purpose
-endpoint. The host must record and authenticate the original binding (not currently in
-the live metadata) and enforce that binding before wiring this helper. Private backup
+endpoint. The bound-original checkpoint below records and authenticates the original binding; the host must show explicit confirmation before wiring this helper. Private backup
 rollback/ABA beyond the existing account CAS needs the separate restore fence. Shared
 history, local dirty draft protection, normal editor integration, local Undo/Redo,
 polling and history/diff/restore reuse are still required. No alternate editor is added.
@@ -152,3 +149,17 @@ Miniflare 4.20260730.0 Workerd/D1/R2 harness passed 57 assertions, including a
 cryptographically opened private Save Back result and rejected stale epoch, stale
 private revision and guest write. Lint, typecheck, format check and build passed.
 No browser integration or production deployment was attempted.
+
+
+### Owner history retention (disabled candidate)
+
+Replaced accepted ciphertexts are retained atomically with their immutable identity,
+owner-wrapped epoch key, and timestamps. This is bounded saved revision history, not
+per-keystroke replay. Ordinary local history retains periodic snapshots and Undo/change
+logs remain separate. The shared path keeps each replaced accepted snapshot initially;
+the same newest-10/daily/max-30 and 5 MiB retention rule is enforced in SQL (UTC days and
+sealed bytes, not local-day plaintext size), with tests comparing the common pure
+retention function at every commit. All pruned ciphertexts become tracked discards.
+Before the final CAS there is an atomic reserve for the maximum number of pruned
+existing snapshots; together with the consumed upload claim the 64-claim cap remains
+bounded. The current live object is never pruned, and R2 sweeps exclude retained objects.

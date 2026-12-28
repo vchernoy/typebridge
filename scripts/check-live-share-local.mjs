@@ -186,7 +186,8 @@ try {
   eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_tokens').first()).count,2);
   eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').first()).count,0);
   eq((await db.prepare('SELECT COUNT(*) AS count FROM account_docs').first()).count,1);
-  eq((await r2.list({prefix:'live/'})).objects.length,1);
+  eq((await r2.list({prefix:'live/'})).objects.length,3);
+  eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_versions').first()).count,2);
   process.stdout.write(`Miniflare ${version}: ${checks} actual local Worker/D1/R2 assertions passed\n`);
 } finally {
   await mf?.dispose();

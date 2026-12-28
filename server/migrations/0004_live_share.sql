@@ -15,6 +15,7 @@ CREATE TABLE live_share_docs (
   object_key TEXT NOT NULL UNIQUE,
   size INTEGER NOT NULL CHECK (size > 0 AND size <= 4194304),
   updated_at INTEGER NOT NULL,
+  saved_at INTEGER NOT NULL,
   CHECK ((token_hash IS NULL AND role IS NULL AND expires_at IS NULL) OR
          (token_hash IS NOT NULL AND role IS NOT NULL AND expires_at IS NOT NULL))
 );
@@ -57,10 +58,57 @@ CREATE TRIGGER live_share_reissued AFTER UPDATE OF token_hash ON live_share_docs
 WHEN new.token_hash IS NOT NULL AND old.token_hash IS NOT new.token_hash BEGIN
   INSERT INTO live_share_tokens(token_hash, doc_id) VALUES (new.token_hash, new.id);
 END;
+-- Immutable previous saved revisions; owner-only reads, including old wrapped epoch keys.
+-- The current head is never stored here until it is actually replaced.
+CREATE TABLE live_share_versions (
+  doc_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  original_id TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 4096),
+  commit_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL CHECK (epoch BETWEEN 1 AND 4096),
+  wrapped_key TEXT NOT NULL,
+  object_key TEXT NOT NULL UNIQUE,
+  size INTEGER NOT NULL CHECK (size > 0 AND size <= 4194304),
+  saved_at INTEGER NOT NULL,
+  kept_at INTEGER NOT NULL,
+  PRIMARY KEY (doc_id, revision)
+);
+CREATE TRIGGER live_share_version_immutable BEFORE UPDATE ON live_share_versions BEGIN
+  SELECT RAISE(ABORT, 'immutable live version');
+END;
+-- Pruned content stays a tracked, settled discard until deletion succeeds.
+CREATE TRIGGER live_share_version_pruned AFTER DELETE ON live_share_versions BEGIN
+  INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (old.object_key, old.owner_id, 'discard', 0);
+END;
 CREATE TRIGGER live_share_replaced AFTER UPDATE OF object_key ON live_share_docs
 WHEN old.object_key <> new.object_key BEGIN
   DELETE FROM live_share_orphans WHERE object_key = new.object_key;
-  INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (old.object_key, old.owner_id, 'discard', 0);
+  INSERT INTO live_share_versions(doc_id, owner_id, original_id, generation, revision, commit_id, epoch, wrapped_key, object_key, size, saved_at, kept_at)
+  VALUES(old.id, old.owner_id, old.original_id, old.generation, old.revision, old.commit_id, old.epoch, old.wrapped_key, old.object_key, old.size, old.saved_at, new.saved_at);
+  -- Atomic equivalent of version-policy.ts: newest 10, then first of each older day
+  -- (UTC on the server), at most 30 and 5 MiB of sealed content. The first is always kept.
+  -- Window sums include all eligible candidates, including the first that does not fit.
+  DELETE FROM live_share_versions WHERE doc_id = new.id AND revision IN (
+    SELECT revision FROM (
+      SELECT revision, ROW_NUMBER() OVER (ORDER BY revision DESC) AS kept_rank,
+             SUM(size) OVER (ORDER BY revision DESC ROWS UNBOUNDED PRECEDING) AS kept_bytes
+      FROM (
+        SELECT revision, size, ROW_NUMBER() OVER (ORDER BY revision DESC) AS position,
+               date(saved_at / 1000, 'unixepoch') AS day,
+               LAG(date(saved_at / 1000, 'unixepoch')) OVER (ORDER BY revision DESC) AS previous_day
+        FROM live_share_versions WHERE doc_id = new.id
+      ) WHERE position <= 10 OR day IS NOT previous_day
+    ) WHERE kept_rank > 1 AND (kept_rank > 30 OR kept_bytes > 5242880)
+    UNION ALL
+    SELECT revision FROM (
+      SELECT revision, ROW_NUMBER() OVER (ORDER BY revision DESC) AS position,
+             date(saved_at / 1000, 'unixepoch') AS day,
+             LAG(date(saved_at / 1000, 'unixepoch')) OVER (ORDER BY revision DESC) AS previous_day
+      FROM live_share_versions WHERE doc_id = new.id
+    ) WHERE position > 10 AND day IS previous_day
+  );
 END;
 
 -- The owner selects the existing private original at creation. Its identity cannot be
