@@ -145,3 +145,10 @@ A divergent restoration with the same revision but a different immutable object 
 rejected. Restoring *all* account and live metadata and objects to an identical old
 state remains indistinguishable without a restore epoch outside that rollback domain;
 that fence is still a production prerequisite. This doesn't modify the private schema.
+
+Verification of this disabled candidate: 125 nonbrowser test files / 1,133 tests
+passed, including 24 focused Worker/SQLite and owner-account client tests. The actual
+Miniflare 4.20260730.0 Workerd/D1/R2 harness passed 57 assertions, including a
+cryptographically opened private Save Back result and rejected stale epoch, stale
+private revision and guest write. Lint, typecheck, format check and build passed.
+No browser integration or production deployment was attempted.

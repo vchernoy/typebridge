@@ -109,7 +109,13 @@ try {
   const wrappedMaster = seal(randomBytes(32), master, 'setup');
   await dispatch('/account/keys/recovery-code?base=0','PUT',owner,{keyId,wrapped:{method:'recovery-code',...wrappedMaster}});
   const originalId=id();
-  await dispatch('/account/docs/'+originalId+'?base=0&key='+keyId+'&keepDeleted=1','PUT',owner,{wrappedKey:wrappedMaster,sealedTitle:wrappedMaster,content:wrappedMaster});
+  const privatePayload=(revision,title,text)=>{
+    const privateKey=randomBytes(32);
+    return {wrappedKey:seal(master,privateKey,'dk:'+originalId),
+      sealedTitle:seal(privateKey,Buffer.from(JSON.stringify(title)),'doc:'+originalId+':'+revision+':title'),
+      content:seal(privateKey,Buffer.from(JSON.stringify({text,format:'markdown'})),'doc:'+originalId+':'+revision+':content')};
+  };
+  await dispatch('/account/docs/'+originalId+'?base=0&key='+keyId+'&keepDeleted=1','PUT',owner,privatePayload(1,'private original','before'));
   const originalHead=await dispatch('/account/docs/'+originalId,'GET',owner);
   const original={id:originalId,revision:1,fingerprint:originalHead.fingerprint};
   const doc=id(), l=link(), path='/live/'+doc, h1={generation:id(),revision:1,commitId:id(),epoch:1};
@@ -123,6 +129,7 @@ try {
   const h=await dispatch(path,'GET',guest);
   eq(head(h),h1);
   eq(Object.hasOwn(h,'wrappedKey'),false);
+  eq(Object.hasOwn(h,'originalId'),false);
   eq(Object.hasOwn(h,'content'),false);
   eq(Object.hasOwn(h,'owner_id'),false);
   await dispatch(path,'GET',guest,undefined,403,'https://unexpected.test');
@@ -159,6 +166,20 @@ try {
   const newGuest='Live '+fresh.token;
   const got=await dispatch(path+'/content?'+params(h3),'GET',newGuest);
   eq(open(fresh.key,got.content,aad(doc,h3)).toString(),'retained view');
+  const inspected=await dispatch(path+'/content?'+params(h3),'GET',owner);
+  eq(inspected.head.originalId,originalId);
+  eq(open(master,inspected.head.wrappedKey,wrappedAAD(doc,h3.generation,h3.epoch,originalId)).toString('hex'),fresh.key.toString('hex'));
+  const guard={id:doc,...head(h3),grantPresent:true,fingerprint:original.fingerprint};
+  const privatePath='/account/docs/'+originalId+'?base=1&key='+keyId+'&keepDeleted=1';
+  const privateSaved={...privatePayload(2,'reviewed','retained view'),liveSaveBack:guard};
+  await dispatch(privatePath,'PUT',newGuest,privateSaved,401);
+  await dispatch(privatePath,'PUT',owner,{...privateSaved,liveSaveBack:{...guard,epoch:1}},409);
+  await dispatch(privatePath,'PUT',owner,privateSaved);
+  const savedOriginal=await dispatch('/account/docs/'+originalId,'GET',owner);
+  eq(savedOriginal.revision,2);
+  const savedKey=open(master,savedOriginal.wrappedKey,'dk:'+originalId);
+  eq(JSON.parse(open(savedKey,savedOriginal.content,'doc:'+originalId+':2:content').toString()),{text:'retained view',format:'markdown'});
+  await dispatch(privatePath,'PUT',owner,privateSaved,409);
   assert.throws(()=>open(l.key,got.content,aad(doc,h3)));checks++;
   await dispatch(path,'PUT',newGuest,{...h3,...payload(doc,{...h3,revision:4,commitId:id()},fresh,'blocked')},403);
   eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_commits').first()).count,3);
