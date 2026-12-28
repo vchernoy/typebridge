@@ -202,3 +202,15 @@ When a new remote baseline would overwrite dirty local text or clear local Undo/
 adoption is deferred until explicit ordinary recovery copy of the complete StoredDraft
 succeeds and the host revalidates the same session and unchanged content. This uses
 ordinary Editor.load only on changed shared fields. View is independently read-only.
+
+The ordinary host supplies the existing local ownership gate as well as the live grant.
+It must call the shared publish step after its normal save promise settles, not from a
+callback inside that promise. The disabled adapter is tested both with a controlled
+typed store and a test-only encrypted transport to the real Worker handler/SQLite/R2.
+Two synthetic windows use actual Editor, Workspace, ordinary Saver/change-writer at
+their local persistence boundary; the View follows the Edit's saved revision without
+publishing, while the bound private original remains unchanged and the replaced live
+revision is retained. Synthetic textarea and IndexedDB commit boundaries are not
+browser evidence. Production URL/capability transport, initial shared-document
+mounting, local mirror identity/storage ownership, existing host render refresh,
+recovery-copy UI, role switching and all real-browser acceptance remain unconnected.

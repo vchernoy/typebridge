@@ -25,7 +25,7 @@ export interface LiveEditorSurface {
   snapshot(): StoredDraft;
   composing(): boolean;
   wouldLoseHistory(next: AccountDocumentContent): boolean;
-  applyBaseline(next: AccountDocumentContent): void;
+  applyBaseline(next: AccountDocumentContent, recovered: boolean): void;
   setReadOnly(readOnly: boolean): void;
 }
 
@@ -50,16 +50,19 @@ export function createLiveEditorSurface(deps: {
   withoutEditTracking: (apply: () => void) => void;
   afterBaseline: () => void;
 }): LiveEditorSurface {
+  const composing = () => deps.editor.composing || deps.titleEditor.composing;
+  const wouldLoseHistory = (next: AccountDocumentContent) => (next.text !== deps.editor.field.value && (deps.editor.canUndo || deps.editor.canRedo))
+    || (next.title !== deps.snapshot().title && (deps.titleEditor.canUndo || deps.titleEditor.canRedo));
   return {
     snapshot: deps.snapshot,
-    composing: () => deps.editor.composing || deps.titleEditor.composing,
-    wouldLoseHistory: next => (next.text !== deps.editor.field.value && (deps.editor.canUndo || deps.editor.canRedo))
-      || (next.title !== deps.titleEditor.field.value && (deps.titleEditor.canUndo || deps.titleEditor.canRedo)),
+    composing,
+    wouldLoseHistory,
     setReadOnly: value => { deps.editor.setReadOnly(value); deps.titleEditor.setReadOnly(value); },
-    applyBaseline: next => {
+    applyBaseline: (next, recovered) => {
+      if (composing() || (!recovered && wouldLoseHistory(next))) throw new Error('Local history or composition still active');
       deps.withoutEditTracking(() => {
         if (next.text !== deps.editor.field.value) deps.editor.load(next.text);
-        if (next.title !== deps.titleEditor.field.value) deps.titleEditor.load(next.title);
+        if (next.title !== deps.snapshot().title) deps.titleEditor.load(next.title);
         if (next.format !== documentFields(deps.snapshot()).format) deps.setFormat(next.format);
       });
       deps.afterBaseline();
@@ -80,6 +83,8 @@ export interface LiveSessionDeps {
   mode: LiveMode;
   /** False while private, storage is blocked, host is unmounted, or feature is disabled. */
   allowed: () => boolean;
+  /** Existing local document ownership/read-only policy, independent of remote grant. */
+  mayEditLocal: () => boolean;
   /** Ordinary autosave/ownership/private-mode write gate. */
   mayPublish: () => boolean;
   visible: () => boolean;
@@ -99,14 +104,14 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   let timer: ReturnType<typeof setTimeout> | undefined, polling = false;
   const represented = () => !closed && workspace.documentId() === localId && workspace.sessionGeneration() === generation;
   const permitted = () => represented() && deps.allowed() && !deps.editor.snapshot().private && !denied;
-  const writable = () => permitted() && mode === 'edit' && base.role === 'edit' && deps.mayPublish();
+  const writable = () => permitted() && mode === 'edit' && base.role === 'edit' && deps.mayEditLocal() && deps.mayPublish();
   const currentContent = () => liveContent(deps.editor.snapshot());
   const remoteDirty = () => !sameContent(currentContent(), base.content);
   const tell = (status: LiveSessionStatus) => { if (represented()) deps.status(status); };
   const updateAccess = () => {
     if (!represented()) return;
     // Private mode only pauses remote traffic; ordinary host owns its local edit gate.
-    const readOnly = denied || mode === 'view' || base.role === 'view';
+    const readOnly = denied || mode === 'view' || base.role === 'view' || !deps.mayEditLocal();
     workspace.setPaneRole(readOnly ? 'readonly' : 'editable');
     deps.editor.setReadOnly(readOnly);
   };
@@ -134,6 +139,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     if (pending && (snapshot.identity.revision < pending.identity.revision ||
         (snapshot.identity.revision === pending.identity.revision && !sameHead(snapshot.identity, pending.identity)))) { rejectAccess(); return; }
     pending = snapshotCopy(snapshot);
+    base.role = snapshot.role; updateAccess();
     if (!still(started) || busy()) { tell('remote-pending'); return; }
     if (sameContent(currentContent(), snapshot.content)) {
       // Already exactly the saved content: preserve all local history (including lost ACK).
@@ -143,7 +149,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     if (!recovered && deps.editor.wouldLoseHistory(snapshot.content)) { tell('history-recovery'); return; }
     // Synchronous, fenced ordinary editor load. Block publishing throughout callbacks.
     reconcileBeforeSave = true;
-    deps.editor.applyBaseline(snapshot.content);
+    deps.editor.applyBaseline(snapshot.content, recovered);
     base = snapshotCopy(snapshot); pending = undefined; reconcileBeforeSave = false; updateAccess(); tell('synced');
   }
 
@@ -161,12 +167,12 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     finally { if (pollController === controller) pollController = undefined; }
   }
 
-  /** Host calls via normal save lifecycle or explicit Save. Local preservation always
+  /** Host calls AFTER normal save lifecycle settles (never within its own promise), or explicit Save. Local preservation always
    * precedes remote upload. Conflicts/unknown ACK require an authoritative poll first. */
   async function save(): Promise<boolean> {
     if (!writable() || writeController || recovering || deps.editor.composing()) return false;
-    if (!remoteDirty()) return true;
     if (pending || reconcileBeforeSave) { tell('conflict'); return false; }
+    if (!remoteDirty()) return true;
     pollController?.abort();
     const controller = new AbortController(); writeController = controller;
     const started = command();
@@ -225,7 +231,9 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     },
     visibilityChanged(): void {
       if (!permitted() || !deps.visible()) pollController?.abort();
-      if (!permitted()) { writeController?.abort(); tell('paused'); }
+      if (!writable()) writeController?.abort();
+      if (!permitted()) tell('paused');
+      updateAccess();
       if (permitted() && deps.visible()) void poll();
     },
     start(): void { if (!polling && represented()) { polling = true; tick(); } },

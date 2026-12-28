@@ -6,6 +6,14 @@ import { createChangeWriter } from './change-writer';
 import { createEditorState } from './editor-state';
 import type { StatusLine } from '../ui/status-line';
 import { createSaver } from './saver';
+import { randomBytes } from 'node:crypto';
+import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
+import { sha256Hex } from '../../server/src/api';
+import { LiveShareStore } from '../../server/src/live-share-store';
+import { AccountClient } from '../account/client';
+import { generateKey, openLiveDocument, sealLiveDocument, wrapLiveKey } from '../account/keys';
+import { openStoredDocument, saveDocument, setUpAccount } from '../account/session';
+import type { AccountDocumentContent } from '../account/documents';
 import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
 
 vi.mock('../editor/indexeddb', async importOriginal => {
@@ -58,7 +66,7 @@ function setup(mode: 'edit' | 'view' = 'edit') {
   state.db = {} as IDBDatabase;
   state.ownership = { documentId: state.active.id, writeFence: async () => ({ instanceId: 'local', fence: 1 }), release: async () => undefined } as never;
   workspace.setDocumentId(state.active.id);
-  const local = { allowed: true, visible: true, publish: true, suppress: false, private: false };
+  const local = { allowed: true, visible: true, publish: true, mayEdit: true, suppress: false, private: false };
   const field = new SyntheticField(initial.content.text), title = new SyntheticField(initial.content.title);
   // The actual ordinary Editor captures Undo deltas through its normal input events.
   const editor = new Editor(field as unknown as HTMLTextAreaElement), titleEditor = new Editor(title as unknown as HTMLInputElement);
@@ -108,7 +116,7 @@ function setup(mode: 'edit' | 'view' = 'edit') {
   const notify = vi.fn();
   const session = createLiveDocumentSession({ workspace, editor: surface, ordinarySaver: saver,
     store: { read, commit }, initial: structuredClone(initial), mode,
-    allowed: () => local.allowed, mayPublish: () => local.publish, visible: () => local.visible, recoverCopy, status: notify });
+    allowed: () => local.allowed, mayEditLocal: () => local.mayEdit, mayPublish: () => local.publish, visible: () => local.visible, recoverCopy, status: notify });
   const type = (text: string) => editor.replaceRange(0, field.value.length, text);
   return { workspace, state, local, editor, titleEditor, field, title, snapshot, saver, journalEdit, append, savedCopies, read, commit,
     recoverCopy, recovered, notify, afterBaseline, session, type, remote: (next: LiveSnapshot) => { remote = next; } };
@@ -265,6 +273,47 @@ describe('ordinary live editor session seam (synthetic fields, actual Editor/Wor
     f.session.close();
   });
 
+  it('does not override ordinary ownership/read-only gate or a remote role downgrade', async () => {
+    const f = setup();
+    f.local.mayEdit = false;
+    f.session.visibilityChanged();
+    expect(f.field.readOnly).toBe(true);
+    f.type('blocked');
+    expect(f.field.value).toBe(initial.content.text);
+    expect(await f.session.save()).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    f.local.mayEdit = true;
+    f.session.visibilityChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.field.readOnly).toBe(false);
+    f.remote(future('new read-only head', 2, 'view'));
+    await f.session.poll();
+    expect(f.field.readOnly).toBe(true);
+    expect(await f.session.save()).toBe(false);
+    await f.session.poll();
+    expect(f.field.value).toBe('new read-only head');
+    expect(f.commit).not.toHaveBeenCalled();
+  });
+
+  it('a private transition during ordinary save does not upload the captured or later private text', async () => {
+    const f = setup(), done = deferred<void>();
+    f.type('before private');
+    vi.mocked(commitOrCreateConflictCopy).mockImplementationOnce(async (_db, draft, revision) => {
+      await done.promise;
+      return { draft: { ...draft, revision: revision + 1 }, conflict: false };
+    });
+    const saving = f.session.save();
+    await vi.waitFor(() => expect(commitOrCreateConflictCopy).toHaveBeenCalledTimes(1));
+    f.local.private = true; f.session.visibilityChanged();
+    f.type('private unsent text');
+    done.resolve();
+    expect(await saving).toBe(false);
+    expect(f.commit).not.toHaveBeenCalled();
+    expect(f.field.value).toBe('private unsent text');
+    expect(f.workspace.dirty()).toBe(true);
+    expect(f.session.base().content.text).toBe(initial.content.text);
+  });
+
   it('CAS conflict cannot be retried until authoritative reread; changed pane ignores late response', async () => {
     const f = setup();
     f.type('local');
@@ -282,5 +331,58 @@ describe('ordinary live editor session seam (synthetic fields, actual Editor/Wor
     expect(await saving).toBe(false);
     expect(f.session.base().identity.revision).toBe(1);
     expect(f.field.value).toBe('local');
+  });
+});
+
+describe('synthetic two windows connected through actual encrypted Worker API', () => {
+  it('publishes one ordinary edit, updates an independently read-only window, keeps original and history', async () => {
+    const now = 1_700_000_000_000, server = accountTestServer({ now });
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    const ownerToken = await testToken('user_a', now), client = new AccountClient(TEST_API, async () => ownerToken, server.fetch);
+    const unlocked = await setUpAccount(client), originalId = ID(9), liveKey = await generateKey();
+    await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
+    const original = await client.get(originalId);
+    const grant = randomBytes(32).toString('base64url');
+    const path = TEST_API + '/live/' + initial.identity.id;
+    const created = await server.fetch(path, { method: 'POST', headers: { Authorization: 'Bearer ' + ownerToken, 'Content-Type': 'application/json' }, body: JSON.stringify({
+      generation: initial.identity.generation, nextCommitId: initial.identity.commitId, original: { id: originalId, revision: 1, fingerprint: original?.fingerprint },
+      tokenHash: await sha256Hex(grant), role: 'edit', expiresAt: now + 60_000, keyId: unlocked.keyId,
+      wrappedKey: await wrapLiveKey(unlocked.masterKey, liveKey, initial.identity.id, initial.identity.generation, initial.identity.epoch, originalId),
+      content: await sealLiveDocument(liveKey, initial.identity, initial.content),
+    }) });
+    expect(created.status).toBe(201);
+    // Deliberately test-only transport: actual encrypted wire roundtrips without a production URL publisher.
+    const connect = (f: ReturnType<typeof setup>) => {
+      f.read.mockImplementation(async () => {
+        const response = await server.fetch(path, { headers: { Authorization: 'Live ' + grant } });
+        if (!response.ok) return { kind: 'denied' };
+        const { id, generation, revision, commitId, epoch, role } = await response.json();
+        const identity = { id, generation, revision, commitId, epoch };
+        const query = new URLSearchParams({ generation, revision: String(revision), commitId, epoch: String(epoch) });
+        const exact = await server.fetch(path + '/content?' + query, { headers: { Authorization: 'Live ' + grant } });
+        const payload = await exact.json();
+        return { kind: 'snapshot', snapshot: { identity, role, content: await openLiveDocument(liveKey, identity, payload.content) as AccountDocumentContent } };
+      });
+      f.commit.mockImplementation(async (base, content) => {
+        const next = { ...base, revision: base.revision + 1, commitId: randomBytes(16).toString('hex') };
+        const response = await server.fetch(path, { method: 'PUT', headers: { Authorization: 'Live ' + grant, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...base, nextCommitId: next.commitId, content: await sealLiveDocument(liveKey, next, content) }) });
+        return response.ok ? { kind: 'saved', identity: next } : { kind: 'conflict' };
+      });
+    };
+    const editing = setup(); connect(editing);
+    editing.type('ordinary shared edit');
+    expect(await editing.session.save()).toBe(true);
+    expect(editing.editor.canUndo).toBe(true);
+    const viewing = setup('view'); connect(viewing);
+    await viewing.session.poll();
+    expect(viewing.field.value).toBe('ordinary shared edit');
+    expect(viewing.field.readOnly).toBe(true);
+    expect(viewing.commit).not.toHaveBeenCalled();
+    expect(viewing.session.base().identity.revision).toBe(2);
+    expect(await openStoredDocument(client, unlocked, originalId)).toEqual({ revision: 1, title: initial.content.title,
+      content: { text: initial.content.text, format: initial.content.format } });
+    const history = await client.liveOwnerHistory(initial.identity.id) as { versions: { revision: number }[] };
+    expect(history.versions.map(v => v.revision)).toEqual([1]);
   });
 });
