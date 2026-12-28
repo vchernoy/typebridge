@@ -253,3 +253,41 @@ drops it. Existing distributed links remain valid until revoked or expired.
 
 No owner cross-window credential bridge, production activation, deployed
 route or actual browser acceptance is added by this discovery increment.
+
+### Disabled owner working-copy window launch
+
+The optional owner panel popup reservation hook runs synchronously in an
+explicit Open owner View/Edit click. The reviewed source is checked before
+handoff. The fresh fixed /editor.html?live=1 URL has no fragment, guest token,
+key, original/share ID or descriptor. An isolated source-injected child
+receiver, called only after the disabled entry finishes, uses an exact-origin,
+exact-window one-shot nonce handshake. It accepts only the selected identity,
+original ID, account key ID (identifier, not key), and mode; rejects extra
+fields; releases its opener before acknowledging; and has a bounded timeout.
+Acknowledge means selection received, not sign-in or document open. The
+opener cancels an unconfirmed pending reservation; after successful handoff
+the child is independent. No production entry calls this receiver or hook.
+
+The child requires its own fresh sign-in and unlock through the existing
+Account methods; no master key, guest credential, shared account object,
+persistent descriptor, or original content is transferred. Its isolated
+auth-only UI offers no setup, account key changes or ordinary document
+picker. View explicitly stays memory-only; Edit explicitly consents to
+plaintext local recovery and automatic publishing. Both use the ordinary
+main editor one-shot lease. The actual local entry requires the fixed
+same-origin account API; deployed proxy and production enablement are not
+changed. The owner transport binds the selected original/key identifier
+and epoch, rejects older or same-revision-divergent state, and rechecks
+current authenticated content. Closed/reissued links cannot reopen a stale
+selection. An owner View host cannot publish, while a separately selected
+owner Edit host can edit even if the guest link is View-only. Child account
+lock permanently ends that window's remote access and clears the epoch
+key without throwing away already-downloaded/unsent local text; pending
+writes may already have committed. A new child must independently unlock
+again. Owner management and explicit Save Back remain in the original
+account window. No shared write automatically changes the private original.
+
+Synthetic exact-window message events, DOM controls, real Account
+sign-in/unlock, actual Worker route handlers, and ordinary Editor/Workspace/
+Saver/main mount gate tests cover this wiring. Real popup/opener behavior,
+Clerk/passkey UI and real Chromium/Firefox/WebKit acceptance remain required.

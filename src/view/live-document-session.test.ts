@@ -1009,3 +1009,106 @@ describe('recipient launcher with actual early HTML gate and ordinary host', () 
   });
 
 });
+
+describe('owner independent child launcher: actual account and ordinary host', () => {
+  class Node extends EventTarget {
+    textContent = ''; hidden = false; disabled = false; type = ''; value = ''; autocomplete = '';
+    children: Node[] = []; parent?: Node; attributes = new Map<string, string>();
+    constructor(readonly tag = 'div') { super(); }
+    setAttribute(key: string, value: string) { this.attributes.set(key, value); }
+    append(...nodes: Node[]) { for (const n of nodes) { n.remove(); n.parent = this; this.children.push(n); } }
+    replaceChildren(...nodes: Node[]) { for (const n of this.children) n.parent = undefined; this.children = []; this.append(...nodes); }
+    remove() { if (this.parent) { this.parent.children = this.parent.children.filter(n => n !== this); this.parent = undefined; } }
+    querySelectorAll(tag: string): Node[] { return this.children.flatMap(n => [...(n.tag === tag ? [n] : []), ...n.querySelectorAll(tag)]); }
+    click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
+  }
+  async function fixture() {
+    const { Account } = await import('../account/account');
+    const { createOwnerWindowLauncher } = await import('./live-owner-launch');
+    const now = 1_700_000_000_000, server = accountTestServer({ now }), origin = 'https://typebridge.net';
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    const token = await testToken('user_a', now), client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
+    const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
+    const originalId = ID(92);
+    await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
+    const made = await createOwnedLiveShare(owner, await readConfirmedOriginal(owner, originalId), '/editor.html', 'view', now + 60_000);
+    if (made.kind !== 'shared') throw new Error('Fixture share failed');
+    const descriptor = { identity: made.identity, originalId, keyId: unlocked.keyId, mode: 'view' as const };
+    const windowFor = (selection: import('./live-owner-descriptor').OwnerLaunchDescriptor, userToken = token, enabled = () => true) => {
+      let signedIn = false;
+      const requests: Request[] = [];
+      const account = new Account({ signIn: async () => { signedIn = true; return true; }, signOut: async () => { signedIn = false; },
+        signedIn: () => signedIn, token: async () => signedIn ? userToken : null }, origin + '/api/v1', async (u, init) => {
+        requests.push(new Request(u, init)); return server.fetch(u, init);
+      });
+      const root = new Node(), status = new Node(), fallback = new Node();
+      const nodes: Record<string, Node> = { 'live-boot-status': root, 'live-boot-message': status, 'live-boot-close': fallback };
+      const document = { getElementById: (id: string) => nodes[id], createElement: (tag: string) => new Node(tag) } as unknown as Document;
+      const life = new AbortController();
+      let ordinary: Awaited<ReturnType<typeof mountThroughMainBoot>> | undefined;
+      const mount = vi.fn(async (seed: LiveHostSeed, signal: AbortSignal, consent: boolean) => {
+        expect(consent).toBe(seed.mode === 'edit');
+        ordinary = await mountThroughMainBoot(seed, signal, true); return ordinary.host;
+      });
+      const launcher = createOwnerWindowLauncher({ document, enabled, isolated: () => true, signal: life.signal, account: () => account, mountOrdinary: mount });
+      const result = launcher(selection);
+      const button = (text: string) => root.querySelectorAll('button').find(b => b.textContent === text);
+      const click = async (text: string) => { await vi.waitFor(() => expect(button(text)?.disabled).toBe(false)); button(text)!.click(); };
+      const login = async () => {
+        await click('Sign in');
+        await vi.waitFor(() => expect(button('Unlock with recovery code')?.disabled).toBe(false));
+        const field = root.querySelectorAll('input')[0]!;
+        field.value = unlocked.recoveryCode; await click('Unlock with recovery code');
+        await vi.waitFor(() => expect(field.value).toBe(''));
+        await vi.waitFor(() => expect(account.unlocked?.keyId).toBe(unlocked.keyId));
+      };
+      return { life, account, result, button, click, login, requests, mount, status, get ordinary() { return ordinary; } };
+    };
+    return { server, owner, client, unlocked, originalId, made, descriptor, windowFor };
+  }
+
+  it('two owner windows authenticate separately, consent View/Edit, publish as owner and lock immediately without touching original', async () => {
+    const f = await fixture(), view = f.windowFor(f.descriptor), edit = f.windowFor({ ...f.descriptor, mode: 'edit' });
+    expect(view.account.unlocked).toBeNull(); expect(edit.account.unlocked).toBeNull();
+    expect(view.requests).toEqual([]); expect(edit.requests).toEqual([]);
+    await view.login(); await edit.login();
+    expect(view.account.unlocked).not.toBe(edit.account.unlocked);
+    expect(view.mount).not.toHaveBeenCalled(); expect(edit.mount).not.toHaveBeenCalled();
+    await view.click('Open owner View (memory only)');
+    await edit.click('Open owner Edit — allow plaintext local recovery and automatic publishing');
+    const a = await view.result, b = await edit.result;
+    if (a.kind !== 'mounted' || b.kind !== 'mounted') throw new Error('Owner mount failed');
+    expect(a.mode).toBe('view'); expect(b.mode).toBe('edit');
+    expect(view.ordinary!.fixture.workspace.documentId()).not.toBe(edit.ordinary!.fixture.workspace.documentId());
+    expect(a.session.setMode('edit')).toBe(false);
+    edit.ordinary!.fixture.type('owner text'); // guest link View does not restrict authenticated owner
+    await vi.advanceTimersByTimeAsync(300 + LIVE_AUTOPUBLISH_MS);
+    await vi.waitFor(() => expect(b.session.base().identity.revision).toBe(2));
+    await vi.waitFor(async () => { await a.session.poll(); expect(view.ordinary!.fixture.field.value).toBe('owner text'); });
+    edit.ordinary!.fixture.type('local unsent before lock');
+    edit.account.lock();
+    expect(edit.ordinary!.fixture.field.readOnly).toBe(true);
+    expect(edit.ordinary!.fixture.field.value).toBe('local unsent before lock');
+    expect(await b.session.save()).toBe(false);
+    expect(await b.session.keepLocalCopy()).toBe(true);
+    expect(await openStoredDocument(f.client, f.unlocked, f.originalId)).toMatchObject({ revision: 1, content: { text: initial.content.text } });
+    a.detach(); b.detach(); view.life.abort(); edit.life.abort();
+  });
+
+  it('selected immutable original and epoch checked after independent account unlock; revoked or wrong copy never mounts', async () => {
+    const f = await fixture();
+    const wrong = f.windowFor({ ...f.descriptor, originalId: ID(999) });
+    await wrong.login(); await wrong.click('Open owner View (memory only)');
+    expect(await wrong.result).toEqual({ kind: 'denied' }); expect(wrong.mount).not.toHaveBeenCalled();
+    const divergent = f.windowFor({ ...f.descriptor, identity: { ...f.descriptor.identity, commitId: ID(999) } });
+    await divergent.login(); await divergent.click('Open owner View (memory only)');
+    expect(await divergent.result).toEqual({ kind: 'denied' }); expect(divergent.mount).not.toHaveBeenCalled();
+    const stale = f.windowFor(f.descriptor);
+    await stale.login();
+    const reviewed = await readOwnedLiveRevision(f.owner, f.made.identity);
+    expect((await revokeOwnedLiveShare(f.owner, reviewed)).kind).toBe('revoked');
+    await stale.click('Open owner View (memory only)');
+    expect(await stale.result).toEqual({ kind: 'denied' }); expect(stale.mount).not.toHaveBeenCalled();
+    wrong.life.abort(); divergent.life.abort(); stale.life.abort();
+  });
+});

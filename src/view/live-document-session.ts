@@ -302,6 +302,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   updateAccess();
   return {
     poll, save: () => save('manual'), noteLocalSave, recoverAndAdopt, keepLocalCopy, remoteDirty,
+    endAccess(): void { if (closed || denied) return; pollController?.abort(); writeController?.abort(); deps.store.dispose?.(); rejectAccess(); },
     base: () => snapshotCopy(base),
     pending: () => pending && snapshotCopy(pending),
     /** False means this session cannot switch; View-created hosts require a

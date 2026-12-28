@@ -239,6 +239,27 @@ describe('disabled owner UI controls with actual Account and Worker/D1/R2', () =
     f.life.abort();
   });
 
+  it('reserves child synchronously before owner inspect; hands off only nonsecret selected descriptor, or cancels on lock', async () => {
+    const f = await fixture();
+    const handoff = vi.fn(async () => true), cancel = vi.fn();
+    const prepare = vi.fn(() => ({ handoff, cancel }));
+    f.mount({ prepareOwnerWindow: prepare });
+    await f.click('Create link', 'View link created');
+    const blocked = f.armToken();
+    f.dom.button('Open owner View window').click();
+    expect(prepare).toHaveBeenCalledOnce(); expect(handoff).not.toHaveBeenCalled();
+    await blocked.entered.promise;
+    blocked.release.resolve();
+    await vi.waitFor(() => expect(f.dom.status()).toContain('not open yet'));
+    expect(handoff).toHaveBeenCalledWith({ identity: expect.objectContaining({ revision: 1, epoch: 1 }), originalId: f.originalId, keyId: f.account.unlocked!.keyId, mode: 'view' });
+    expect(f.clipboard).toEqual([]); expect(cancel).not.toHaveBeenCalled();
+    const second = f.armToken();
+    f.dom.button('Open owner Edit window').click(); expect(prepare).toHaveBeenCalledTimes(2);
+    await second.entered.promise; f.account.lock(); second.release.resolve();
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(handoff).toHaveBeenCalledOnce(); f.life.abort();
+  });
+
   it('creating separate copies of the same original never claims previous links were revoked; both remain active', async () => {
     const f = await fixture();
     const firstPanel = f.mount()!;

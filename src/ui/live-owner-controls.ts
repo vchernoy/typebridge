@@ -11,6 +11,7 @@ import { listOwnedLiveHistory, readOwnedLiveHistoryVersion, readConfirmedOrigina
 import { liveRecord, parseLiveIdentity, sameLiveIdentity, type LiveIdentity } from '../account/live-share-protocol';
 import { recoveryVersionContent } from '../editor/version-policy';
 import type { StoredVersion, VersionInfo } from '../editor/versions';
+import type { PendingOwnerWindow } from '../view/live-owner-window';
 import type { LiveMode } from '../view/live-document-session';
 import { askConfirmChoice, type ConfirmChoiceOptions } from './confirm-dialog';
 import { documentVersionComparison, showOwnedLiveHistoryComparison } from './history-dialog';
@@ -40,6 +41,8 @@ export interface LiveOwnerControlsDeps {
   recover: (content: RecoveryContent, signal: AbortSignal) => Promise<boolean>;
   /** Fresh independent owner host, never an existing ordinary editor replacement. */
   openOwner?: (identity: LiveIdentity, mode: LiveMode, signal: AbortSignal) => Promise<boolean>;
+  /** Actual popup reservation must run synchronously in its click event. */
+  prepareOwnerWindow?: (options: { enabled: () => boolean; signal: AbortSignal }) => PendingOwnerWindow | undefined;
   confirm?: (options: ConfirmChoiceOptions) => Promise<boolean>;
   history?: typeof showOwnedLiveHistoryComparison;
   clipboard?: (value: string) => Promise<void>;
@@ -290,15 +293,26 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     identity = next; refreshChoices(); refresh();
     tell(identity ? 'Working copy selected. Check its current shared state before making changes.' : 'New separate working copy selected. Existing links remain unchanged.');
   });
-  const ownerEdit = button('Open owner Edit window', async () => {
-    const current = await inspect(); ensure();
-    if (deps.openOwner) tell(await deps.openOwner(current.reviewed.identity, 'edit', life.signal) ? 'Owner Edit window opened.' : 'Owner Edit window could not be opened.');
-  });
-  const ownerView = button('Open owner View window', async () => {
-    const current = await inspect(); ensure();
-    if (deps.openOwner) tell(await deps.openOwner(current.reviewed.identity, 'view', life.signal) ? 'Owner View window opened.' : 'Owner View window could not be opened.');
-  });
-  ownerEdit.hidden = ownerView.hidden = !deps.openOwner;
+  async function launchOwner(mode: LiveMode) {
+    const reserved = deps.prepareOwnerWindow?.({ enabled: active, signal: life.signal });
+    if (deps.prepareOwnerWindow && !reserved) { tell('Owner window could not be opened. Allow the popup and try again.'); return; }
+    let delivered = false;
+    try {
+      const current = await inspect(); ensure();
+      if (!current.role) { tell('The link is closed or expired. Reissue it before opening an active owner window.'); return; }
+      if (reserved) {
+        delivered = await reserved.handoff({ identity: current.reviewed.identity, originalId: deps.originalId, keyId: deps.expectedKeyId, mode });
+        tell(delivered ? 'Owner window ready. Sign in and unlock independently there; the shared document is not open yet.' : 'Owner window handoff could not be confirmed. Try again.');
+      } else if (deps.openOwner) {
+        delivered = await deps.openOwner(current.reviewed.identity, mode, life.signal);
+        tell(delivered ? `Owner ${mode === 'edit' ? 'Edit' : 'View'} window opened.` : 'Owner window could not be opened.');
+      }
+    } finally { if (!delivered) reserved?.cancel(); }
+  }
+  const ownerEdit = button('Open owner Edit window', () => launchOwner('edit'));
+  const ownerView = button('Open owner View window', () => launchOwner('view'));
+  const canOpenOwner = !!(deps.openOwner || deps.prepareOwnerWindow);
+  ownerEdit.hidden = ownerView.hidden = !canOpenOwner;
   const all = [create, check, copy, revoke, reissue, historyButton, saveBack, ownerEdit, ownerView, firstPage, nextPage];
   function refresh() {
     const blocked = busy || !active();
@@ -307,7 +321,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     check.disabled ||= !identity; copy.disabled ||= !link;
     revoke.disabled ||= !identity; reissue.disabled ||= !identity;
     historyButton.disabled ||= !identity; saveBack.disabled ||= !identity;
-    ownerEdit.disabled ||= !identity || !deps.openOwner; ownerView.disabled ||= !identity || !deps.openOwner;
+    ownerEdit.disabled ||= !identity || !canOpenOwner; ownerView.disabled ||= !identity || !canOpenOwner;
     role.disabled = blocked; copySelect.disabled = blocked;
     firstPage.hidden = nextPage.hidden = copyLabel.hidden = pageNotice.hidden = !page;
     firstPage.disabled ||= !page; nextPage.disabled ||= !page?.next;

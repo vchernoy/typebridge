@@ -3,6 +3,7 @@
  * correct fresh View/writable host only *after* a validated encrypted read.
  * No production entry point imports this yet; browser boot, renderer, ownership
  * and recovery UI still need explicit integration/acceptance. */
+import { parseOwnerLaunchDescriptor, type OwnerLaunchDescriptor } from './live-owner-descriptor';
 import { isScrubbedLive } from '../live-route-scrub';
 import { consumeLiveLink, type LiveLinkIdentity } from '../account/live-share-link';
 import { createRecipientLiveStore } from '../account/live-share-transport';
@@ -22,6 +23,7 @@ interface HostOptions {
   enabled: () => boolean;
   requestedMode: LiveMode;
   signal: AbortSignal;
+  onDetach?: () => void;
   /** Must construct the real ordinary host/mirror for this mode, not repurpose
    * a View Saver or silently replace preexisting dirty local data. */
   mountOrdinary: (seed: LiveHostSeed) => Promise<OrdinaryLiveHost>;
@@ -58,7 +60,7 @@ export async function mountStore(store: LiveDocumentStore, options: HostOptions)
     let detached = false;
     const detach = () => {
       if (detached) return;
-      detached = true; options.signal.removeEventListener('abort', detach); session.close(); detachHost();
+      detached = true; options.signal.removeEventListener('abort', detach); session.close(); detachHost(); options.onDetach?.();
     };
     options.signal.addEventListener('abort', detach, { once: true });
     if (options.signal.aborted || !options.enabled()) { detach(); return { kind: 'disabled' }; }
@@ -99,4 +101,29 @@ export async function openRecipientLiveHost(options: HostOptions & {
  * not the guest link or its key. History and Save Back are separate owner actions. */
 export async function openOwnerLiveHost(account: LiveOwnerAccount, identity: LiveLinkIdentity, options: HostOptions): Promise<LiveHostResult> {
   return mountStore(createOwnerLiveStore(account, identity), options);
+}
+
+
+/** Owner-window opening requires a freshly unlocked account in that window.
+ * The descriptor is a selection, never authorization. It cannot change the
+ * original binding, epoch or role and a restored older head is rejected. */
+export async function openSelectedOwnerLiveHost(account: LiveOwnerAccount, descriptor: OwnerLaunchDescriptor, options: Omit<HostOptions, 'requestedMode'> & { allowLocalMirror: boolean }): Promise<LiveHostResult> {
+  const selected = parseOwnerLaunchDescriptor(descriptor);
+  if (!selected || (selected.mode === 'edit' && !options.allowLocalMirror)) return { kind: 'invalid' };
+  if (!options.enabled() || options.signal.aborted) return { kind: 'disabled' };
+  const unlocked = account.use();
+  if (!unlocked || unlocked.keyId !== selected.keyId) return { kind: 'denied' };
+  const opening = () => options.enabled() && !options.signal.aborted && account.unlocked === unlocked;
+  const store = createOwnerLiveStore(account, selected.identity, selected, () => options.enabled() && !options.signal.aborted);
+  // Preserve the local document after lock, but immediately end remote
+  // authorization. Opening itself remains fenced throughout awaited operations.
+  let mounted = false, session: ReturnType<typeof createLiveDocumentSession> | undefined;
+  const changed = () => { if (account.unlocked !== unlocked) session?.endAccess(); };
+  const unsubscribe = account.onChange(changed);
+  const result = await mountStore(store, { ...options, requestedMode: selected.mode, enabled: () => options.enabled() && (mounted || opening()),
+    onDetach: () => { unsubscribe(); options.onDetach?.(); } });
+  if (result.kind !== 'mounted') { unsubscribe(); return result; }
+  if (!opening()) { result.detach(); return { kind: 'denied' }; }
+  mounted = true; session = result.session; changed();
+  return result;
 }

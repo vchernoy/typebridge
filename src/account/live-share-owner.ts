@@ -10,6 +10,7 @@ import { LIVE_REVISION_MAX, liveRecord, parseLiveContent, parseLiveEnvelope, par
 import { parseActiveLiveHead } from './live-share-transport';
 import type { AccountDocumentContent } from './documents';
 import type { LiveDocumentStore, LiveCommit, LiveMode, LiveRead, LiveWriteContext } from '../view/live-document-session';
+import type { OwnerLaunchDescriptor } from '../view/live-owner-descriptor';
 import type { Unlocked } from './session';
 
 export type LiveOwnerResult =
@@ -110,8 +111,13 @@ export async function reissueOwnedLiveShare(account: OwnerAccount, reviewed: Rev
  * remain separate explicit operations. */
 export type LiveOwnerAccount = OwnerAccount & Pick<Account, 'onChange'>;
 
-export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIdentity): LiveDocumentStore {
-  const pinned = { ...pin };
+export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIdentity, binding?: OwnerLaunchDescriptor, guard: AccountDispatchGuard = () => true): LiveDocumentStore {
+  const pinned = { ...pin }, openingUnlock = binding ? account.unlocked : undefined;
+  const selected = binding && { ...binding, identity: { ...binding.identity } };
+  const bindingActive = () => guard() && (!selected || (!!openingUnlock && account.unlocked === openingUnlock &&
+    openingUnlock.keyId === selected.keyId && sameLiveCopy(pinned, selected.identity)));
+  const atLeast = (identity: LiveIdentity) => !selected || (identity.revision >= selected.identity.revision &&
+    (identity.revision !== selected.identity.revision || sameLiveIdentity(identity, selected.identity)));
   let cached: { identity: LiveIdentity; key: CryptoKey; unlocked: Unlocked; originalId: string } | undefined, sequence = 0, disposed = false;
   // Hidden windows may not poll again for hours. Forget the cached epoch
   // key immediately when the real Account locks/signs out/changes unlock.
@@ -120,17 +126,18 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
   });
   const denied = () => { cached = undefined; return { kind: 'denied' as const }; };
   async function read(signal: AbortSignal): Promise<LiveRead> {
-    const seq = ++sequence, currentRequest = () => !disposed && seq === sequence && !signal.aborted;
+    const seq = ++sequence, currentRequest = () => !disposed && seq === sequence && !signal.aborted && bindingActive();
     // Background polling is NOT account activity. Getter enforces elapsed idle
     // lock without renewing it; explicit create/edit/revoke/Save Back use use().
-    if (disposed) return denied();
+    if (disposed || !bindingActive()) return denied();
     const unlocked = account.unlocked;
     if (!unlocked) return denied();
     try {
       if (signal.aborted) return { kind: 'unavailable' };
       const inspected = await account.client.liveOwnerHead(pinned.id, signal, () => currentRequest() && active(account, unlocked, signal)), latest = parseActiveLiveHead(inspected);
       if (!currentRequest()) return { kind: 'unavailable' };
-      if (!latest || !sameLiveCopy(pinned, latest.identity)) return denied();
+      if (!latest || !sameLiveCopy(pinned, latest.identity) || !atLeast(latest.identity) ||
+          (selected && liveRecord(inspected)?.originalId !== selected.originalId)) return denied();
       if (cached && (latest.identity.revision < cached.identity.revision ||
           (latest.identity.revision === cached.identity.revision && !sameLiveIdentity(latest.identity, cached.identity)))) return denied();
       if (!active(account, unlocked, signal)) return denied();
@@ -139,7 +146,8 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
       const wrapped = parseLiveEnvelope(metadata?.wrappedKey);
       if (!currentRequest()) return { kind: 'unavailable' };
       if (!current || !sameLiveIdentity(current.identity, latest.identity) || latest.role !== current.role || !envelope || !wrapped ||
-          typeof metadata?.originalId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(metadata.originalId)) return denied();
+          typeof metadata?.originalId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(metadata.originalId) ||
+          (selected && metadata.originalId !== selected.originalId) || (cached && metadata.originalId !== cached.originalId)) return denied();
       const key = await unwrapLiveKey(unlocked.masterKey, current.identity.id, current.identity.generation, current.identity.epoch, metadata.originalId, wrapped);
       const content = parseLiveContent(await openLiveDocument(key, current.identity, envelope));
       if (!currentRequest()) return { kind: 'unavailable' };
@@ -149,8 +157,8 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
     } catch (e) { return currentRequest() && deniedError(e) ? denied() : { kind: 'unavailable' }; }
   }
   async function commit(base: LiveIdentity, value: AccountDocumentContent, signal: AbortSignal, context: LiveWriteContext = 'manual'): Promise<LiveCommit> {
-    const seq = ++sequence, currentRequest = () => !disposed && seq === sequence && !signal.aborted;
-    if (disposed) return denied();
+    const seq = ++sequence, currentRequest = () => !disposed && seq === sequence && !signal.aborted && bindingActive();
+    if (disposed || !bindingActive() || selected?.mode === 'view') return denied();
     // Only explicit owner actions renew the idle timer; retry timers and
     // autosave are not evidence of a person using the account.
     const prior = cached, unlocked = context === 'auto' ? account.unlocked : account.use();
