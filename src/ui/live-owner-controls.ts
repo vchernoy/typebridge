@@ -65,6 +65,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   let identity = deps.initialIdentity && parseLiveIdentity(deps.initialIdentity);
   if (!identity && page?.copies.length === 1) identity = parseLiveIdentity(page.copies[0]);
   if (deps.initialIdentity && !identity) return;
+  let archived = page?.copies.some(copy => copy.id === identity?.id && copy.originalDeleted) === true;
   let link: OwnerGrant | undefined, detached = false, busy = false;
   const life = new AbortController(), confirm = deps.confirm ?? askConfirmChoice, history = deps.history ?? showOwnedLiveHistoryComparison;
   const clipboard = deps.clipboard ?? (value => navigator.clipboard.writeText(value));
@@ -96,7 +97,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     const choices = [option('', 'New separate working copy')];
     for (const copy of page.copies) {
       const selected = copy.id === identity?.id ? identity : copy;
-      choices.push(option(copy.id, `Copy …${copy.id.slice(-8)} · revision ${selected.revision} · ${selected.revision >= LIVE_REVISION_MAX ? 'revision limit · ' : ''}${copy.role ?? (copy.grantPresent ? 'expired' : 'revoked')} at listing · ${copy.continuedFrom ? 'continued from …' + copy.continuedFrom.slice(-8) + ' · ' : ''}${copy.continuedTo ? 'archived; continued as …' + copy.continuedTo.slice(-8) + ' · ' : ''}${new Date(copy.updatedAt).toISOString()}`));
+      choices.push(option(copy.id, `Copy …${copy.id.slice(-8)} · revision ${selected.revision} · ${selected.revision >= LIVE_REVISION_MAX ? 'revision limit · ' : ''}${copy.role ?? (copy.grantPresent ? 'expired' : 'revoked')} at listing · ${copy.continuedFrom ? 'continued from …' + copy.continuedFrom.slice(-8) + ' · ' : ''}${copy.continuedTo ? 'archived; continued as …' + copy.continuedTo.slice(-8) + ' · ' : ''}${copy.originalDeleted ? 'original deleted; permanently archived · ' : ''}${new Date(copy.updatedAt).toISOString()}`));
     }
     if (identity && !page.copies.some(copy => copy.id === identity?.id)) choices.push(option(identity.id, `Current copy …${identity.id.slice(-8)} · revision ${identity.revision}`));
     copySelect.replaceChildren(...choices); copySelect.value = identity?.id ?? '';
@@ -135,17 +136,18 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     const head = parseLiveIdentity(raw);
     if (!head || !knownHead(head) || raw?.originalId !== deps.originalId ||
         typeof raw.grantPresent !== 'boolean' || (raw.role !== null && raw.role !== 'view' && raw.role !== 'edit') ||
-        (!raw.grantPresent && raw.role !== null)) throw new Error('Invalid shared head');
+        (!raw.grantPresent && raw.role !== null) || (Object.hasOwn(raw, 'originalDeleted') && raw.originalDeleted !== true) || (raw.originalDeleted === true && raw.grantPresent)) throw new Error('Invalid shared head');
+    archived = raw.originalDeleted === true;
     remember(head);
     if (link && (link.identity.generation !== head.generation || link.identity.epoch !== head.epoch || raw.role !== link.role || !raw.grantPresent)) link = undefined;
-    return { reviewed: { identity: head, originalId: deps.originalId, keyId: deps.expectedKeyId, grantPresent: raw.grantPresent }, role: raw.role };
+    return { reviewed: { identity: head, originalId: deps.originalId, keyId: deps.expectedKeyId, grantPresent: raw.grantPresent, ...(archived ? { originalDeleted: true as const } : {}) }, role: raw.role };
   }
   /** Operations involving content still need the exact authenticated snapshot. */
   async function inspect(): Promise<Inspected> {
     const grant = await inspectGrant();
     const reviewed = await readOwnedLiveRevision(deps.account, grant.reviewed.identity);
     ensure();
-    if (reviewed.originalId !== deps.originalId || reviewed.grantPresent !== grant.reviewed.grantPresent || !sameLiveIdentity(reviewed.identity, grant.reviewed.identity)) throw new Error('Changed shared head');
+    if (reviewed.originalId !== deps.originalId || reviewed.grantPresent !== grant.reviewed.grantPresent || reviewed.originalDeleted !== grant.reviewed.originalDeleted || !sameLiveIdentity(reviewed.identity, grant.reviewed.identity)) throw new Error('Changed shared head');
     return { reviewed, role: grant.role };
   }
   function shareResult(result: LiveOwnerResult, permission: LiveMode, continuedFrom: string | null = null) {
@@ -155,7 +157,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
         ...result.identity, originalId: deps.originalId, role: permission, grantPresent: true, expiresAt: now() + DAY_MS, updatedAt: now(), continuedFrom, continuedTo: null,
       }] };
       if (page && continuedFrom) page = { ...page, copies: page.copies.map(copy => copy.id === continuedFrom ? { ...copy, continuedTo: result.identity.id } : copy) };
-      remember(result.identity); link = { identity: { ...result.identity }, href: result.href, role: permission };
+      archived = false; remember(result.identity); link = { identity: { ...result.identity }, href: result.href, role: permission };
       tell(continuedFrom ? 'New working copy continuation created. The old closed copy and its retained history remain separate. Copy the fresh link explicitly; the original is unchanged.' : `${permission === 'edit' ? 'Edit' : 'View'} link created. Copy it only for recipients you trust. The original is unchanged.`);
     } else if (result.kind === 'unavailable') {
       // No capability is returned on ambiguous acceptance. Preserve only
@@ -178,6 +180,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   });
   const check = button('Check shared state', async () => {
     const latest = await inspect();
+    if (latest.reviewed.originalDeleted) { tell(`Shared revision ${latest.reviewed.identity.revision}. Original deleted: links permanently revoked. Recover this revision or a retained history version as a separate local document.`); return; }
     tell(`Shared revision ${latest.reviewed.identity.revision}. ${latest.reviewed.identity.revision >= LIVE_REVISION_MAX ? 'Revision limit reached. Revoke the old link before explicitly continuing; local recovery, history and Save Back remain available. ' : ''}${latest.role ? 'Current link: ' + (latest.role === 'edit' ? 'Edit' : 'View') : 'No active link.'}${latest.role && !link && latest.reviewed.identity.revision < LIVE_REVISION_MAX ? ' Reissue to get a new copyable link.' : ''}`);
   });
   const copy = button('Copy link', async () => {
@@ -208,6 +211,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   });
   const reissue = button('Reissue / change permission', async opener => {
     const latest = await inspectGrant(), permission = selectedRole();
+    if (latest.reviewed.originalDeleted) { tell('The original was deleted; this shared copy cannot be reissued. Recover a separate local copy.'); return; }
     if (latest.reviewed.identity.revision >= LIVE_REVISION_MAX) { tell('Revision limit reached. Revoke this link then explicitly continue as a new working copy.'); return; }
     if (!await ask(opener, 'Replace Live Share link?', `Replace the selected link (epoch ${latest.reviewed.identity.epoch}) with a fresh encryption key and ${permission === 'edit' ? 'Edit' : 'View'} link for 24 hours. An active link will first be revoked for everyone; the replacement uses the latest accepted closed revision. If issuing the new link fails, there may be no active link. The working copy and original binding are preserved.`, 'Reissue link')) return;
     link = undefined;
@@ -235,7 +239,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   });
   const recoverLatest = button('Keep latest shared revision as local copy', async opener => {
     const latest = await inspect();
-    if (latest.reviewed.identity.revision !== LIVE_REVISION_MAX) { tell('The copy has not reached its revision limit.'); return; }
+    if (!latest.reviewed.originalDeleted && latest.reviewed.identity.revision !== LIVE_REVISION_MAX) { tell('The copy has not reached its revision limit.'); return; }
     if (!await ask(opener, 'Keep latest accepted revision?', 'Save the latest accepted shared text as a separate ordinary local document. This does not include unsent edits in other windows, change shared history or write the private original.', 'Keep local copy')) return;
     const exact = await readOwnedLiveRevision(deps.account, latest.reviewed.identity); ensure();
     if (exact.originalId !== deps.originalId || exact.content.title !== latest.reviewed.content.title || exact.content.text !== latest.reviewed.content.text || exact.content.format !== latest.reviewed.content.format) throw new Error('Changed reviewed source');
@@ -244,6 +248,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   const continuation = button('Continue as a new working copy…', async opener => {
     const latest = await inspect();
     if (latest.reviewed.identity.revision !== LIVE_REVISION_MAX) { tell('The copy has not reached its revision limit.'); return; }
+    if (latest.reviewed.originalDeleted) { tell('The original was deleted. Recover a separate local copy.'); return; }
     if (latest.reviewed.grantPresent) { tell('Explicitly revoke the old link before continuing. Its final accepted revision will remain recoverable.'); return; }
     if (page?.copies.find(copy => copy.id === latest.reviewed.identity.id)?.continuedTo) { tell('Already continued as a new working copy. Refresh and select that copy.'); return; }
     const permission = selectedRole(), from = latest.reviewed.identity.id;
@@ -323,7 +328,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (copySelect.value && !selected) { refreshChoices(); return; }
     const next = selected && parseLiveIdentity(selected);
     if (identity?.id !== next?.id) link = undefined;
-    identity = next; refreshChoices(); refresh();
+    identity = next; archived = selected?.originalDeleted === true; refreshChoices(); refresh();
     tell(identity ? 'Working copy selected. Check its current shared state before making changes.' : 'New separate working copy selected. Existing links remain unchanged.');
   });
   async function launchOwner(mode: LiveMode) {
@@ -354,11 +359,11 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     check.disabled ||= !identity;
     const capped = identity?.revision === LIVE_REVISION_MAX;
     copy.disabled ||= !link || capped;
-    revoke.disabled ||= !identity; reissue.disabled ||= !identity || capped;
-    recoverLatest.hidden = continuation.hidden = !capped; recoverLatest.disabled ||= !capped; continuation.disabled ||= !capped;
+    revoke.disabled ||= !identity || archived; reissue.disabled ||= !identity || capped || archived;
+    recoverLatest.hidden = !capped && !archived; continuation.hidden = !capped || archived; recoverLatest.disabled ||= !capped && !archived; continuation.disabled ||= !capped || archived;
     if (identity && page?.copies.find(copy => copy.id === identity?.id)?.continuedTo) continuation.disabled = true;
-    historyButton.disabled ||= !identity; saveBack.disabled ||= !identity;
-    ownerEdit.disabled ||= !identity || !canOpenOwner || capped; ownerView.disabled ||= !identity || !canOpenOwner;
+    historyButton.disabled ||= !identity; saveBack.disabled ||= !identity || archived;
+    ownerEdit.disabled ||= !identity || !canOpenOwner || capped || archived; ownerView.disabled ||= !identity || !canOpenOwner || archived;
     role.disabled = blocked; copySelect.disabled = blocked;
     firstPage.hidden = nextPage.hidden = copyLabel.hidden = pageNotice.hidden = !page;
     firstPage.disabled ||= !page; nextPage.disabled ||= !page?.next;

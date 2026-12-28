@@ -85,7 +85,7 @@ function publicHead(row: LiveRow, owner: boolean, now: number) {
     id: row.id, generation: row.generation, revision: row.revision, commitId: row.commit_id, epoch: row.epoch,
     role: row.expires_at !== null && row.expires_at > now ? row.role : null,
     expiresAt: row.expires_at, updatedAt: row.updated_at, size: row.size,
-    ...(owner ? { wrappedKey: JSON.parse(row.wrapped_key) as unknown, originalId: row.original_id, grantPresent: row.token_hash !== null, continuedFrom: row.continued_from } : {}),
+    ...(owner ? { wrappedKey: JSON.parse(row.wrapped_key) as unknown, originalId: row.original_id, grantPresent: row.token_hash !== null, continuedFrom: row.continued_from, ...(row.original_deleted === 1 ? { originalDeleted: true } : {}) } : {}),
   };
 }
 
@@ -122,7 +122,7 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
     const copies = rows.slice(0, LIVE_MAX_DOCUMENTS).map(row => ({
       id: row.id, originalId: row.original_id, generation: row.generation, revision: row.revision,
       commitId: row.commit_id, epoch: row.epoch, role: row.expires_at !== null && row.expires_at > at ? row.role : null,
-      expiresAt: row.expires_at, updatedAt: row.updated_at, grantPresent: row.grant_present === 1, continuedFrom: row.continued_from, continuedTo: row.continued_to,
+      expiresAt: row.expires_at, updatedAt: row.updated_at, grantPresent: row.grant_present === 1, continuedFrom: row.continued_from, continuedTo: row.continued_to, ...(row.original_deleted === 1 ? { originalDeleted: true } : {}),
     }));
     return ctx.reply(200, { originalId: operation, copies, next: rows.length > LIVE_MAX_DOCUMENTS ? copies.at(-1)!.id : null });
   }
@@ -171,6 +171,7 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
   // store independently rechecks authorization, expiry and expected head in its atomic CAS.
   const current = newCopy ? null : await head();
   if (!newCopy && !current) return hidden();
+  if (current?.original_deleted === 1) return conflict();
   if (saving && owner === null && current?.role !== 'edit') return fail(403, 'read_only');
   if (saving && (!current?.role || (current.expires_at ?? 0) <= ctx.now())) return conflict();
 
@@ -207,7 +208,7 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
           doc === source.originalId) return fail(400, 'bad_continuation');
       const prior = await ctx.store.head(source.id, { owner }, ctx.now());
       if (!prior || !matches(prior, expectedSource) || prior.original_id !== source.originalId || prior.token_hash !== null ||
-          prior.role !== null || prior.wrapped_key === newGrant.wrappedKey) return fail(409, 'cannot_continue');
+          prior.role !== null || prior.original_deleted !== 0 || prior.wrapped_key === newGrant.wrappedKey) return fail(409, 'cannot_continue');
       if (await ctx.store.ownerCount(owner) >= LIVE_MAX_DOCUMENTS) return fail(409, 'owner_limit');
       const row = await ctx.store.continueFromCap(doc, owner, body.generation, { ...expectedSource, id: source.id,
         originalId: source.originalId, objectKey: prior.object_key }, next, newGrant, ctx.now);

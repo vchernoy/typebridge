@@ -283,7 +283,9 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
       }
       const confirmed = await askConfirmChoice({
         title: `Delete “${titleOf(doc)}” from your account?`,
-        message: 'This removes it from the account for all your devices. Copies saved on your devices stay.',
+        message: 'This removes it from the account for all your devices. Copies saved on your devices stay.' +
+          (import.meta.env.VITE_LIVE_SHARE === '1' || listed.liveShareAvailable === true
+            ? ' Its Live Share links are permanently revoked; encrypted working copies and history are retained. Recover any needed shared versions before deleting.' : ''),
         confirmLabel: 'Delete',
         cancelLabel: 'Keep',
         returnFocus: opener,

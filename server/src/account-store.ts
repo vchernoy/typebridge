@@ -184,7 +184,7 @@ export class AccountStore {
     if (liveGuard && (base < 1 || !keepDeleted || !validLiveIncarnation(liveGuard.incarnation))) return { ok: false, revision: null };
     const guard = liveGuard ? ` AND object_key = ? AND EXISTS (
       SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ? AND incarnation = ? AND ${liveIncarnationCurrent}
-      AND generation = ? AND revision = ? AND commit_id = ? AND epoch = ? AND (token_hash IS NOT NULL) = ?
+      AND original_deleted = 0 AND generation = ? AND revision = ? AND commit_id = ? AND epoch = ? AND (token_hash IS NOT NULL) = ?
     ) AND EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id = ?)` : '';
     const guardParams = liveGuard ? [liveGuard.objectKey, liveGuard.id, userId, id, liveGuard.incarnation, liveGuard.incarnation, liveGuard.generation, liveGuard.revision, liveGuard.commitId, liveGuard.epoch, Number(liveGuard.grantPresent), userId, liveGuard.keyId] : [];
     const revision = base + 1;

@@ -34,7 +34,7 @@ function sameOriginal(a: ConfirmedOriginal, b: ConfirmedOriginal) {
   return a.id === b.id && a.keyId === b.keyId && a.revision === b.revision && a.fingerprint === b.fingerprint && contentEquals(a.content, b.content);
 }
 function sameReviewed(a: ReviewedLiveRevision, b: ReviewedLiveRevision) {
-  return a.keyId === b.keyId && a.originalId === b.originalId && a.grantPresent === b.grantPresent && sameLiveIdentity(a.identity, b.identity) && contentEquals(a.content, b.content);
+  return a.keyId === b.keyId && a.originalId === b.originalId && a.grantPresent === b.grantPresent && a.originalDeleted === b.originalDeleted && sameLiveIdentity(a.identity, b.identity) && contentEquals(a.content, b.content);
 }
 
 async function createGrant(unlocked: Unlocked, identity: LiveIdentity, originalId: string, content: AccountDocumentContent, role: LiveMode, expiresAt: number, editorPath: string) {
@@ -74,7 +74,7 @@ export async function createOwnedLiveShare(account: OwnerAccount, original: Conf
   } catch (e) { const result = failure(e); return result.kind === 'unavailable' && attemptedIdentity ? { ...result, attemptedIdentity } : result; }
 }
 
-export type ReviewedLiveGrant = Pick<ReviewedLiveRevision, 'identity' | 'originalId' | 'keyId' | 'grantPresent'>;
+export type ReviewedLiveGrant = Pick<ReviewedLiveRevision, 'identity' | 'originalId' | 'keyId' | 'grantPresent' | 'originalDeleted'>;
 
 /** Explicit revocation is an authorization CAS, not a content write. The
  * reviewed epoch remains the target even if guests advance the revision.
@@ -103,7 +103,7 @@ export async function reissueOwnedLiveShare(account: OwnerAccount, reviewed: Rev
   if (!unlocked) return { kind: 'denied' };
   try {
     const fresh = await readOwnedLiveRevision(account, reviewed.identity);
-    if (!sameReviewed(reviewed, fresh)) return { kind: 'conflict' };
+    if (fresh.originalDeleted || !sameReviewed(reviewed, fresh)) return { kind: 'conflict' };
     if (fresh.identity.revision >= LIVE_REVISION_MAX) return { kind: 'revision-limit' };
     const identity = { ...fresh.identity, revision: fresh.identity.revision + 1, epoch: fresh.identity.epoch + 1, commitId: newLiveId() };
     const { href, grant } = await createGrant(unlocked, identity, fresh.originalId, fresh.content, role, expiresAt, editorPath);
@@ -125,7 +125,7 @@ export async function continueOwnedLiveShare(account: OwnerAccount, reviewed: Re
   let attemptedIdentity: LiveIdentity | undefined;
   try {
     const fresh = await readOwnedLiveRevision(account, reviewed.identity);
-    if (!sameReviewed(reviewed, fresh) || fresh.grantPresent) return { kind: 'conflict' };
+    if (fresh.originalDeleted || !sameReviewed(reviewed, fresh) || fresh.grantPresent) return { kind: 'conflict' };
     const identity: LiveIdentity = { id: newLiveId(), generation: newLiveId(), revision: 1, commitId: newLiveId(), epoch: 1 };
     const { href, grant } = await createGrant(unlocked, identity, fresh.originalId, fresh.content, role, expiresAt, editorPath);
     if (!active(account, unlocked, signal, guard)) return { kind: 'denied' };
