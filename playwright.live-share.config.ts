@@ -1,4 +1,4 @@
-import { defineConfig, devices } from '@playwright/test';
+import { defineConfig } from '@playwright/test';
 
 if (!process.env.LIVE_SHARE_MINIFLARE_PREFIX) {
   throw new Error('Set LIVE_SHARE_MINIFLARE_PREFIX to the isolated pinned Miniflare installation');
@@ -18,7 +18,11 @@ export default defineConfig({
   reporter: 'list',
   outputDir: 'test-results/live-share-only',
   use: {
-    ...devices['Desktop Chrome'],
+    // Use real window dimensions. Desktop device descriptors inject a
+    // deviceScaleFactor, which Playwright rejects with viewport: null.
+    // No mobile/device emulation: the headed Xvfb windows are resized via CDP.
+    browserName: 'chromium',
+    viewport: null,
     baseURL: 'http://127.0.0.1:4179',
     headless: false,
     serviceWorkers: 'block',

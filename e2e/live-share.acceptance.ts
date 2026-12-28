@@ -71,8 +71,15 @@ async function copyLink(page: Page, role: 'Edit' | 'View'): Promise<Capability> 
   return { href, id: match[1]!, epoch: match[2]!, token: match[3]!, key: match[4]! };
 }
 
+/** Playwright's raw goto failure includes the complete synthetic URL in its
+ * call log. Report the failed navigation without retaining that capability. */
+async function navigateCapability(page: Page, grant: Capability): Promise<void> {
+  try { await page.goto(grant.href); }
+  catch { throw new Error('Synthetic Live Share navigation failed (capability omitted).'); }
+}
+
 async function openRecipient(page: Page, grant: Capability, mode: 'edit' | 'view', viewOnly = false) {
-  await page.goto(grant.href);
+  await navigateCapability(page, grant);
   await expect(page.getByRole('button', { name: 'Open View (memory only)', exact: true })).toBeVisible({ timeout: 20_000 });
   await expect.poll(() => page.evaluate(() => location.href === location.origin + '/editor.html?live=1'), {
     message: 'visible address was scrubbed', timeout: 10_000,
@@ -103,25 +110,35 @@ async function windowFor(page: Page): Promise<{ cdp: CDPSession; id: number }> {
   return { cdp, id: windowId };
 }
 
-/** Real headed Chromium windows under Xvfb. Distinct contexts, not two tabs
- * in the same tab strip; no fake visibility state or bringing the viewer
- * to front to trigger a poll after an edit. */
-async function sideBySide(edit: Page, view: Page) {
-  const a = await windowFor(edit), b = await windowFor(view);
+/** Real headed Chromium windows under Xvfb. Separate top-level windows, not
+ * tabs or fake visibility. Arrange them before each polling-dependent phase.
+ * Only the active writer/owner is fronted before actions, never the passive
+ * recipient to force a poll after a change. */
+async function visibleWindows(active: Page, ...passive: Page[]) {
+  const pages = [active, ...passive];
+  expect([2, 3]).toContain(pages.length);
+  const windows = await Promise.all(pages.map(windowFor));
+  const width = pages.length === 2 ? 890 : 600;
+  const stride = pages.length === 2 ? 920 : 635;
   try {
-    expect(a.id !== b.id, 'independent top-level browser windows').toBe(true);
-    await a.cdp.send('Browser.setWindowBounds', { windowId: a.id, bounds: { windowState: 'normal' } });
-    await b.cdp.send('Browser.setWindowBounds', { windowId: b.id, bounds: { windowState: 'normal' } });
-    await a.cdp.send('Browser.setWindowBounds', { windowId: a.id, bounds: { left: 10, top: 20, width: 890, height: 950 } });
-    await b.cdp.send('Browser.setWindowBounds', { windowId: b.id, bounds: { left: 930, top: 20, width: 890, height: 950 } });
+    expect(new Set(windows.map(window => window.id)).size, 'independent top-level browser windows').toBe(pages.length);
+    for (const [i, window] of windows.entries()) {
+      await window.cdp.send('Browser.setWindowBounds', { windowId: window.id, bounds: { windowState: 'normal' } });
+      await window.cdp.send('Browser.setWindowBounds', { windowId: window.id, bounds: {
+        left: 10 + i * stride, top: 20, width, height: 950,
+      } });
+    }
     await expect.poll(async () => {
-      const { bounds: x } = await a.cdp.send('Browser.getWindowBounds', { windowId: a.id });
-      const { bounds: y } = await b.cdp.send('Browser.getWindowBounds', { windowId: b.id });
-      return x.left !== undefined && x.width !== undefined && y.left !== undefined && x.left + x.width <= y.left;
+      const bounds = await Promise.all(windows.map(async window => (await window.cdp.send('Browser.getWindowBounds', { windowId: window.id })).bounds));
+      return bounds.every((current, i) => {
+        const next = bounds[i + 1];
+        return !next || (current.left !== undefined && current.width !== undefined && next.left !== undefined && current.left + current.width <= next.left);
+      });
     }, { message: 'window bounds do not overlap', timeout: 10_000 }).toBe(true);
-  } finally { await a.cdp.detach(); await b.cdp.detach(); }
-  await edit.bringToFront();
-  await expect.poll(async () => Promise.all([edit, view].map(page => page.evaluate(() => document.visibilityState)))).toEqual(['visible', 'visible']);
+  } finally { await Promise.allSettled(windows.map(window => window.cdp.detach())); }
+  await active.bringToFront();
+  await expect.poll(async () => Promise.all(pages.map(page => page.evaluate(() => document.visibilityState))), { timeout: 10_000 })
+    .toEqual(pages.map(() => 'visible'));
 }
 
 async function storageContains(page: Page, secrets: string[]) {
@@ -263,7 +280,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await expect(editor(view)).toHaveJSProperty('readOnly', true);
     await view.locator('#document-view-preview').click();
     await expect(rendered(view)).toContainText('VERSION-ONE');
-    await sideBySide(edit, view);
+    await visibleWindows(edit, view);
     // Visible Edit -> Rendered automatic publication; no Publish now or
     // bringToFront(view) between typing and observing the rendered change.
     for (const page of [edit, view]) await page.evaluate(() => {
@@ -324,6 +341,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await working.getByRole('button', { name: 'Open owner Edit — allow plaintext local recovery and automatic publishing', exact: true }).click();
     await expect(working.locator('html')).toHaveAttribute('data-live-mounted', '1', { timeout: 20_000 });
     await expect(editor(working)).toHaveValue(EDITED);
+    await visibleWindows(working, edit, view);
 
     // One local unsent change, one different accepted remote change. Actual
     // context offline, no mocked Worker response or overwritten local delta.
@@ -362,6 +380,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     }), LOCAL);
     expect(recoveryHasHistory, 'ordinary recovery copy retains the local Undo history').toBe(true);
     await working.close();
+    await visibleWindows(owner, edit, view);
 
     // Private original stayed independent. Read it through its account UI,
     // and rediscover the shared copy independently of the old panel session.
@@ -406,7 +425,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
 
     const deniedContext = await fresh(), deniedRequests = observe(deniedContext);
     const denied = await deniedContext.newPage();
-    await denied.goto(grant.href);
+    await navigateCapability(denied, grant);
     await expect(boot(denied)).toContainText('Shared access ended or this link is not authorized.', { timeout: 20_000 });
     await expect(denied.locator('html')).not.toHaveAttribute('data-live-mounted', '1');
 

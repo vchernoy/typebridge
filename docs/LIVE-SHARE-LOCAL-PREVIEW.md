@@ -76,7 +76,8 @@ discover the acceptance file.
 The dedicated job reuses the official pinned Playwright Chromium image,
 installs the exact Miniflare version in a scratch prefix, runs the real
 Worker integration suite and local HTTP preflight, then runs the separate
-headed Chromium config in a 1920×1080 Xvfb display. To run the same test
+headed Chromium config in a 1920×1080 Xvfb display. Native window sizing uses
+`viewport: null`, without a device descriptor or scale-factor emulation. To run the same test
 locally with an already installed matching Chromium and available desktop
 (or Xvfb):
 
@@ -94,7 +95,8 @@ popup, independent browser contexts, and the existing editor, renderer,
 Undo/Redo, local recovery and shared history. It sets two distinct
 Chromium window bounds and checks both windows' visibility before/throughout
 the automatic Edit → Rendered update (no viewer activation or manual
-Publish); logs the observed end-to-end latency, and checks unchanged
+Publish); it explicitly places the three participating windows before the
+conflict and revocation phases as well; logs the observed end-to-end latency, and checks unchanged
 metadata polls do not request ciphertext again. It exercises a disconnected
 editor conflicting with another independently authenticated owner editor,
 recovery before adopting the latest revision, original isolation, retained
