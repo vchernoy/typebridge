@@ -189,14 +189,9 @@ export async function selectDocument(page: Page, value: string | { label: string
   if (typeof value === 'string') {
     await pickDocumentRow(page, value);
   } else {
-    // Match the name shown on the row's first line (#459).
-    const want = value.label;
-    const id = await page.locator('#drafts [role="option"]').evaluateAll((rows, name) => {
-      const match = rows.find(row => row.querySelector('.doc-row-title')?.textContent === name);
-      return match?.getAttribute('data-value') ?? '';
-    }, want);
-    if (!id) throw new Error(`Document row not found for ${want}`);
-    await pickDocumentRow(page, id);
+    // Wait for the exact first-line title, not just for the menu shell (#459, #699).
+    const title = page.locator('.doc-row-title').and(page.getByText(value.label, { exact: true }));
+    await page.locator('#drafts [role="option"]').filter({ has: title }).first().click();
   }
   await closeDocuments(page);
 }

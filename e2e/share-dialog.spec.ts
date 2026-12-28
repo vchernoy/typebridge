@@ -241,14 +241,15 @@ test('a slow regenerate never leaves a link that disagrees with the checkbox (#2
   // Hold the next compression (the first regenerate) so a later toggle finishes first.
   await page.addInitScript(() => {
     const Native = CompressionStream;
-    const w = window as unknown as { holdNextCompress?: boolean; heldCompressDone?: boolean; CompressionStream: unknown };
+    const w = window as unknown as { holdNextCompress?: boolean; heldCompressDone?: boolean; releaseHeldCompress?: () => void; CompressionStream: unknown };
     w.CompressionStream = class extends Native {
       constructor(format: CompressionFormat) {
         super(format);
         if (!w.holdNextCompress) return;
         w.holdNextCompress = false;
+        const released = new Promise<void>(resolve => { w.releaseHeldCompress = resolve; });
         const readable = this.readable.pipeThrough(new TransformStream({
-          async transform(chunk, controller) { await new Promise(resolve => setTimeout(resolve, 800)); controller.enqueue(chunk); },
+          async transform(chunk, controller) { await released; controller.enqueue(chunk); },
           flush() { w.heldCompressDone = true; },
         }));
         Object.defineProperty(this, 'readable', { value: readable });
@@ -259,6 +260,8 @@ test('a slow regenerate never leaves a link that disagrees with the checkbox (#2
   await page.locator('#share-open').click();
   await dialog(page).locator('#share-options-toggle').click();
   const checkbox = dialog(page).getByLabel('Readers can edit a copy');
+  await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
+  await expect(linkField(page)).not.toHaveValue('');
   await page.evaluate(() => { (window as unknown as { holdNextCompress: boolean }).holdNextCompress = true; });
   await checkbox.uncheck(); // edit: false, held
   await dialog(page).locator('#share-options-toggle').click();
@@ -270,9 +273,19 @@ test('a slow regenerate never leaves a link that disagrees with the checkbox (#2
   await expect(linkField(page)).toHaveAttribute('placeholder', 'Updating link…');
   await dialog(page).locator('#share-options-toggle').click();
   await checkbox.check(); // edit: true, finishes first
+  await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
+  const newerLink = await linkField(page).inputValue();
+  const newer = await decodeShown(page);
+  expect(newer.decoded.ok && newer.decoded.document.edit).toBe(true);
+  await page.evaluate(() => {
+    const w = window as unknown as { releaseHeldCompress?: () => void; heldCompressDone?: boolean };
+    if (!w.releaseHeldCompress || w.heldCompressDone) throw new Error('Older compression was not held');
+    w.releaseHeldCompress();
+  });
   await expect.poll(() => page.evaluate(() => (window as unknown as { heldCompressDone?: boolean }).heldCompressDone)).toBe(true);
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
   await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
+  await expect(linkField(page)).toHaveValue(newerLink);
   const { decoded } = await decodeShown(page);
   expect(decoded.ok && decoded.document.edit).toBe(true);
   await expect(checkbox).toBeChecked();
