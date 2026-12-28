@@ -1,6 +1,7 @@
-/** Disabled #692 recipient transport. The endpoint is fixed at the trusted page
- * origin; the link cannot select a host/path. A production deployment/proxy is
- * a separate approval. No storage, logging, credentials/cookies or redirects. */
+/** Disabled #692 recipient transport. The endpoint is pinned to the deployed site/API pair
+ * or explicit loopback fixture. The link cannot select a host/path. Activation
+ * remains a separate approval. No storage, logging, credentials/cookies or redirects. */
+import { trustedLiveApi } from './live-api-origin';
 import { LIVE_RATE_BACKOFF_MS, type LiveDocumentStore, type LiveRead, type LiveCommit, type LiveMode, type LiveSnapshot } from '../view/live-document-session';
 import { type LiveLinkCapability, newLiveId } from './live-share-link';
 import { openLiveDocument, sealLiveDocument } from './keys';
@@ -41,9 +42,10 @@ export function parseActiveLiveHead(value: unknown): Head | undefined {
   return { identity, role: row.role };
 }
 
-/** Caller passes current Location.origin and already consumed capability; no URL from it is used. */
-export async function createRecipientLiveStore(origin: string, capability: LiveLinkCapability, fetchImpl: typeof fetch = fetch): Promise<LiveDocumentStore> {
-  const endpoint = trustedLiveOrigin(origin) + '/api/v1/live/' + capability.identity.id;
+/** Caller passes current Location.origin and already consumed capability; the API configuration is independent of that capability. */
+export async function createRecipientLiveStore(origin: string, capability: LiveLinkCapability, fetchImpl: typeof fetch = fetch, apiBase?: string): Promise<LiveDocumentStore> {
+  const api = trustedLiveApi(origin, apiBase);
+  const endpoint = api + '/live/' + capability.identity.id;
   let key: CryptoKey | undefined = await capability.importKey();
   let grant: LiveLinkCapability | undefined = capability;
   const linkIdentity = capability.identity;
@@ -51,7 +53,7 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
   const fetchLive = async (method: 'GET' | 'PUT', path: string, signal: AbortSignal, body?: unknown) => {
     if (signal.aborted || !grant) throw new Error('Live request cancelled');
     return fetchImpl(endpoint + path, { method, signal, headers: { Authorization: grant.authorization(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body), mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' });
+      body: body === undefined ? undefined : JSON.stringify(body), mode: new URL(api).origin === origin ? 'same-origin' : 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' });
   };
   const denied = () => { head = undefined; snapshot = undefined; snapshotMetadata = undefined; return { kind: 'denied' as const }; };
   async function read(signal: AbortSignal): Promise<LiveRead> {

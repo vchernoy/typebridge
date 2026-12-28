@@ -1365,6 +1365,14 @@ document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('clic
 if (!liveLease && import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN && !viewMode) {
   void import('./ui/account-documents').then(({ setupAccountDocuments }) => setupAccountDocuments({
     api: () => (embedded ? hostPageApi() : (window as HostWindow))?.__typebridgeAccountDocuments?.() ?? null,
+    liveShare: import.meta.env.VITE_LIVE_SHARE === '1' ? {
+      enabled: () => (embedded ? hostPageApi() : (window as HostWindow))?.__typebridgeLiveShare?.()?.enabled() === true,
+      manage: (selection, opener) => (embedded ? hostPageApi() : (window as HostWindow))?.__typebridgeLiveShare?.()?.manage(selection, opener, async (content, signal) => {
+        if (signal.aborted) return false;
+        const result = await createDocumentFrom(content);
+        return !signal.aborted && result.opened && !result.conflict;
+      }) ?? Promise.resolve(false),
+    } : undefined,
     current: () => {
       const localId = state.loadingDraft || field.disabled || state.viewMissing || state.storageCleared ? undefined : state.active.id;
       return localId ? { localId, content: { title: draftTitle.value.trim() || UNTITLED_TITLE, text: field.value, format: state.active.format === 'markdown' ? 'markdown' : 'plain' } } : undefined;

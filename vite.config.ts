@@ -4,8 +4,25 @@ import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { eagerChunkAssets } from './src/build/offline-chunks.ts';
+import { injectLiveEarlyEntry } from './src/build/live-entry.ts';
 
 const BASE = '/';
+// Explicit process opt-in only; the default Pages build cannot launch Live Share.
+const LIVE_SHARE = process.env.VITE_LIVE_SHARE === '1';
+const LIVE_ENTRY = '/src/view/live-production-entry.ts';
+
+function liveEntry(): Plugin {
+  return { name: 'typebridge-live-entry', enforce: 'post', transformIndexHtml: {
+    order: 'post', handler(html, context) {
+      if (context.path !== '/editor.html') return html;
+      const bundle = context.bundle;
+      if (!bundle) return injectLiveEarlyEntry(html, LIVE_ENTRY);
+      const entry = Object.values(bundle).find(chunk => chunk.type === 'chunk' && chunk.isEntry && chunk.facadeModuleId?.endsWith(LIVE_ENTRY));
+      if (!entry) throw new Error('Missing bundled Live Share launcher');
+      return injectLiveEarlyEntry(html, BASE + entry.fileName);
+    },
+  } };
+}
 /** The offline interactive-HTML viewer template (#386), built by scripts/build-standalone.mjs. */
 const STANDALONE_TEMPLATE = 'standalone-template.html';
 /** Licenses of the code inside the Preview Worker. */
@@ -207,16 +224,19 @@ self.addEventListener('fetch', event => {
 
 export default defineConfig({
   base: BASE,
+  define: { 'import.meta.env.VITE_LIVE_SHARE': JSON.stringify(LIVE_SHARE ? '1' : '0') },
   // The Markdown parser's named-character decoder has a DOM-free worker export.
   // Apply this condition in dev (dependency optimization) and build.
   resolve: { conditions: ['worker', ...defaultClientConditions] },
-  plugins: [standaloneTemplate(), windowIdentityHarness(), renderWorkerNotices(), offlineServiceWorker()],
+  plugins: [standaloneTemplate(), windowIdentityHarness(), renderWorkerNotices(), ...(LIVE_SHARE ? [liveEntry()] : []), offlineServiceWorker()],
   build: {
     rollupOptions: {
+      ...(LIVE_SHARE ? { preserveEntrySignatures: 'strict' as const } : {}),
       input: {
         // `/` is the multi-window host; each window (and the comparison popup) is editor.html.
         main: 'index.html',
         editor: 'editor.html',
+        ...(LIVE_SHARE ? { liveShare: LIVE_ENTRY.slice(1) } : {}),
         host: 'host.html',
         // Share links (#39): `/#doc=…` forwards here.
         read: 'read.html',

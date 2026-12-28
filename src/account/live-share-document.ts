@@ -22,6 +22,7 @@ export interface ReviewedLiveRevision {
   keyId: string;
   originalId: string;
   grantPresent: boolean;
+  originalDeleted?: true;
 }
 
 export interface ConfirmedOriginal {
@@ -84,7 +85,8 @@ async function readOwnedPayload(account: OwnerAccount, identity: LiveIdentity, h
 export async function readOwnedLiveRevision(account: OwnerAccount, identity: LiveIdentity): Promise<ReviewedLiveRevision> {
   const { head, ...reviewed } = await readOwnedPayload(account, identity);
   if (typeof head.grantPresent !== 'boolean') throw new LiveSaveBackError('invalid_source');
-  return { ...reviewed, grantPresent: head.grantPresent };
+  if (Object.hasOwn(head, 'originalDeleted') && head.originalDeleted !== true) throw new LiveSaveBackError('invalid_source');
+  return { ...reviewed, grantPresent: head.grantPresent, ...(head.originalDeleted === true ? { originalDeleted: true as const } : {}) };
 }
 
 /** Ciphertext size is not the plaintext character count shown by the ordinary history dialog. */
@@ -151,6 +153,7 @@ export async function readConfirmedOriginal(account: OwnerAccount, id: string): 
  * Unconnected and disabled until the remaining #692 gates are complete.
  */
 export async function saveReviewedLiveRevisionBack(account: OwnerAccount, reviewed: ReviewedLiveRevision, original: ConfirmedOriginal, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<number> {
+  if (reviewed.originalDeleted) throw new LiveSaveBackError('original_changed');
   const source = { identity: { ...reviewed.identity }, content: documentContent(reviewed.content), keyId: reviewed.keyId, originalId: reviewed.originalId, grantPresent: reviewed.grantPresent };
   const target = { ...original, content: documentContent(original.content) };
   if (signal?.aborted || (guard && !guard())) throw new LiveSaveBackError('wrong_account');
@@ -158,6 +161,7 @@ export async function saveReviewedLiveRevisionBack(account: OwnerAccount, review
   if (!unlocked || unlocked.keyId !== source.keyId || unlocked.keyId !== target.keyId) throw new LiveSaveBackError('wrong_account');
   if (target.id !== source.originalId || !/^[a-f0-9]{64}$/.test(target.fingerprint) || !Number.isSafeInteger(target.revision) || target.revision < 1 || target.id === source.identity.id) throw new LiveSaveBackError('original_changed');
   const fresh = await readOwnedLiveRevision(account, source.identity);
+  if (fresh.originalDeleted) throw new LiveSaveBackError('original_changed');
   if (fresh.originalId !== target.id || fresh.originalId !== source.originalId || fresh.grantPresent !== source.grantPresent || !sameContent(fresh.content, source.content)) throw new LiveSaveBackError('source_changed');
   const stored = await readConfirmedOriginal(account, target.id);
   if (stored.revision !== target.revision || stored.fingerprint !== target.fingerprint || !sameContent(stored.content, target.content)) {

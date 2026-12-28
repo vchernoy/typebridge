@@ -11,4 +11,9 @@ void bootEditorEntry({
   status: document.getElementById('live-boot-message'),
   close: document.getElementById('live-boot-close'),
   ordinary: () => import('./main'),
+}).then(async state => {
+  if (import.meta.env.VITE_LIVE_SHARE === '1' && state === 'missing' && window.opener) {
+    try { await (await import('./view/live-production-entry')).launchLiveOwnerWindow(); }
+    catch { /* The isolated live route stays closed. No descriptor or error is logged. */ }
+  }
 });

@@ -742,7 +742,7 @@ describe('disabled actual shared-host mounting seam', () => {
     server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const token = await testToken('user_a', now), origin = 'https://typebridge.net';
     let dropOwnerAck = true, dropGuestAck = true, ownerPuts = 0, guestPuts = 0;
-    const client = new AccountClient(origin + '/api/v1', async () => token, async (url, init) => {
+    const client = new AccountClient(TEST_API, async () => token, async (url, init) => {
       const response = await server.fetch(url, init);
       if (init?.method === 'PUT' && String(url).includes('/live/')) {
         ownerPuts++; expect(response.status).toBe(200);
@@ -866,7 +866,7 @@ describe('disabled actual shared-host mounting seam', () => {
     const now = 1_700_000_000_000, server = accountTestServer({ now });
     server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const origin = 'https://typebridge.net', token = await testToken('user_a', now);
-    const requests = vi.fn(server.fetch), client = new AccountClient(origin + '/api/v1', async () => token, requests);
+    const requests = vi.fn(server.fetch), client = new AccountClient(TEST_API, async () => token, requests);
     const unlocked = await setUpAccount(client), unsubscribe = vi.fn();
     const owner = { client, use: () => unlocked, unlocked, onChange: () => unsubscribe };
     const originalId = ID(98);
@@ -942,7 +942,7 @@ describe('disabled actual shared-host mounting seam', () => {
     const now = 1_700_000_000_000, server = accountTestServer({ now });
     server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const origin = 'https://typebridge.net', token = await testToken('user_a', now);
-    const client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
+    const client = new AccountClient(TEST_API, async () => token, server.fetch);
     const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked }, originalId = ID(91);
     await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
     const made = await createOwnedLiveShare(owner, await readConfirmedOriginal(owner, originalId), '/editor.html', 'view', now + 60_000);
@@ -1000,7 +1000,7 @@ describe('recipient launcher with actual early HTML gate and ordinary host', () 
     const server = accountTestServer({ now: () => now });
     server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const origin = 'https://typebridge.net', token = await testToken('user_a', now);
-    const client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
+    const client = new AccountClient(TEST_API, async () => token, server.fetch);
     const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
     const originalId = ID(91);
     await saveDocument(client, unlocked, originalId, 0, { title: 'T', content: { text: 'initial', format: 'markdown' } });
@@ -1027,7 +1027,7 @@ describe('recipient launcher with actual early HTML gate and ordinary host', () 
       });
       const fetchImpl = vi.fn(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
         expect(location.hash).toBe(''); expect(location.search).toBe('?live=1');
-        expect(String(url)).toContain(origin + '/api/v1/live/'); expect(String(url)).not.toContain('#');
+        expect(String(url)).toContain(TEST_API + '/live/'); expect(String(url)).not.toContain('#');
         expect(init?.credentials).toBe('omit'); expect(init?.referrerPolicy).toBe('no-referrer');
         await control?.beforeFetch?.();
         return server.fetch(url, init);
@@ -1164,9 +1164,9 @@ describe('owner independent child launcher: actual account and ordinary host', (
   async function fixture() {
     const { Account } = await import('../account/account');
     const { createOwnerWindowLauncher } = await import('./live-owner-launch');
-    const now = 1_700_000_000_000, server = accountTestServer({ now }), origin = 'https://typebridge.net';
+    const now = 1_700_000_000_000, server = accountTestServer({ now });
     server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
-    const token = await testToken('user_a', now), client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
+    const token = await testToken('user_a', now), client = new AccountClient(TEST_API, async () => token, server.fetch);
     const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
     const originalId = ID(92);
     await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
@@ -1183,7 +1183,7 @@ describe('owner independent child launcher: actual account and ordinary host', (
         if (hold) { hold.entered.resolve(); await hold.release.promise; }
         signedIn = true; return true;
       }, signOut: async () => { signedIn = false; },
-        signedIn: () => signedIn, token: async () => signedIn ? userToken : null }, origin + '/api/v1', async (u, init) => {
+        signedIn: () => signedIn, token: async () => signedIn ? userToken : null }, TEST_API, async (u, init) => {
         const request = new Request(u, init); requests.push(request);
         const response = await server.fetch(u, init);
         const pending = held;

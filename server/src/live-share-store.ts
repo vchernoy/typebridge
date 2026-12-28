@@ -14,7 +14,7 @@ export const LIVE_MAX_EXPIRY_MS = 7 * 86_400_000;
 export const LIVE_SWEEP_RETRY_MS = 60_000;
 export const LIVE_MAX_SWEEP_KEYS = 500;
 export type LiveRole = 'view' | 'edit';
-export type LiveAuthority = { owner: string } | { tokenHash: string };
+export type LiveAuthority = { owner: string } | { tokenHash: string; admittedOwners: () => readonly string[] };
 export interface LiveBase {
   generation: string;
   revision: number;
@@ -29,6 +29,7 @@ export interface LiveRow {
   id: string;
   owner_id: string;
   original_id: string;
+  original_deleted: number;
   continued_from: string | null;
   generation: string;
   revision: number;
@@ -43,7 +44,7 @@ export interface LiveRow {
   updated_at: number;
   saved_at: number;
 }
-export type LiveOwnerListRow = Pick<LiveRow, 'id' | 'original_id' | 'generation' | 'revision' | 'commit_id' | 'epoch' | 'role' | 'expires_at' | 'updated_at'> & { grant_present: number; continued_from: string | null; continued_to: string | null };
+export type LiveOwnerListRow = Pick<LiveRow, 'id' | 'original_id' | 'generation' | 'revision' | 'commit_id' | 'epoch' | 'role' | 'expires_at' | 'updated_at' | 'original_deleted'> & { grant_present: number; continued_from: string | null; continued_to: string | null };
 export interface LiveVersionInfo {
   doc_id: string;
   generation: string;
@@ -76,8 +77,10 @@ const authoritySql = (authority: LiveAuthority, write: boolean, now: number) =>
   'owner' in authority
     ? { sql: 'owner_id = ?', params: [authority.owner] }
     : {
-        sql: `token_hash = ? AND expires_at > ? AND role ${write ? "= 'edit'" : "IN ('view', 'edit')"}`,
-        params: [authority.tokenHash, now],
+        // The existing account invitation list is the sole owner admission. Bind
+        // the current list again at each head read and final mutation CAS.
+        sql: `original_deleted = 0 AND token_hash = ? AND expires_at > ? AND role ${write ? "= 'edit'" : "IN ('view', 'edit')"} AND owner_id IN (SELECT value FROM json_each(?))`,
+        params: [authority.tokenHash, now, JSON.stringify(authority.admittedOwners())],
       };
 const baseSql = 'generation = ? AND revision = ? AND commit_id = ? AND epoch = ?';
 const baseParams = (base: LiveBase) => [base.generation, base.revision, base.commitId, base.epoch];
@@ -100,10 +103,11 @@ export class LiveShareStore {
   ) {}
 
   /** Fresh check before live authorization. Missing table/row, invalid config
-   * and D1 failure fail closed. Ordinary endpoints do not consult it. */
+   * lifecycle trigger absence and D1 failure fail closed. Ordinary writes
+   * are independent of it; account discovery may report positive readiness. */
   async ready(): Promise<boolean> {
     if (!validLiveIncarnation(this.incarnation)) return false;
-    try { return !!await this.db.prepare(`SELECT 1 WHERE ${liveIncarnationCurrent}`).bind(this.incarnation).first(); }
+    try { return !!await this.db.prepare(`SELECT 1 WHERE ${liveIncarnationCurrent} AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'live_share_archive_on_original_delete') AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'live_share_original_archive_final')`).bind(this.incarnation).first(); }
     catch { return false; }
   }
   private get scopeParams() { return [this.incarnation, this.incarnation]; }
@@ -117,7 +121,7 @@ export class LiveShareStore {
    * Existing atomic owner cap normally bounds it to 16; a cursor also handles
    * restored over-cap records without silently hiding active links. */
   async byOriginal(owner: string, originalId: string, after: string): Promise<LiveOwnerListRow[]> {
-    const { results } = await this.db.prepare(`SELECT d.id, d.original_id, d.generation, d.revision, d.commit_id, d.epoch, d.role, d.expires_at, d.updated_at,
+    const { results } = await this.db.prepare(`SELECT d.id, d.original_id, d.generation, d.revision, d.commit_id, d.epoch, d.role, d.expires_at, d.updated_at, d.original_deleted,
       CASE WHEN d.token_hash IS NULL THEN 0 ELSE 1 END AS grant_present,
       (SELECT p.id FROM live_share_docs p WHERE p.id = d.continued_from AND p.owner_id = d.owner_id AND p.original_id = d.original_id AND p.incarnation = d.incarnation) AS continued_from,
       (SELECT n.id FROM live_share_docs n WHERE n.continued_from = d.id AND n.owner_id = d.owner_id AND n.original_id = d.original_id AND n.incarnation = d.incarnation) AS continued_to
@@ -200,7 +204,7 @@ export class LiveShareStore {
       SELECT ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE ${liveIncarnationCurrent} AND (SELECT COUNT(*) FROM live_share_docs WHERE owner_id = ?) < ? AND ${tokenFree} AND ${claimFree} AND ? > ?
       AND EXISTS (SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ? AND incarnation = ? AND ${baseSql}
-        AND revision = ? AND token_hash IS NULL AND role IS NULL AND object_key = ? AND wrapped_key <> ?)
+        AND revision = ? AND original_deleted = 0 AND token_hash IS NULL AND role IS NULL AND object_key = ? AND wrapped_key <> ?)
       AND EXISTS (SELECT 1 FROM account_docs WHERE owner_id = ? AND id = ?)
       ON CONFLICT DO NOTHING RETURNING *`)
       .bind(id, this.incarnation, owner, source.originalId, source.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt,
@@ -213,7 +217,7 @@ export class LiveShareStore {
 
   async save(id: string, authority: LiveAuthority, base: LiveBase, revision: LiveRevision, now: () => number): Promise<LiveRow | null> {
     const candidate = await this.head(id, authority, now(), true);
-    if (!candidate || !matches(candidate, base) || candidate.revision >= LIVE_MAX_REVISION) return null;
+    if (!candidate || !matches(candidate, base) || candidate.original_deleted !== 0 || candidate.revision >= LIVE_MAX_REVISION) return null;
     const object = await this.upload(id, candidate.owner_id, revision.content, now());
     const at = now();
     const auth = authoritySql(authority, true, at);
@@ -221,7 +225,7 @@ export class LiveShareStore {
     // Closed/expired epochs stay unchanged until reissue with fresh ciphertext and keys.
     const won = await this.db
       .prepare(`UPDATE live_share_docs SET revision = revision + 1, commit_id = ?, object_key = ?, size = ?, updated_at = ?, saved_at = ?
-        WHERE id = ? AND ${incarnationScope} AND ${baseSql} AND ${auth.sql} AND role IS NOT NULL AND expires_at > ?
+        WHERE id = ? AND ${incarnationScope} AND ${baseSql} AND ${auth.sql} AND original_deleted = 0 AND role IS NOT NULL AND expires_at > ?
         AND revision < ? AND ${revisionFree} AND ${claimFree} AND ${historyRoom} RETURNING *`)
       .bind(revision.commitId, object, revision.content.byteLength, at, at, id, ...this.scopeParams, ...baseParams(base), ...auth.params, at,
         LIVE_MAX_REVISION, revision.commitId, object, this.incarnation, historyClaimLimit)
@@ -246,7 +250,7 @@ export class LiveShareStore {
     // owner must supply a new ciphertext and wrapped key; the server cannot verify key freshness.
     const won = await this.db.prepare(`UPDATE live_share_docs SET revision = revision + 1, commit_id = ?, epoch = epoch + 1,
         token_hash = ?, role = ?, expires_at = ?, wrapped_key = ?, object_key = ?, size = ?, updated_at = ?, saved_at = ?
-      WHERE id = ? AND owner_id = ? AND ${incarnationScope} AND ${baseSql} AND (role IS NULL OR expires_at <= ?)
+      WHERE id = ? AND owner_id = ? AND ${incarnationScope} AND ${baseSql} AND original_deleted = 0 AND (role IS NULL OR expires_at <= ?)
         AND revision < ? AND ${revisionFree} AND ${tokenFree} AND wrapped_key <> ? AND ${claimFree} AND ? > ? AND ${historyRoom} RETURNING *`)
       .bind(revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at, at,
         id, owner, ...this.scopeParams, ...baseParams(base), at, LIVE_MAX_REVISION, revision.commitId, grant.tokenHash, grant.wrappedKey, object, this.incarnation, grant.expiresAt, at, historyClaimLimit)

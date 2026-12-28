@@ -1,8 +1,8 @@
 # Live Share #692: isolated local acceptance preview
 
 **Not a production feature, deployment or public preview.** This branch
-adds only an opt-in local Vite harness, with source injection into the
-existing disabled entry and ordinary editor account picker. It serves the
+uses the opt-in real application entry and the ordinary account picker;
+the local Vite harness injects only a synthetic Clerk adapter. It serves the
 real TypeBridge editor, owner controls, recipient/owner launchers, synthetic
 Clerk sign-in dialogs, and actual Worker/D1/R2 from pinned local Workerd. The live-boot veil admits
 only the ordinary account email/code confirmation backdrop during the verified
@@ -27,8 +27,8 @@ node scripts/serve-live-share-local.mjs "$TOOLS" --check
 node scripts/serve-live-share-local.mjs "$TOOLS"
 ```
 
-The last command binds **127.0.0.1:4179 only** (strict port, exact Host;
-optionally `--port=4180`). Do not expose a localhost tunnel or reuse
+The last command binds **127.0.0.1:4179 and 127.0.0.1:4180 only**
+(strict ports, exact Hosts; optionally `--port=4190 --api-port=4191`). Do not expose a localhost tunnel or reuse
 an ordinary browser profile. Open the printed `/editor.html` address in
 an already installed browser. The synthetic owner has only the email
 `preview@example.invalid` and code **424242**. Use only those fixture
@@ -40,10 +40,9 @@ unlock afresh. The fixture uses the proposed guest head rate-limit binding
 provisioned synthetic restore incarnation. No production binding is changed.
 
 `--check` starts and closes its own fresh backend and verifies transformed
-HTML/module source, explicit same-origin test config, real Worker synthetic
+HTML/module source, explicit split-origin test config, real Worker synthetic
 authentication plus synthetic encrypted private/live create/read/revoke through
-the same-origin proxy, preflight rejection of foreign
-token origin, and the unchanged on-disk disabled gate. The fixture also moves Vite's
+the separate loopback API, actual Workerd CORS and rejection of foreign origin, and the unchanged on-disk disabled gate. The fixture also moves Vite's
 dev client module after the verified early scrub and checks the served
 module ordering. It does **not**
 execute browser UI, JavaScript in a DOM, browser popup/clipboard/IME
@@ -64,7 +63,7 @@ expected observation, not just a screenshot of opened windows.
 
 ## Opt-in automated browser acceptance
 
-The approved isolated Draft PR can run a dedicated **Live Share acceptance**
+The approved isolated follow-up PR can run a dedicated **Live Share acceptance**
 job in CI. It runs only for a pull request with head branch
 `dot/live-share-692-integrated`, or a follow-up PR with the literal
 `<!-- live-share-acceptance -->` marker in its body. It does not run as a
@@ -259,7 +258,7 @@ route/proxy or deployment authorized. Production still disabled:
   owner recovery/sanitation/reissue path and policy approval. Arbitrary
   same-config rollback is undetectable. Old rows cannot simply be
   blessed; no age-only uncertain-fence deletion.
-- Review optional guest metadata rate binding, same-origin Worker proxy
+- Review optional guest metadata rate binding, existing cross-origin API
   and production configuration, global abuse/cost/storage budgets and
   cleanup scheduling. Account deletion/privacy/archive/recovery policy
   must address retained encrypted working copies and explicit local

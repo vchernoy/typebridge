@@ -149,6 +149,7 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
         docs: docs.map((doc) => ({ ...doc, wrappedKey: JSON.parse(doc.wrappedKey) as unknown, sealedTitle: JSON.parse(doc.sealedTitle) as unknown })),
         usedBytes,
         quotaBytes: unlimited ? null : ctx.config.quotaBytes,
+        ...(ctx.liveShare && await ctx.liveShare.ready() ? { liveShareAvailable: true } : {}),
       });
     }
     if (!DOC_ID.test(item)) return ctx.reply(404, { error: 'not_found' });
@@ -194,7 +195,7 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
             typeof g.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(g.fingerprint) || base < 1 || url.searchParams.get('keepDeleted') !== '1') return ctx.reply(400, { error: 'bad_original' });
         const expected = { generation: g.generation, revision: g.revision, commitId: g.commitId, epoch: g.epoch };
         const source = await ctx.liveShare.head(g.id, { owner: userId }, ctx.now());
-        if (!source || !matches(source, expected) || source.original_id !== item || (source.token_hash !== null) !== g.grantPresent)
+        if (!source || source.original_deleted !== 0 || !matches(source, expected) || source.original_id !== item || (source.token_hash !== null) !== g.grantPresent)
           return ctx.reply(409, { error: 'conflict' });
         const objectKey = await store.resolveFence(userId, item, base, g.fingerprint);
         if (!objectKey) return ctx.reply(409, { error: 'conflict' });

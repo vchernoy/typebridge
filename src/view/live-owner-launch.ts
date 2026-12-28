@@ -4,6 +4,7 @@
 import { pageAccountOrNull, type Account } from '../account/account';
 import { unlockStamp } from '../account/unlock-identity';
 import { ACCOUNT_API } from '../account/client';
+import { trustedLiveApi } from '../account/live-api-origin';
 import { parseOwnerLaunchDescriptor, type OwnerLaunchDescriptor } from './live-owner-descriptor';
 import { openSelectedOwnerLiveHost, type LiveHostResult, type LiveHostSeed, type OrdinaryLiveHost } from './live-document-host';
 import { receiveOwnerWindow } from './live-owner-window';
@@ -152,11 +153,10 @@ export async function receiveAndLaunchExistingOwnerWindow(options: { enabled: ()
     document.documentElement.dataset.liveBoot === 'missing';
   const descriptor = await receiveOwnerWindow(window, { ...options, isolated });
   if (!descriptor || !isolated() || !options.enabled() || options.signal.aborted) return { kind: 'disabled' };
-  // Only a trusted same-origin account API can serve this disabled local route.
+  // Only the pinned site/account API pair can serve this isolated route.
   const account = () => {
     try {
-      const api = new URL(ACCOUNT_API);
-      if (api.origin !== window.location.origin || api.pathname.replace(/\/$/, '') !== '/api/v1' || api.search || api.hash || api.username || api.password) return null;
+      trustedLiveApi(window.location.origin, ACCOUNT_API);
       return pageAccountOrNull();
     } catch { return null; }
   };

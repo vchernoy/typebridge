@@ -212,15 +212,15 @@ export async function decryptStoredDocument<T = unknown>(unlocked: Unlocked, id:
 }
 
 /** Lists the account's documents with their titles decrypted. */
-export async function listDocuments(client: AccountClient, unlocked: Unlocked): Promise<{ docs: DocumentEntry[]; usedBytes: number; quotaBytes: number | null }> {
-  const { docs, usedBytes, quotaBytes } = await client.list();
+export async function listDocuments(client: AccountClient, unlocked: Unlocked): Promise<{ docs: DocumentEntry[]; usedBytes: number; quotaBytes: number | null; liveShareAvailable?: true }> {
+  const { docs, usedBytes, quotaBytes, liveShareAvailable } = await client.list();
   const entries = await Promise.all(
     docs.map(async (doc) => {
       const documentKey = await unwrapDocumentKey(unlocked.masterKey, doc.wrappedKey, doc.id);
       return { id: doc.id, revision: doc.revision, size: doc.size, updatedAt: doc.updatedAt, title: await openDocument<string>(documentKey, doc.id, doc.revision, 'title', doc.sealedTitle) };
     }),
   );
-  return { docs: entries, usedBytes, quotaBytes };
+  return { docs: entries, usedBytes, quotaBytes, ...(liveShareAvailable === true ? { liveShareAvailable: true as const } : {}) };
 }
 
 /** Deletes a stored document at `revision`; a ConflictError means it changed since. */

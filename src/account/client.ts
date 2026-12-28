@@ -5,7 +5,8 @@
  */
 import type { ShortExpiry } from '../editor/short-link';
 import type { Sealed, UnlockMethod, WrappedMasterKey } from './keys';
-import { readLiveJson, trustedLiveOrigin } from './live-share-transport';
+import { readLiveJson } from './live-share-transport';
+import { liveClientSiteOrigin, trustedLiveApi } from './live-api-origin';
 
 /** The API base, e.g. https://api.typebridge.net/api/v1. Empty until accounts are switched on: then no account UI is shown. */
 export const ACCOUNT_API: string = (import.meta.env.VITE_ACCOUNT_API as string | undefined) ?? '';
@@ -46,6 +47,8 @@ export interface DocList {
   usedBytes: number;
   /** Null for accounts without a quota. */
   quotaBytes: number | null;
+  /** Positive server proof for this authenticated document listing. */
+  liveShareAvailable?: boolean;
 }
 
 /** What the server said when it refused a request. */
@@ -114,11 +117,8 @@ export class AccountClient {
       if (guard && !guard()) throw new AccountError(401, 'locked_before_dispatch', {});
     };
     checkDispatch();
-    if (live) {
-      const base = new URL(this.api);
-      if (base.pathname.replace(/\/$/, '') !== '/api/v1' || base.username || base.password || base.search || base.hash) throw new Error('Invalid live API configuration');
-      trustedLiveOrigin(base.origin);
-    }
+    const siteOrigin = live ? liveClientSiteOrigin(this.api) : undefined;
+    const base = live ? trustedLiveApi(siteOrigin!, this.api) : this.api.replace(/\/$/, '');
     const token = await this.token();
     if (!token) throw new AccountError(401, 'not_signed_in', {});
     checkDispatch();
@@ -126,13 +126,13 @@ export class AccountClient {
     // Token acquisition (and sealing before request) can yield while the account locks.
     // No await between this final guard and the network dispatch.
     checkDispatch();
-    const response = await this.fetchImpl(`${this.api.replace(/\/$/, '')}/${path}`, {
+    const response = await this.fetchImpl(`${base}/${path}`, {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: serialized,
       credentials: 'omit',
       cache: 'no-store',
-      ...(live ? { signal: live.signal, redirect: 'error' as const, referrerPolicy: 'no-referrer' as const } : {}),
+      ...(live ? { signal: live.signal, mode: new URL(base).origin === siteOrigin ? 'same-origin' as const : 'cors' as const, redirect: 'error' as const, referrerPolicy: 'no-referrer' as const } : {}),
     });
     let parsed: Record<string, unknown>;
     try {
@@ -170,7 +170,7 @@ export class AccountClient {
   }
 
   async keys(guard?: AccountDispatchGuard): Promise<StoredKey[]> {
-    return (await this.request<{ keys: StoredKey[] }>('GET', 'account/keys', undefined, undefined, guard)).keys;
+    return (await this.request<{ keys: StoredKey[] }>('GET', 'account/keys', undefined, guard ? {} : undefined, guard)).keys;
   }
 
   /** Adds a method (`base` 0) or replaces it at `base`; returns the new version. */
@@ -190,7 +190,7 @@ export class AccountClient {
   /** The stored document, or null if there is none. */
   async get(id: string, guard?: AccountDispatchGuard): Promise<StoredDoc | null> {
     try {
-      return await this.request<StoredDoc>('GET', `account/docs/${encodeURIComponent(id)}`, undefined, undefined, guard);
+      return await this.request<StoredDoc>('GET', `account/docs/${encodeURIComponent(id)}`, undefined, guard ? {} : undefined, guard);
     } catch (error) {
       if (error instanceof AccountError && error.status === 404) return null;
       throw error;
@@ -204,7 +204,7 @@ export class AccountClient {
    * again from the revision it was deleted at, unless `keepDeleted` makes that a conflict too.
    */
   async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }, keepDeleted = false, liveSaveBack?: LiveAccountGuard, guard?: AccountDispatchGuard): Promise<number> {
-    const ack = await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, { ...body, ...(liveSaveBack ? { liveSaveBack } : {}) }, undefined, guard);
+    const ack = await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, { ...body, ...(liveSaveBack ? { liveSaveBack } : {}) }, liveSaveBack ? {} : undefined, guard);
     // Ordinary #446 saves use their locally sealed revision even if an ACK's
     // number is wrong. The explicit guarded Save Back has a stricter contract.
     if (liveSaveBack && (!ack || typeof ack !== 'object' || Array.isArray(ack) || Object.keys(ack).length !== 1 ||

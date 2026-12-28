@@ -1,11 +1,13 @@
 /** Real browser acceptance against the isolated loopback Worker. No route
  * mocks, remote accounts, production origin, replayed key, or fixture build. */
 import { expect, test, type BrowserContext, type CDPSession, type Page, type Request } from '@playwright/test';
-import { dialog, group, setUp } from './account-helpers';
+import { dialog, group, setUp, unlockWithCode } from './account-helpers';
 import { closeSettings, documentAction, openSettings } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
+import { inspectLiveRequest, type AuditRecipient } from './fixtures/live-share-audit';
 
 const ORIGIN = 'http://127.0.0.1:4179';
+const API_ORIGIN = 'http://127.0.0.1:4180';
 const TITLE = 'Synthetic Live Share original';
 const content = (marker: string) => '# Synthetic Live Share\n\nInitial text from owner.\n\n## Shared marker\n\n' + marker + '\n';
 const INITIAL = content('VERSION-ONE');
@@ -22,17 +24,25 @@ const welcomeStorage = { cookies: [], origins: [{ origin: ORIGIN, localStorage: 
 
 type Capability = { href: string; id: string; epoch: string; token: string; key: string };
 type HeaderRead = { ok: true; value: Record<string, string> } | { ok: false };
-type Observation = { url: string; method: string; body: string; headers: Promise<HeaderRead> };
-function observe(context: BrowserContext) {
+type Observation = { url: string; method: string; body: string; headers: Promise<HeaderRead>; startedOffline: boolean; offlineDisconnected: boolean };
+function observe(context: BrowserContext, isOffline = () => false) {
   const requests: Observation[] = [];
+  const byRequest = new Map<Request, Observation>();
   context.on('request', (req: Request) => {
     // Keep only in this test process, never print, attach a HAR, or upload a trace.
     // Start the complete-header read immediately. Retain any failure as a
     // distinct result rather than treating missing headers as an empty object
     // or letting an unhandled rejection expose the raw Playwright call log.
     const headers: Promise<HeaderRead> = req.allHeaders().then(value => ({ ok: true, value }), () => ({ ok: false }));
-    requests.push({ url: req.url(), method: req.method(), body: req.postData() ?? '', headers });
+    const item = { url: req.url(), method: req.method(), body: req.postData() ?? '', headers, startedOffline: isOffline(), offlineDisconnected: false };
+    requests.push(item); byRequest.set(req, item);
   });
+  context.on('requestfailed', req => {
+    const item = byRequest.get(req);
+    if (item) item.offlineDisconnected = item.startedOffline && req.failure()?.errorText === 'net::ERR_INTERNET_DISCONNECTED';
+    byRequest.delete(req);
+  });
+  context.on('requestfinished', req => { byRequest.delete(req); });
   return requests;
 }
 async function auditedHeaders(item: Observation): Promise<Record<string, string>> {
@@ -209,47 +219,54 @@ async function storageContains(page: Page, secrets: string[]) {
 async function probeDenied(page: Page, grant: Capability, original: string) {
   // Deliberate adversarial browser-network probes, not a mock; the synthetic
   // View grant must not authorize a write, history, discovery or Save Back.
-  const result = await page.evaluate(async ({ id, token, original }) => {
+  const result = await page.evaluate(async ({ id, token, original, apiOrigin }) => {
     const got: number[] = [];
     for (const [method, path] of [
       ['PUT', '/live/' + id], ['GET', '/live/' + id + '/history'],
       ['POST', '/live/' + id + '/revoke'], ['POST', '/live/' + id + '/reissue'],
       ['GET', '/live/by-original/' + original], ['PUT', '/account/docs/' + original],
     ]) {
-      const res = await fetch('/api/v1' + path, {
+      const res = await fetch(apiOrigin + '/api/v1' + path, {
         method, headers: { Authorization: 'Live ' + token, ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {}) },
-        ...(method !== 'GET' ? { body: '{}' } : {}), cache: 'no-store', referrerPolicy: 'no-referrer',
+        ...(method !== 'GET' ? { body: '{}' } : {}), cache: 'no-store', referrerPolicy: 'no-referrer', credentials: 'omit', redirect: 'error', mode: 'cors',
       });
       got.push(res.status);
     }
     return got;
-  }, { id: grant.id, token: grant.token, original });
+  }, { id: grant.id, token: grant.token, original, apiOrigin: API_ORIGIN });
   expect(result.slice(0, 5)).toEqual([403, 404, 404, 404, 404]);
   expect([401, 403, 404]).toContain(result[5]);
 }
 
-async function audit(items: Observation[], capabilities: Capability[], recipient = false) {
-  const secrets = capabilities.flatMap(c => [c.token, c.key]);
+async function audit(phase: 'owner' | 'edit' | 'view' | 'denied' | 'fresh-view' | 'embedded-owner', items: Observation[], capabilities: Capability[], recipient?: AuditRecipient) {
   let usedGrant = false;
   const violations = new Set<string>();
   for (const item of items) {
-    const url = new URL(item.url);
-    const header = await auditedHeaders(item);
-    if (url.origin !== ORIGIN) violations.add('unexpected network origin');
-    const nonAuth = Object.entries(header).filter(([name]) => name.toLowerCase() !== 'authorization');
-    if (secrets.some(secret => (url.pathname + url.search + item.body + JSON.stringify(nonAuth)).includes(secret))) violations.add('capability outside its authorization header');
-    if (['VERSION-ONE', 'VERSION-TWO', 'VERSION-THREE', 'PRIVATE-CONFLICT', TITLE].some(marker => item.body.includes(marker))) violations.add('document plaintext in network body');
-    if (header.authorization?.startsWith('Live ')) {
-      usedGrant = true;
-      if (!url.pathname.startsWith('/api/v1/live/')) violations.add('grant sent to an unrelated path');
-      if (!capabilities.some(c => header.authorization === 'Live ' + c.token)) violations.add('unknown grant authorization');
-      if (header.referer) violations.add('grant request includes a referrer');
-    } else if (recipient && url.pathname.startsWith('/api/v1/')) violations.add('recipient API request lacks the scoped grant');
+    const result = inspectLiveRequest({ ...item, headers: await auditedHeaders(item) }, {
+      origin: ORIGIN, apiOrigin: API_ORIGIN, capabilities, recipient,
+      plaintextMarkers: ['VERSION-ONE', 'VERSION-TWO', 'VERSION-THREE', 'PRIVATE-CONFLICT', TITLE],
+    });
+    usedGrant ||= result.usedGrant && !item.offlineDisconnected;
+    const method = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS'].includes(item.method) ? item.method : 'other';
+    const timing = item.offlineDisconnected ? 'disconnected' : item.startedOffline ? 'offline-unproven' : 'ordinary';
+    for (const violation of result.violations) violations.add(phase + '/' + method + '/' + timing + ': ' + violation);
   }
   // Print only the invariant categories on failure, never observed URLs,
   // headers, plaintext or capability values.
   expect([...violations], 'network containment violations').toEqual([]);
   if (recipient) expect(usedGrant, 'actual recipient requests used the grant authorization header').toBe(true);
+}
+
+async function assertWireContainment() {
+  // Independent actual HTTP evidence, including any traffic not delivered
+  // to Playwright as a complete transmitted request. Only counts, never
+  // request URLs, credentials, keys, cookies, headers or plaintext.
+  const wire = await fetch(ORIGIN + '/__live-preview/wire-audit', { cache: 'no-store', redirect: 'error' });
+  expect(wire.status).toBe(200);
+  const wireReport = await wire.json() as { accepted: number; violations: number; reasons: string[] };
+  expect(wireReport.accepted, 'actual API HTTP requests observed').toBeGreaterThan(0);
+  expect(wireReport.reasons, 'actual API HTTP Origin/Cookie failure categories').toEqual([]);
+  expect(wireReport.violations, 'actual API HTTP Origin/Cookie containment failures').toBe(0);
 }
 
 test('owner, anonymous edit/view, conflict recovery, history, revocation and Save Back on the real Worker', async ({ browser }) => {
@@ -301,7 +318,8 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     const grant = await copyLink(owner, 'Edit');
 
     const editContext = await fresh(), viewContext = await fresh();
-    const editRequests = observe(editContext), viewRequests = observe(viewContext);
+    let editOffline = false;
+    const editRequests = observe(editContext, () => editOffline), viewRequests = observe(viewContext);
     const edit = await editContext.newPage(), view = await viewContext.newPage();
     await openRecipient(edit, grant, 'edit');
     await openRecipient(view, grant, 'view');
@@ -379,6 +397,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
 
     // One local unsent change, one different accepted remote change. Actual
     // context offline, no mocked Worker response or overwritten local delta.
+    editOffline = true;
     await editContext.setOffline(true);
     await edit.bringToFront();
     await editor(edit).fill(LOCAL);
@@ -388,6 +407,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await expect(rendered(view)).toContainText('VERSION-THREE', { timeout: 15_000 });
     await expect(status(working)).toContainText('Up to date');
     await editContext.setOffline(false);
+    editOffline = false;
     await edit.bringToFront();
     await expect(status(edit)).toContainText('A newer shared revision', { timeout: 35_000 });
     await expect(editor(edit)).toHaveValue(LOCAL);
@@ -473,11 +493,12 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     // Audit before the deliberate unauthorized owner-route probes. Actual
     // guest app traffic must contain only the scoped Live authorization.
     const grants = [grant, freshGrant];
-    await audit(ownerRequests, grants);
-    await audit(editRequests, grants, true);
-    await audit(viewRequests, grants, true);
-    await audit(deniedRequests, grants, true);
-    await audit(freshRequests, grants, true);
+    await assertWireContainment();
+    await audit('owner', ownerRequests, grants);
+    await audit('edit', editRequests, grants, { grant, mayWrite: true });
+    await audit('view', viewRequests, grants, { grant, mayWrite: false });
+    await audit('denied', deniedRequests, grants, { grant, mayWrite: false });
+    await audit('fresh-view', freshRequests, grants, { grant: freshGrant, mayWrite: false });
     const secrets = grants.flatMap(g => [g.token, g.key]);
     for (const page of [owner, edit, view, denied, freshView]) {
       expect(await storageContains(page, secrets), 'no capability in Web Storage or IndexedDB').toBe(false);
@@ -492,9 +513,51 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await owner.bringToFront();
     await controls(owner).getByRole('button', { name: 'Close owner controls', exact: true }).click();
     await openOriginal(owner, REMOTE);
+    // The normal site root hosts editor iframes. Authenticate a fresh page,
+    // select the account original in the child, and verify the real owner
+    // panel is in the Settings-owning parent (not a key-bearing child shim).
+    const hostContext = await fresh(), hostRequests = observe(hostContext);
+    const host = await hostContext.newPage();
+    await host.goto('/');
+    await host.bringToFront();
+    // The host's HTML has a clickable Settings button before entry.ts's
+    // dynamic import installs its handler. Wait for the real account group:
+    // installHostSettings binds that handler before importing Account.
+    // This is a cold host-navigation readiness condition, not a click retry.
+    await expect(group(host).locator('#account-summary')).toHaveText('Not signed in.', { timeout: 20_000 });
+    await expect.poll(() => host.evaluate(() => document.visibilityState === 'visible' && document.hasFocus()), {
+      message: 'fresh host is the visible focused top-level page', timeout: 10_000,
+    }).toBe(true);
+    await openSettings(host);
+    await expect(host.locator('#settings-open')).toHaveAttribute('aria-expanded', 'true');
+    await group(host).getByRole('button', { name: 'Sign in', exact: true }).click();
+    await finishSignIn(host);
+    await unlockWithCode(host, recovery);
+    // The opt-in production picker is itself a separate dynamic import.
+    // Check only its nonsecret readiness signal, never account/key material.
+    await expect.poll(() => host.evaluate(() => {
+      const api = window as unknown as { __typebridgeLiveShare?: () => { enabled(): boolean } };
+      return api.__typebridgeLiveShare?.()?.enabled() === true;
+    }), { message: 'real host Live Share picker ready for the unlocked account', timeout: 20_000 }).toBe(true);
+    await closeSettings(host);
+    const frame = host.frameLocator('iframe.host-editor').first();
+    await expect(frame.locator('#editor')).toBeEnabled();
+    await frame.locator('#doc-menu-open').click();
+    await frame.locator('#account-open').click();
+    await frame.getByRole('dialog', { name: 'Open from account' }).getByRole('button', { name: 'Manage Live Share for “' + TITLE + '”' }).click();
+    await expect(controls(host)).toBeVisible({ timeout: 20_000 });
+    await expect(frame.locator('section[aria-label="Owner Live Share"]')).toHaveCount(0);
+    await controls(host).getByRole('button', { name: 'Check shared state', exact: true }).click();
+    await expect(controls(host).getByRole('status')).toContainText('Shared revision');
+    await controls(host).getByRole('button', { name: 'Close owner controls', exact: true }).click();
+    await expect(controls(host)).toHaveCount(0);
+    await leaveAuditedOwnerWindow(host, hostRequests);
+    await audit('embedded-owner', hostRequests, grants);
+
     // Only the explicit Save Back issued a second private-document PUT.
     expect(ownerRequests.filter(r => r.method === 'PUT' && new URL(r.url).pathname === '/api/v1/account/docs/' + original)).toHaveLength(2);
   } finally {
     await Promise.allSettled(contexts.map(context => context.close()));
   }
+  await assertWireContainment();
 });

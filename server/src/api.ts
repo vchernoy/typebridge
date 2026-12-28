@@ -317,9 +317,6 @@ async function account(deps: Deps, request: Request, url: URL, path: string[]): 
 async function liveShare(deps: Deps, request: Request, url: URL, path: string[]): Promise<Response> {
   const { config, account: accounts, liveShare: store } = deps;
   if (!store || !accounts || !deps.auth?.config.issuer) return fail(config, request, 404, 'not_found');
-  // Closed before guest token/rate processing or owner authentication; no
-  // restored metadata or ciphertext is consulted on a marker mismatch.
-  if (!(await store.ready())) return fail(config, request, 503, 'live_unavailable');
   let authority: LiveAuthority;
   const header = request.headers.get('Authorization') ?? '';
   // Canonical unpadded base64url for 32 bytes; trailing padding bits must be zero.
@@ -338,21 +335,26 @@ async function liveShare(deps: Deps, request: Request, url: URL, path: string[])
     const kind = headRead ? 'live-head' : request.method === 'GET' ? 'read' : 'upload';
     const lane = headRead ? 'head' : contentRead ? 'content' : 'other';
     if (deps.limiter && !(await deps.limiter.allow(kind, 'live-guest-ip:' + lane + ':' + clientKey(request)))) return limited();
-    authority = { tokenHash: await sha256Hex(token) };
+    // Bound preauth D1 work before checking the incarnation. A blocked request
+    // performs no database, JWKS, grant hashing, or ciphertext work.
+    if (!(await store.ready())) return fail(config, request, 503, 'live_unavailable');
+    authority = { tokenHash: await sha256Hex(token), admittedOwners: () => deps.auth?.config.allowedUsers ?? [] };
     // Never send the raw capability into the limiter. The active token
     // hash is unique per share grant; this scopes the budget across IPs.
     // Do not charge invalid arbitrary tokens to a known share id: that
     // would let an unauthorized caller exhaust a legitimate grant's lane.
     if (deps.limiter && !(await deps.limiter.allow(kind, 'live-guest-grant:' + lane + ':' + authority.tokenHash))) return limited();
   } else {
-    if (header.startsWith('Live ')) return fail(config, request, 404, 'not_found');
-    const user = await signedIn(deps, request);
-    if (user instanceof Response) return user;
     const publish = request.method === 'PUT' && path.length === 1;
     const revoke = request.method === 'POST' && path.length === 2 && path[1] === 'revoke';
     const pollingHead = headRead && url.search === '?poll=1';
     const kind = pollingHead || contentRead ? 'read' : publish ? 'upload' : 'account';
     const lane = pollingHead ? 'head': headRead ? 'inspect' : contentRead ? 'content' : publish ? 'publish' : revoke ? 'revoke' : 'control';
+    if (deps.limiter && !(await deps.limiter.allow(kind, 'live-owner-ingress:' + lane + ':' + clientKey(request)))) return limited();
+    if (!(await store.ready())) return fail(config, request, 503, 'live_unavailable');
+    if (header.startsWith('Live ')) return fail(config, request, 404, 'not_found');
+    const user = await signedIn(deps, request);
+    if (user instanceof Response) return user;
     if (deps.limiter && !(await deps.limiter.allow(kind, 'live-owner:' + lane + ':' + user.userId))) return limited();
     authority = { owner: user.userId };
   }

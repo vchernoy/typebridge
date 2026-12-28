@@ -1,0 +1,17 @@
+.live-owner-panel {
+  position: fixed;
+  inset: 5rem 1rem auto auto;
+  z-index: 100;
+  max-width: min(44rem, 90vw);
+  max-height: 72vh;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid;
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+}
+
+.live-owner-panel[hidden] {
+  display: none;
+}

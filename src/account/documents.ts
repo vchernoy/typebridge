@@ -47,7 +47,7 @@ export type SaveResult =
  * the account returned older than this device saw it, or after this device deleted it.
  */
 export type ListResult =
-  | { ok: true; keyId: string; docs: { id: string; title: string; revision: number; updatedAt: number; size: number; stale?: Stale }[]; usedBytes: number; quotaBytes: number | null }
+  | { ok: true; keyId: string; docs: { id: string; title: string; revision: number; updatedAt: number; size: number; stale?: Stale }[]; usedBytes: number; quotaBytes: number | null; liveShareAvailable?: true }
   | { ok: false; reason: 'locked' | 'rate_limited' | 'failed' };
 
 /** `keyId` names the account the document came from; pass it back to `link`. `stale` as in a list: ask before using it. */

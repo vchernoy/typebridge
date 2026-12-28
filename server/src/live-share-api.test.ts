@@ -3,7 +3,7 @@ import worker, { LIVE_CLEANUP_BATCH, LIVE_CLEANUP_ROUNDS, type Env } from './wor
 import type { D1Like } from './store';
 import { randomBytes } from 'node:crypto';
 import { accountTestServer, TEST_LIVE_INCARNATION, TEST_API, testToken } from './test-account-server';
-import { sha256Hex } from './api';
+import { handle, sha256Hex } from './api';
 import { VERSIONS_MAX, VERSIONS_MAX_BYTES, versionsToDrop } from '../../src/editor/version-policy';
 import { LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_REVISION, LIVE_MAX_UPLOAD_CLAIMS, LIVE_SWEEP_RETRY_MS, LiveShareStore } from './live-share-store';
 
@@ -56,6 +56,58 @@ function deferred() {
 }
 
 describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
+  test('cross-origin API permits only the deployed site Origin, never credentials', async () => {
+    const f = await fixture(), a = await f.create();
+    const target = TEST_API + a.path;
+    // Invoke the real handler directly: accountTestServer.fetch normalizes Origin.
+    const preflight = await handle(new Request(target, { method: 'OPTIONS', headers: {
+      Origin: 'https://typebridge.net', 'Access-Control-Request-Method': 'PUT',
+      'Access-Control-Request-Headers': 'authorization,content-type',
+    } }), f.deps);
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('https://typebridge.net');
+    expect(preflight.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+    const good = await handle(new Request(target, { headers: { Origin: 'https://typebridge.net', Authorization: a.auth } }), f.deps);
+    expect(good.status).toBe(200);
+    expect(good.headers.get('Vary')).toBe('Origin');
+    expect(good.headers.get('Cache-Control')).toBe('no-store');
+    expect(good.headers.get('Access-Control-Allow-Origin')).toBe('https://typebridge.net');
+    for (const origin of ['https://evil.example', 'null', 'https://api.typebridge.net']) {
+      const denied = await handle(new Request(target, { headers: { Origin: origin, Authorization: a.auth } }), f.deps);
+      expect(denied.status).toBe(403);
+      expect(denied.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    }
+  });
+
+  test('existing invitation membership gates guest reads and the final upload CAS; explicit revoked grants stay closed on readmission', async () => {
+    const f = await fixture(), a = await f.create();
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(200);
+    const prior = f.deps.auth!.config.allowedUsers.slice();
+    // Emulate a configuration change while an already accepted upload is held.
+    const entered = deferred(), resume = deferred();
+    const originalPut = f.r2.put.bind(f.r2);
+    f.r2.put = async (key, value) => { entered.resolve(); await resume.promise; await originalPut(key, value); };
+    const stalled = f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    await entered.promise;
+    f.deps.auth!.config.allowedUsers = prior.filter(user => user !== 'user_a');
+    resume.resolve();
+    expect((await stalled).status).not.toBe(200);
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path, 'GET', f.owner)).status).toBe(403);
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() })).status).toBe(404);
+    f.deps.auth!.config.allowedUsers = [];
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect(f.d1.db.prepare('SELECT revision FROM live_share_docs WHERE id=?').get(a.doc)).toEqual({ revision: 1 });
+    // Readmission is an operator action: durably close all old grants while
+    // the account is excluded and old Worker traffic has been drained.
+    f.d1.db.prepare('UPDATE live_share_docs SET token_hash=NULL,role=NULL,expires_at=NULL WHERE owner_id=? AND token_hash IS NOT NULL').run('user_a');
+    f.deps.auth!.config.allowedUsers = prior;
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path, 'GET', f.owner)).status).toBe(200);
+  });
+
   test('feature off by default; same-origin, authentication, owner identity, and separate private data', async () => {
     const disabled = await fixture(false);
     expect((await disabled.request('/live/' + ID(), 'GET', disabled.owner)).status).toBe(404);
@@ -132,7 +184,8 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     const limiterCalls: string[] = [];
     f.deps.limiter = { allow: async (_kind,key) => { limiterCalls.push(key); return true; } };
     for(const [path,method,auth,body] of attempts) expect(await f.request(path,method,auth,body)).toMatchObject({ status:503, body:{error:'live_unavailable'} });
-    expect(limiterCalls).toEqual([]); // pre-auth/rate guard
+    expect(limiterCalls).toHaveLength(attempts.length);
+    expect(limiterCalls.every(key => key.startsWith('live-guest-ip:') || key.startsWith('live-owner-ingress:'))).toBe(true); // preauth only; no grant or owner work
     expect((await f.request(a.path, 'GET', 'garbage')).status).toBe(503);
     const saveBack = { wrappedKey: wrap(), sealedTitle: wrap(), content: cipher(),
       liveSaveBack: { id:a.doc,...fields(head),grantPresent:true,fingerprint:f.original.fingerprint } };
@@ -690,7 +743,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect((await f.request(a.path, 'GET', a.auth, undefined, { 'CF-Connecting-IP': '192.0.2.1' })).status).toBe(429);
     expect((await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() }, { 'CF-Connecting-IP': '192.0.2.1' })).status).toBe(429);
     expect((await f.request(a.path, 'GET', f.owner)).status).toBe(429);
-    expect(seen).toEqual([['live-head', 'live-guest-ip:head:192.0.2.1'], ['upload', 'live-guest-ip:other:192.0.2.1'], ['account', 'live-owner:inspect:user_a']]);
+    expect(seen).toEqual([['live-head', 'live-guest-ip:head:192.0.2.1'], ['upload', 'live-guest-ip:other:192.0.2.1'], ['account', 'live-owner-ingress:inspect:unknown']]);
   });
 
   test('per-minute live lanes isolate owner inspection/revoke and bound one grant across IPs', async () => {
@@ -807,5 +860,71 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     for (let i = 1; i < LIVE_MAX_DOCUMENTS; i++) await f.create();
     expect((await f.request('/live/' + ID(), 'POST', f.owner, data)).status).toBe(409);
     expect(f.liveObjects()).toBe(LIVE_MAX_DOCUMENTS);
+  });
+});
+
+describe('live ingress and original lifecycle', () => {
+  test('blocked ingress performs no D1 readiness or authenticated grant work', async () => {
+    const f = await fixture(), a = await f.create();
+    const store = f.deps.liveShare!;
+    const oldReady = store.ready.bind(store);
+    let readyCalls = 0;
+    store.ready = async () => { readyCalls++; return oldReady(); };
+    f.deps.limiter = { allow: async () => false };
+    for (const auth of [a.auth, f.owner, 'Live invalid', 'garbage']) {
+      const result = await f.request(a.path, 'GET', auth);
+      expect(result.status).toBe(429);
+      expect(result.headers.get('Retry-After')).toBe('60');
+    }
+    expect(readyCalls).toBe(0);
+    f.deps.limiter = undefined;
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(200);
+    expect(readyCalls).toBe(1);
+    f.d1.db.exec('DROP TRIGGER live_share_archive_on_original_delete');
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(503);
+    expect((await f.request('/account/docs', 'GET', f.owner)).body).not.toHaveProperty('liveShareAvailable');
+  });
+
+  test('original deletion archives all its copies and defeats delayed CAS, reissue and Save Back even if original is restored', async () => {
+    const f = await fixture(), a = await f.create(), b = await f.create();
+    const originalPath = '/account/docs/' + f.original.id;
+    expect((await f.request(originalPath, 'GET', f.owner)).status).toBe(200);
+    const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    expect(saved.status).toBe(200);
+    const h = saved.body as Head;
+    // A stale DELETE must not revoke copies.
+    const deleteAt = (revision: number) => f.fetch(TEST_API + originalPath + '?revision=' + revision + '&key=' + KEY_ID, { method: 'DELETE', headers: { Authorization: f.owner } });
+    expect((await deleteAt(2)).status).toBe(409);
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(200);
+    const arrived = deferred(), release = deferred(), originalPut = f.r2.put.bind(f.r2);
+    f.r2.put = async (key, bytes) => { if (key.startsWith('live/' + a.doc + '/')) { arrived.resolve(); await release.promise; } await originalPut(key, bytes); };
+    const stalled = f.request(a.path, 'PUT', a.auth, { ...fields(h), ...next() });
+    await arrived.promise;
+    // The database trigger remains in force even during a frontend/Worker kill switch.
+    const store = f.deps.liveShare; f.deps.liveShare = undefined;
+    expect((await deleteAt(1)).status).toBe(204);
+    f.deps.liveShare = store;
+    release.resolve();
+    expect((await stalled).status).toBe(404); // The revoked guest is no longer authorized to see a conflict.
+    f.r2.put = originalPut;
+    for (const copy of [a,b]) {
+      expect((await f.request(copy.path, 'GET', copy.auth)).status).toBe(404);
+      expect((await f.request(copy.path, 'GET', f.owner)).body).toMatchObject({ originalDeleted:true, grantPresent:false, role:null, expiresAt:null });
+    }
+    expect((await f.request(a.path + '/history', 'GET', f.owner)).body.versions).toHaveLength(1);
+    expect((await f.request(a.path + '/history?' + params(a.head), 'GET', f.owner)).body.content).toEqual(a.encrypted.content);
+    expect((await f.request('/live/by-original/' + f.original.id, 'GET', f.owner)).body.copies).toEqual(expect.arrayContaining([expect.objectContaining({ id:a.doc, originalDeleted:true }), expect.objectContaining({ id:b.doc, originalDeleted:true })]));
+    // Ordinary recreation intentionally works; it never unarchives the old copies.
+    expect((await f.request(originalPath + '?base=1&key=' + KEY_ID, 'PUT', f.owner, { wrappedKey:wrap(), sealedTitle:wrap(), content:cipher() })).status).toBe(200);
+    const revived = await f.request(originalPath, 'GET', f.owner);
+    expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(h), ...(await f.grant()).value, ...next() })).status).toBe(409);
+    expect((await f.request(a.path, 'PUT', f.owner, { ...fields(h), ...next() })).status).toBe(409);
+    expect((await f.request(originalPath + '?base=2&key=' + KEY_ID + '&keepDeleted=1', 'PUT', f.owner, { wrappedKey:wrap(), sealedTitle:wrap(), content:cipher(),
+      liveSaveBack: { id:a.doc,...fields(h),grantPresent:false,fingerprint:revived.body.fingerprint } })).status).toBe(409);
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect(() => f.d1.db.prepare('UPDATE live_share_docs SET original_deleted=0 WHERE id=?').run(a.doc)).toThrow();
+    expect((await f.request(originalPath, 'GET', f.owner)).body.revision).toBe(2);
+    const fresh = await f.request('/live/' + ID(), 'POST', f.owner, { generation:ID(), original:{id:f.original.id,revision:2,fingerprint:revived.body.fingerprint}, ...(await f.grant()).value, ...next() });
+    expect(fresh.status).toBe(201);
   });
 });

@@ -1,7 +1,7 @@
 import { sealLiveDocument } from '../account/keys';
 import { liveTestLocation } from '../account/live-share-test-location';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { accountTestServer, TEST_LIVE_INCARNATION, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
+import { accountTestServer, TEST_LIVE_INCARNATION, TEST_API, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
 import { LiveShareStore } from '../../server/src/live-share-store';
 import { Account } from '../account/account';
 import type { SignInProvider } from '../account/sign-in';
@@ -82,7 +82,7 @@ async function fixture() {
       return token;
     },
   };
-  const account = new Account(signIn, TEST_ORIGIN + '/api/v1', async (url, init) => {
+  const account = new Account(signIn, TEST_API, async (url, init) => {
     const req = new Request(url, init); requests.push(req.clone());
     const response = await server.fetch(url, init);
     const reply = holdReply;
@@ -579,7 +579,7 @@ describe('owner discovery on exact original, authenticated pagination and accoun
     const second = await listOwnedLiveCopies(f.account, f.originalId, first.next!);
     expect(second.copies.map(copy => copy.id)).toEqual(expected.slice(16)); expect(second.next).toBeNull();
     expect((await listOwnedLiveCopies(f.account, otherOriginal)).copies.map(copy => copy.id)).toEqual([unrelated]);
-    const path = TEST_ORIGIN + '/api/v1/live/by-original/' + f.originalId;
+    const path = TEST_API + '/live/by-original/' + f.originalId;
     const foreignToken = await testToken('user_b', NOW);
     const foreignResponse = await f.server.fetch(path, { headers: { Authorization: 'Bearer ' + foreignToken } });
     const body = await foreignResponse.json() as { copies: { id: string }[] };
@@ -597,7 +597,7 @@ describe('owner discovery on exact original, authenticated pagination and accoun
     expect(f.dom.button('Next page').disabled).toBe(true);
     await f.click('Refresh / first page', 'Select a working copy');
     expect(choose(f, expected[0]!).children.map(n => n.value)).toEqual(['', ...expected.slice(0, 16)]);
-    f.server.deps.limiter = { allow: async (kind, who) => { expect(kind).toBe('account'); expect(who).toBe('live-owner:control:user_a'); return false; } };
+    f.server.deps.limiter = { allow: async (kind, who) => { expect(kind).toBe('account'); if (who === 'live-owner-ingress:control:unknown') return true; expect(who).toBe('live-owner:control:user_a'); return false; } };
     await expect(listOwnedLiveCopies(f.account, f.originalId)).rejects.toMatchObject({ status: 429 });
     f.life.abort();
   });
