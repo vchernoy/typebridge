@@ -14,6 +14,9 @@ import { AccountClient } from '../account/client';
 import { generateKey, openLiveDocument, sealLiveDocument, wrapLiveKey } from '../account/keys';
 import { openStoredDocument, saveDocument, setUpAccount } from '../account/session';
 import type { AccountDocumentContent } from '../account/documents';
+import { openRecipientLiveHost, openOwnerLiveHost } from './live-document-host';
+import { createOwnedLiveShare, revokeOwnedLiveShare } from '../account/live-share-owner';
+import { readConfirmedOriginal, readOwnedLiveRevision } from '../account/live-share-document';
 import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
 
 vi.mock('../editor/indexeddb', async importOriginal => {
@@ -72,15 +75,15 @@ beforeEach(() => {
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.mocked(commitOrCreateConflictCopy).mockReset(); });
 
-function setup(mode: 'edit' | 'view' = 'edit') {
+function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, draftId = 'ordinary-local-draft') {
   const workspace = createSinglePaneWorkspace({ root: fakeElement(), paneSurface: fakeElement() });
   const state = createEditorState();
-  state.active = { id: 'ordinary-local-draft', revision: 1, updatedAt: 1, ...initial.content, find: 'local search', replace: 'local replacement' };
+  state.active = { id: draftId, revision: 1, updatedAt: 1, ...seed.content, find: 'local search', replace: 'local replacement' };
   state.db = {} as IDBDatabase;
   state.ownership = { documentId: state.active.id, writeFence: async () => ({ instanceId: 'local', fence: 1 }), release: async () => undefined } as never;
   workspace.setDocumentId(state.active.id);
   const local = { allowed: true, visible: true, publish: true, mayEdit: true, suppress: false, private: false };
-  const field = new SyntheticField(initial.content.text), title = new SyntheticField(initial.content.title);
+  const field = new SyntheticField(seed.content.text), title = new SyntheticField(seed.content.title);
   // The actual ordinary Editor captures Undo deltas through its normal input events.
   const editor = new Editor(field as unknown as HTMLTextAreaElement), titleEditor = new Editor(title as unknown as HTMLInputElement);
   const snapshot = (): StoredDraft => ({ ...state.active, text: field.value, title: title.value,
@@ -117,7 +120,7 @@ function setup(mode: 'edit' | 'view' = 'edit') {
   const surface = createLiveEditorSurface({ editor, titleEditor, snapshot,
     setFormat: format => { state.active.format = format; },
     withoutEditTracking: apply => { local.suppress = true; try { apply(); } finally { local.suppress = false; } }, afterBaseline });
-  let remote = structuredClone(initial);
+  let remote = structuredClone(seed);
   const read = vi.fn<LiveDocumentStore['read']>(async () => ({ kind: 'snapshot', snapshot: structuredClone(remote) }));
   const commit = vi.fn<LiveDocumentStore['commit']>(async (base, content) => {
     if (base.commitId !== remote.identity.commitId) return { kind: 'conflict' };
@@ -127,12 +130,13 @@ function setup(mode: 'edit' | 'view' = 'edit') {
   const recovered: StoredDraft[] = [];
   const recoverCopy = vi.fn(async (copy: StoredDraft) => { recovered.push(structuredClone(copy)); return true; });
   const notify = vi.fn();
-  const session = createLiveDocumentSession({ workspace, editor: surface, ordinarySaver: saver,
-    store: { read, commit }, initial: structuredClone(initial), mode,
-    allowed: () => local.allowed, mayEditLocal: () => local.mayEdit, mayPublish: () => local.publish, visible: () => local.visible, recoverCopy, status: notify });
+  const host = { workspace, editor: surface, ordinarySaver: saver,
+    allowed: () => local.allowed, mayEditLocal: () => local.mayEdit,
+    mayPublish: () => local.publish, visible: () => local.visible, recoverCopy, status: notify, detach: vi.fn() };
+  const session = createLiveDocumentSession({ ...host, store: { read, commit }, initial: structuredClone(seed), mode });
   const type = (text: string) => editor.replaceRange(0, field.value.length, text);
   return { workspace, state, local, editor, titleEditor, field, title, snapshot, saver, journalEdit, append, savedCopies, read, commit,
-    recoverCopy, recovered, notify, afterBaseline, session, type, remote: (next: LiveSnapshot) => { remote = next; } };
+    recoverCopy, recovered, notify, afterBaseline, host, session, type, remote: (next: LiveSnapshot) => { remote = next; } };
 }
 
 describe('ordinary live editor session seam (synthetic fields, actual Editor/Workspace/Saver)', () => {
@@ -433,5 +437,122 @@ describe('synthetic two windows connected through actual encrypted Worker API', 
       content: { text: initial.content.text, format: initial.content.format } });
     const history = await client.liveOwnerHistory(initial.identity.id) as { versions: { revision: number }[] };
     expect(history.versions.map(v => v.revision)).toEqual([1]);
+  });
+});
+
+describe('disabled actual shared-host mounting seam', () => {
+  it('owner and anonymous independently opened host sessions use real encrypted transports, ordinary editor/saver, and explicit revoke recovery', async () => {
+    const now = 1_700_000_000_000, server = accountTestServer({ now });
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    const token = await testToken('user_a', now), origin = 'https://typebridge.net';
+    const client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
+    const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked };
+    const originalId = ID(90);
+    await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
+    const original = await readConfirmedOriginal(owner, originalId);
+    const made = await createOwnedLiveShare(owner, original, '/editor.html', 'edit', now + 60_000);
+    expect(made.kind).toBe('shared');
+    if (made.kind !== 'shared') throw new Error('Create did not succeed');
+    const ownerLife = new AbortController(), viewLife = new AbortController(), editLife = new AbortController();
+    let editor!: ReturnType<typeof setup>, rendered!: ReturnType<typeof setup>, guest!: ReturnType<typeof setup>;
+    const own = await openOwnerLiveHost(owner, made.identity, { enabled: () => true, requestedMode: 'edit', signal: ownerLife.signal,
+      mountOrdinary: async seed => { editor = setup(seed.mode, seed.snapshot, seed.draft.id); return editor.host; } });
+    expect(own.kind).toBe('mounted');
+    if (own.kind !== 'mounted') throw new Error('Owner did not mount');
+    const viewScrub = vi.fn(), editScrub = vi.fn();
+    const view = await openRecipientLiveHost({ enabled: () => true, requestedMode: 'view', signal: viewLife.signal,
+      location: new URL(made.href, origin), history: { replaceState: viewScrub }, fetchImpl: async (url, init) => {
+        expect(viewScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1'); return server.fetch(url, init);
+      },
+      mountOrdinary: async seed => { rendered = setup(seed.mode, seed.snapshot, seed.draft.id); return rendered.host; } });
+    const anon = await openRecipientLiveHost({ enabled: () => true, requestedMode: 'edit', signal: editLife.signal,
+      location: new URL(made.href, origin), history: { replaceState: editScrub }, fetchImpl: async (url, init) => {
+        expect(editScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1'); return server.fetch(url, init);
+      },
+      mountOrdinary: async seed => { guest = setup(seed.mode, seed.snapshot, seed.draft.id); return guest.host; } });
+    expect(view.kind).toBe('mounted'); expect(anon.kind).toBe('mounted');
+    if (view.kind !== 'mounted' || anon.kind !== 'mounted') throw new Error('Recipients did not mount');
+    expect([own.mode, view.mode, anon.mode]).toEqual(['edit', 'view', 'edit']);
+    expect(new Set([editor.workspace.documentId(), rendered.workspace.documentId(), guest.workspace.documentId()]).size).toBe(3);
+    expect([editor.workspace.documentId(), rendered.workspace.documentId(), guest.workspace.documentId()]).not.toContain(originalId);
+    expect(rendered.field.readOnly).toBe(true);
+    expect(view.session.setMode('edit')).toBe(false);
+    editor.type('owner edit');
+    expect(await own.session.save()).toBe(true);
+    await vi.waitFor(async () => { await view.session.poll(); expect(rendered.field.value).toBe('owner edit'); });
+    await vi.waitFor(async () => { await anon.session.poll(); expect(guest.field.value).toBe('owner edit'); });
+    // A remote baseline was loaded through normal editor, not a native undo record.
+    expect(guest.editor.canUndo).toBe(false);
+    await guest.saver.persist(); // normal local mirror save, never a remote publish by itself
+    guest.type('anonymous edit');
+    expect(await anon.session.save()).toBe(true);
+    await vi.waitFor(async () => { await view.session.poll(); expect(rendered.field.value).toBe('anonymous edit'); });
+    await vi.waitFor(async () => { await own.session.poll(); expect(own.session.pending()?.content.text).toBe('anonymous edit'); });
+    expect(editor.field.value).toBe('owner edit'); // own saved undo remains available
+    expect(editor.editor.canUndo).toBe(true);
+    expect(await own.session.recoverAndAdopt()).toBe(true);
+    expect(editor.recovered[0]?.text).toBe('owner edit');
+    expect(editor.field.value).toBe('anonymous edit');
+
+    const reviewed = await readOwnedLiveRevision(owner, anon.session.base().identity);
+    guest.type('unsent before revoke');
+    expect((await revokeOwnedLiveShare(owner, reviewed)).kind).toBe('revoked');
+    await vi.waitFor(async () => { await anon.session.poll(); expect(guest.field.readOnly).toBe(true); });
+    expect(guest.field.value).toBe('unsent before revoke');
+    expect(await anon.session.save()).toBe(false);
+    expect(await anon.session.keepLocalCopy()).toBe(true);
+    expect(guest.recovered[0]).toMatchObject({ text: 'unsent before revoke', history: guest.editor.exportHistory() });
+    expect(await openStoredDocument(client, unlocked, originalId)).toMatchObject({ revision: 1, content: { text: initial.content.text } });
+    ownerLife.abort(); viewLife.abort(); editLife.abort();
+    expect(editor.host.detach).toHaveBeenCalledTimes(1);
+    expect(rendered.host.detach).toHaveBeenCalledTimes(1);
+    expect(guest.host.detach).toHaveBeenCalledTimes(1);
+  });
+
+  it('a View grant cannot mount writable, and a host that conflicts with the new mirror identity is rejected without replacing its text', async () => {
+    const now = 1_700_000_000_000, server = accountTestServer({ now });
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    const origin = 'https://typebridge.net', token = await testToken('user_a', now);
+    const client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
+    const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked }, originalId = ID(91);
+    await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
+    const made = await createOwnedLiveShare(owner, await readConfirmedOriginal(owner, originalId), '/editor.html', 'view', now + 60_000);
+    if (made.kind !== 'shared') throw new Error('Create did not succeed');
+    const life = new AbortController(), history = { replaceState: vi.fn() };
+    let mounted!: ReturnType<typeof setup>;
+    const options = { enabled: () => true, requestedMode: 'edit' as const, signal: life.signal, history,
+      location: new URL(made.href, origin), fetchImpl: server.fetch };
+    const view = await openRecipientLiveHost({ ...options, mountOrdinary: async seed => {
+      expect(seed.mode).toBe('view');
+      mounted = setup(seed.mode, seed.snapshot, seed.draft.id); return mounted.host;
+    } });
+    expect(view.kind).toBe('mounted');
+    if (view.kind !== 'mounted') throw new Error('View did not mount');
+    expect(view.session.setMode('edit')).toBe(false);
+    expect(mounted.field.readOnly).toBe(true);
+    life.abort();
+
+    const conflicting = setup('edit');
+    conflicting.type('existing unsaved ordinary document');
+    const wrong = await openRecipientLiveHost({ ...options, signal: new AbortController().signal,
+      mountOrdinary: async () => conflicting.host });
+    expect(wrong).toEqual({ kind: 'editor_conflict' });
+    expect(conflicting.field.value).toBe('existing unsaved ordinary document');
+    expect(conflicting.host.detach).toHaveBeenCalledTimes(1);
+  });
+
+  it('ordinary/invalid/disabled boot never fetches or mounts a writable ordinary host', async () => {
+    const origin = 'https://typebridge.net', fetchImpl = vi.fn(), mountOrdinary = vi.fn();
+    const history = { replaceState: vi.fn() }, life = new AbortController();
+    const options = { requestedMode: 'edit' as const, enabled: () => false, signal: life.signal, history, fetchImpl, mountOrdinary };
+    expect(await openRecipientLiveHost({ ...options, location: new URL('/editor.html', origin) })).toEqual({ kind: 'ordinary' });
+    expect(await openRecipientLiveHost({ ...options, location: new URL('/editor.html?live=1#live=bad', origin) })).toEqual({ kind: 'invalid' });
+    expect(await openRecipientLiveHost({ ...options, location: new URL('/editor.html?live=1', origin) })).toEqual({ kind: 'missing' });
+    const key = await generateKey();
+    const { liveShareHref, newLiveToken } = await import('../account/live-share-link');
+    const valid = await liveShareHref('/editor.html', initial.identity, newLiveToken(), key);
+    expect(await openRecipientLiveHost({ ...options, location: new URL(valid, origin) })).toEqual({ kind: 'disabled' });
+    expect(await openRecipientLiveHost({ ...options, enabled: () => true, location: new URL(valid, origin), history: { replaceState: () => { throw new Error('blocked'); } } })).toEqual({ kind: 'scrub_failed' });
+    expect(fetchImpl).not.toHaveBeenCalled(); expect(mountOrdinary).not.toHaveBeenCalled();
   });
 });

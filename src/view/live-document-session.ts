@@ -227,13 +227,24 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     finally { if (pollController === controller) pollController = undefined; recovering = false; }
   }
 
+  /** Explicit recovery from an invalid/revoked/offline link too. No remote
+   * authorization or traffic is needed to preserve already downloaded content.
+   * Does not discard or modify the represented ordinary document. */
+  async function keepLocalCopy(): Promise<boolean> {
+    if (!represented() || !deps.allowed() || deps.editor.snapshot().private || !deps.visible() || writeController || recovering || busy()) return false;
+    pollController?.abort(); recovering = true;
+    try { return await deps.recoverCopy(structuredClone(deps.editor.snapshot())); }
+    catch { return false; }
+    finally { recovering = false; }
+  }
+
   function tick() {
     if (!polling || !represented()) return;
     void poll().finally(() => { if (polling && represented()) timer = setTimeout(tick, LIVE_POLL_MS); });
   }
   updateAccess();
   return {
-    poll, save, recoverAndAdopt, remoteDirty,
+    poll, save, recoverAndAdopt, keepLocalCopy, remoteDirty,
     base: () => snapshotCopy(base),
     pending: () => pending && snapshotCopy(pending),
     /** False means this session cannot switch; View-created hosts require a

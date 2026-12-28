@@ -126,6 +126,24 @@ describe('actual same-origin recipient transport via Worker/SQLite/R2', () => {
     expect(await two.read(signal())).toEqual({ kind: 'denied' });
   });
 
+  it('an old cancelled denial cannot erase a newer verified transport head', async () => {
+    const f = await fixture(), old = new AbortController();
+    let release!: (r: Response) => void;
+    const delayed = new Promise<Response>(resolve => { release = resolve; });
+    let first = true;
+    const fetcher: typeof fetch = (url, init) => {
+      if (first) { first = false; return delayed; }
+      return f.server.fetch(url, init);
+    };
+    const store = await createRecipientLiveStore(TEST_ORIGIN, consume(f.href).capability, fetcher);
+    const stale = store.read(old.signal);
+    expect(await store.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { identity: f.identity } });
+    old.abort();
+    release(new Response(JSON.stringify({ error: 'not_found' }), { status: 404 }));
+    expect(await stale).toEqual({ kind: 'unavailable' });
+    expect(await store.commit(f.identity, edited, signal())).toMatchObject({ kind: 'saved', identity: { revision: 2 } });
+  });
+
   it('pins generation/epoch and never starts a request for an aborted read', async () => {
     const f = await fixture();
     const altered = consume(f.href.replace(f.identity.generation, randomBytes(16).toString('hex')));

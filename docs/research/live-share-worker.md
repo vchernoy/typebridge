@@ -258,3 +258,29 @@ the same owner-only epoch key without needing the guest capability. A guest View
 grant still permits owner edits. A closed/reissued epoch ends the old live session;
 explicit owner history and Save Back remain separate. An ambiguous response does
 not mint another share, refresh a CAS automatically, or claim a save succeeded.
+
+### Disabled ordinary host mounting seam
+
+The new host boot function consumes the incoming fragment before creating any
+transport, refuses ordinary fallthrough on missing/malformed live links, and
+performs a real encrypted read before mounting. It mints a fresh ordinary draft
+identity with the normal new-draft allocator; the supplied ordinary host must
+represent exactly that separate mirror and its validated initial content. A View
+grant/request constructs a View Saver and cannot be promoted in place. This is
+a typed hookup tested through actual ordinary Editor/Workspace/Saver/change-writer
+plus actual local Worker/SQLite/R2 and the real new transport, not browser or
+production DOM mounting. An owner or anonymous Edit can publish, an independently
+opened Rendered/View mirror follows, and the owner's dirty/own-history conflict
+still requires explicit recovery before adopting a new baseline. Revocation
+protects unsent local text and permits explicit local recovery copy without
+remote traffic or any newly granted permission. Neither original Save Back nor
+share/revoke/reissue is triggered by polling or recovery. Stale/cancelled
+transport responses cannot mutate a newer cached transport head.
+
+Remaining release gates: actual early browser fragment consumption and no
+telemetry leaks; approved same-origin routing/proxy; real host mount/render,
+ownership, local durable recovery-copy UI and per-window lifecycle;
+conditional polling/rate-limit budget; external restore epoch fencing and
+definitive cleanup/revision-cap handling; cross-browser end-to-end and
+independent security review. No production entry point/route, deployment or
+hosted CI is added.

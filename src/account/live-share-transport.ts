@@ -45,7 +45,7 @@ export function parseActiveLiveHead(value: unknown): Head | undefined {
 export async function createRecipientLiveStore(origin: string, capability: LiveLinkCapability, fetchImpl: typeof fetch = fetch): Promise<LiveDocumentStore> {
   const endpoint = trustedLiveOrigin(origin) + '/api/v1/live/' + capability.identity.id;
   const key = await capability.importKey();
-  let head: Head | undefined;
+  let head: Head | undefined, sequence = 0;
   const fetchLive = async (method: 'GET' | 'PUT', path: string, signal: AbortSignal, body?: unknown) => {
     if (signal.aborted) throw new Error('Live request cancelled');
     return fetchImpl(endpoint + path, { method, signal, headers: { Authorization: capability.authorization(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -53,20 +53,26 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
   };
   const denied = () => { head = undefined; return { kind: 'denied' as const }; };
   async function read(signal: AbortSignal): Promise<LiveRead> {
+    const seq = ++sequence, currentRequest = () => seq === sequence && !signal.aborted;
     try {
       const r = await fetchLive('GET', '', signal);
+      if (!currentRequest()) return { kind: 'unavailable' };
       if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 410) return denied();
       if (!r.ok || signal.aborted) return { kind: 'unavailable' };
       const latest = parseActiveLiveHead(await readLiveJson(r));
+      if (!currentRequest()) return { kind: 'unavailable' };
       if (!latest || !sameLiveCopy(capability.identity, latest.identity)) return denied();
       if (head && (latest.identity.revision < head.identity.revision ||
           (latest.identity.revision === head.identity.revision && !sameLiveIdentity(latest.identity, head.identity)))) return denied();
       const exact = await fetchLive('GET', '/content?' + liveBaseQuery(latest.identity), signal);
+      if (!currentRequest()) return { kind: 'unavailable' };
       if (exact.status === 401 || exact.status === 403 || exact.status === 404 || exact.status === 410) return denied();
       if (!exact.ok || signal.aborted) return { kind: 'unavailable' }; // including 409: poll again later
       const payload = liveRecord(await readLiveJson(exact)), current = parseActiveLiveHead(payload?.head), envelope = parseLiveEnvelope(payload?.content);
+      if (!currentRequest()) return { kind: 'unavailable' };
       if (!current || !sameLiveIdentity(latest.identity, current.identity) || current.role !== latest.role || !envelope) return denied();
       const content = parseLiveContent(await openLiveDocument(key, current.identity, envelope));
+      if (!currentRequest()) return { kind: 'unavailable' };
       if (!content) return denied();
       if (signal.aborted) return { kind: 'unavailable' };
       head = current;
@@ -74,6 +80,7 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
     } catch { return { kind: 'unavailable' }; }
   }
   async function commit(base: LiveIdentity, value: unknown, signal: AbortSignal): Promise<LiveCommit> {
+    const seq = ++sequence, currentRequest = () => seq === sequence && !signal.aborted;
     try {
       const copy = parseLiveIdentity(base), content = parseLiveContent(value);
       if (!copy || !content || !sameLiveCopy(capability.identity, copy)) return { kind: 'conflict' };
@@ -82,13 +89,15 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       if (signal.aborted) return { kind: 'unavailable' };
       const identity = { ...copy, revision: copy.revision + 1, commitId: newLiveId() };
       const envelope = await sealLiveDocument(key, identity, content);
-      if (!parseLiveEnvelope(envelope)) return { kind: 'unavailable' };
+      if (!currentRequest() || !parseLiveEnvelope(envelope)) return { kind: 'unavailable' };
       const { generation, revision, commitId, epoch } = copy;
       const r = await fetchLive('PUT', '', signal, { generation, revision, commitId, epoch, nextCommitId: identity.commitId, content: envelope });
+      if (!currentRequest()) return { kind: 'unavailable' };
       if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 410) return denied();
       if (r.status === 409) return { kind: 'conflict' };
       if (!r.ok || signal.aborted) return { kind: 'unavailable' };
       const ack = parseActiveLiveHead(await readLiveJson(r));
+      if (!currentRequest()) return { kind: 'unavailable' };
       if (!ack || !sameLiveIdentity(ack.identity, identity) || ack.role !== 'edit') return denied();
       if (signal.aborted) return { kind: 'unavailable' };
       head = ack;

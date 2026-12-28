@@ -1,0 +1,90 @@
+/** Disabled boot/host seam. The ordinary editor host supplies its EXISTING
+ * Workspace, Editor surface, Saver, copy and policy callbacks. This selects the
+ * correct fresh View/writable host only *after* a validated encrypted read.
+ * No production entry point imports this yet; browser boot, renderer, ownership
+ * and recovery UI still need explicit integration/acceptance. */
+import { consumeLiveLink, type LiveLinkIdentity } from '../account/live-share-link';
+import { createRecipientLiveStore } from '../account/live-share-transport';
+import { createOwnerLiveStore } from '../account/live-share-owner';
+import type { OwnerAccount } from '../account/live-share-document';
+import { newDraft } from '../editor/drafts';
+import type { StoredDraft } from '../editor/indexeddb';
+import { createLiveDocumentSession, liveContent, type LiveDocumentStore, type LiveMode, type LiveSessionDeps, type LiveSnapshot } from './live-document-session';
+
+type OrdinaryHost = Omit<LiveSessionDeps, 'store' | 'initial' | 'mode'> & {
+  /** Detach only live hookup. The ordinary host owns local preservation/close. */
+  detach(): void;
+};
+interface HostOptions {
+  enabled: () => boolean;
+  requestedMode: LiveMode;
+  signal: AbortSignal;
+  /** Must construct the real ordinary host/mirror for this mode, not repurpose
+   * a View Saver or silently replace preexisting dirty local data. */
+  mountOrdinary: (seed: { snapshot: LiveSnapshot; mode: LiveMode; draft: StoredDraft }) => Promise<OrdinaryHost>;
+}
+export type LiveHostResult =
+  { kind: 'mounted'; mode: LiveMode; session: ReturnType<typeof createLiveDocumentSession>; detach: () => void }
+  | { kind: 'ordinary' | 'invalid' | 'missing' | 'scrub_failed' | 'disabled' | 'denied' | 'unavailable' | 'editor_conflict' };
+
+async function mountStore(store: LiveDocumentStore, options: HostOptions): Promise<LiveHostResult> {
+  if (!options.enabled() || options.signal.aborted) return { kind: 'disabled' };
+  let host: OrdinaryHost | undefined;
+  const detachHost = () => { try { host?.detach(); } catch { /* Host retains its ordinary recovery policy. */ } };
+  try {
+    const first = await store.read(options.signal);
+    if (!options.enabled() || options.signal.aborted) return { kind: 'disabled' };
+    if (first.kind !== 'snapshot') return { kind: first.kind };
+    const initial = structuredClone(first.snapshot);
+    const mode = options.requestedMode === 'edit' && initial.role === 'edit' ? 'edit' : 'view';
+    // Mint a separate ordinary document identity before mounting. A normal
+    // existing local document (especially the private original) cannot be reused.
+    const draft: StoredDraft = { ...newDraft(initial.content.text, initial.content.title), format: initial.content.format, revision: 0 };
+    host = await options.mountOrdinary({ snapshot: structuredClone(initial), mode, draft: structuredClone(draft) });
+    if (!options.enabled() || options.signal.aborted) { detachHost(); return { kind: 'disabled' }; }
+    const shown = host.editor.snapshot(), content = liveContent(shown);
+    // Never overwrite another ordinary draft, or a previously recovered local edit,
+    // merely because a shared link was opened. Host can offer its ordinary copy flow.
+    if (host.workspace.documentId() !== draft.id || shown.id !== draft.id || shown.private ||
+        content.title !== initial.content.title || content.text !== initial.content.text || content.format !== initial.content.format) {
+      detachHost(); return { kind: 'editor_conflict' };
+    }
+    const ordinary = host;
+    const session = createLiveDocumentSession({ ...ordinary, store, initial, mode,
+      allowed: () => options.enabled() && !options.signal.aborted && ordinary.allowed() });
+    let detached = false;
+    const detach = () => {
+      if (detached) return;
+      detached = true; options.signal.removeEventListener('abort', detach); session.close(); detachHost();
+    };
+    options.signal.addEventListener('abort', detach, { once: true });
+    if (options.signal.aborted || !options.enabled()) { detach(); return { kind: 'disabled' }; }
+    session.start();
+    return { kind: 'mounted', mode, session, detach };
+  } catch {
+    detachHost();
+    return { kind: 'unavailable' };
+  }
+}
+
+/** Call before any network/bootstrap/telemetry that could inspect location. A
+ * malformed/missing live route cannot fall through to opening an ordinary doc. */
+export async function openRecipientLiveHost(options: HostOptions & {
+  location: Pick<Location, 'origin' | 'pathname' | 'search' | 'hash'>;
+  history: Pick<History, 'replaceState'>;
+  fetchImpl?: typeof fetch;
+}): Promise<LiveHostResult> {
+  const route = consumeLiveLink(options.location, options.history);
+  if (route.kind !== 'live') return { kind: route.kind };
+  if (!options.enabled() || options.signal.aborted) return { kind: 'disabled' };
+  try {
+    const store = await createRecipientLiveStore(options.location.origin, route.capability, options.fetchImpl);
+    return mountStore(store, options);
+  } catch { return { kind: 'unavailable' }; }
+}
+
+/** Owner host gets an authenticated identity from explicit owner selection,
+ * not the guest link or its key. History and Save Back are separate owner actions. */
+export async function openOwnerLiveHost(account: OwnerAccount, identity: LiveLinkIdentity, options: HostOptions): Promise<LiveHostResult> {
+  return mountStore(createOwnerLiveStore(account, identity), options);
+}

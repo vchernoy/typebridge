@@ -14,7 +14,7 @@ const EDITOR_PATH = /^\/(?:[A-Za-z0-9_-]+\/)*editor\.html$/;
 export interface LiveLinkIdentity { id: string; generation: string; epoch: number }
 
 /** Keep secrets in closure fields, so ordinary object enumeration/JSON cannot expose them. */
-export class LiveLinkCapability {
+class LiveLinkCapability {
   readonly identity: LiveLinkIdentity;
   #token: string;
   #key: Uint8Array<ArrayBuffer>;
@@ -28,6 +28,8 @@ export class LiveLinkCapability {
     return crypto.subtle.importKey('raw', this.#key, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
 }
+
+export type { LiveLinkCapability };
 
 type LocationParts = Pick<Location, 'pathname' | 'search' | 'hash'>;
 type HistoryReplace = Pick<History, 'replaceState'>;
