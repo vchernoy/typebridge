@@ -81,6 +81,8 @@ export function createLiveEditorSurface(deps: {
 type OrdinarySaver = { persist(): Promise<SaveResult>; inFlight(): Promise<SaveResult> | undefined };
 export type LiveSessionStatus = 'synced' | 'local-unsent' | 'remote-pending' | 'history-recovery' | 'conflict' | 'unavailable' | 'denied' | 'paused';
 export const LIVE_POLL_MS = 2_000;
+/** Extra coalescing after the ordinary Saver's local debounce. */
+export const LIVE_AUTOPUBLISH_MS = 400;
 
 export interface LiveSessionDeps {
   workspace: Workspace;
@@ -100,6 +102,8 @@ export interface LiveSessionDeps {
    * without switching the represented session. False on failure. */
   recoverCopy: (snapshot: StoredDraft) => Promise<boolean>;
   status: (value: LiveSessionStatus) => void;
+  /** Enabled only by a specifically consented writable live host. */
+  autoPublish?: boolean;
 }
 
 /** Local & remote revisions are separate. Remote ACK never clears the local saver dirty flag. */
@@ -114,6 +118,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   let closed = false, denied = false, reconcileBeforeSave = false;
   let pollController: AbortController | undefined, writeController: AbortController | undefined, recovering = false;
   let timer: ReturnType<typeof setTimeout> | undefined, polling = false;
+  let autoTimer: ReturnType<typeof setTimeout> | undefined, autoPending = false;
   const represented = () => !closed && workspace.documentId() === localId && workspace.sessionGeneration() === generation;
   const permitted = () => represented() && deps.allowed() && !deps.editor.snapshot().private && !denied;
   const writable = () => permitted() && mode === 'edit' && base.role === 'edit' && deps.mayEditLocal() && deps.mayPublish();
@@ -135,7 +140,35 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   const samePane = (started: ReturnType<typeof command>) => represented() && commandStillCurrent(started, command());
   const busy = () => !!deps.ordinarySaver.inFlight() || deps.editor.composing();
 
-  function rejectAccess() { denied = true; pending = undefined; updateAccess(); tell('denied'); }
+  function cancelAuto(): void { clearTimeout(autoTimer); autoTimer = undefined; }
+  function scheduleAuto(): void {
+    if (!deps.autoPublish || !autoPending || !represented()) return;
+    if (!remoteDirty()) { autoPending = false; cancelAuto(); return; }
+    // A timer is never permission to publish unsaved local text, a stale or
+    // ambiguous base, a conflicted local save, or a hidden/IME/frozen window.
+    if (autoTimer !== undefined || !writable() || !deps.visible() || workspace.dirty() ||
+        busy() || pending || reconcileBeforeSave || writeController || recovering) return;
+    autoTimer = setTimeout(() => {
+      autoTimer = undefined;
+      if (!autoPending || !writable() || !deps.visible() || workspace.dirty() || busy() ||
+          pending || reconcileBeforeSave || writeController || recovering || !remoteDirty()) return;
+      // Only the normal save path can issue CAS. No separate writer and no
+      // retry loop around an ambiguous or conflicting network response.
+      void save();
+    }, LIVE_AUTOPUBLISH_MS);
+  }
+
+  /** Invoked by the ordinary Saver only after a successful local commit and
+   * after its in-flight promise was cleared. Search/input-only changes are not
+   * remote dirty; failures/conflict-copy saves cancel automatic publication. */
+  function noteLocalSave(result: SaveResult): void {
+    if (!deps.autoPublish || !represented() || !writableHost) return;
+    if (!result.saved || result.conflict || workspace.dirty()) { autoPending = false; cancelAuto(); return; }
+    autoPending = remoteDirty();
+    cancelAuto(); scheduleAuto();
+  }
+
+  function rejectAccess() { cancelAuto(); autoPending = false; denied = true; pending = undefined; updateAccess(); tell('denied'); }
 
   function consider(snapshot: LiveSnapshot, started: ReturnType<typeof command>, recovered = false): void {
     if (!permitted() || !deps.visible() || !samePane(started)) return;
@@ -176,27 +209,27 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
       if (result.kind === 'unavailable') { tell('unavailable'); return; }
       consider(result.snapshot, started);
     } catch { if (!controller.signal.aborted && permitted() && samePane(started)) tell('unavailable'); }
-    finally { if (pollController === controller) pollController = undefined; }
+    finally { if (pollController === controller) pollController = undefined; scheduleAuto(); }
   }
 
   /** Host calls AFTER normal save lifecycle settles (never within its own promise), or explicit Save. Local preservation always
    * precedes remote upload. Conflicts/unknown ACK require an authoritative poll first. */
   async function save(): Promise<boolean> {
-    if (!writable() || writeController || recovering || deps.editor.composing()) return false;
+    if (!writable() || !deps.visible() || writeController || recovering || deps.editor.composing()) return false;
     if (pending || reconcileBeforeSave) { tell('conflict'); return false; }
     if (!remoteDirty()) return true;
-    pollController?.abort();
+    cancelAuto(); pollController?.abort();
     const controller = new AbortController(); writeController = controller;
     const started = command();
     try {
       const local = await deps.ordinarySaver.persist();
-      if (!writable() || controller.signal.aborted || !samePane(started) || !local.saved || local.conflict || workspace.dirty() || busy()) return false;
+      if (!writable() || !deps.visible() || controller.signal.aborted || !samePane(started) || !local.saved || local.conflict || workspace.dirty() || busy()) return false;
       if (pending || reconcileBeforeSave) { tell('conflict'); return false; }
       const frozen = currentContent(), expected = { ...base.identity };
       if (sameContent(frozen, base.content)) return true;
       reconcileBeforeSave = true;
       const response = await deps.store.commit(expected, frozen, controller.signal);
-      if (!writable() || controller.signal.aborted || !samePane(started) || !sameHead(base.identity, expected)) return false;
+      if (!writable() || !deps.visible() || controller.signal.aborted || !samePane(started) || !sameHead(base.identity, expected)) return false;
       if (response.kind === 'denied') { rejectAccess(); return false; }
       if (response.kind === 'conflict') { tell('conflict'); return false; }
       if (response.kind === 'unavailable') { tell('unavailable'); return false; }
@@ -205,7 +238,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
       base = { identity: { ...next }, role: base.role, content: { ...frozen } }; reconcileBeforeSave = false;
       tell(remoteDirty() ? 'local-unsent' : 'synced'); return true;
     } catch { if (!controller.signal.aborted && permitted() && samePane(started)) tell('unavailable'); return false; }
-    finally { if (writeController === controller) writeController = undefined; }
+    finally { if (writeController === controller) writeController = undefined; scheduleAuto(); }
   }
 
   /** Explicit user-approved copy preserves normal Undo/Redo and local fields before
@@ -245,7 +278,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   }
   updateAccess();
   return {
-    poll, save, recoverAndAdopt, keepLocalCopy, remoteDirty,
+    poll, save, noteLocalSave, recoverAndAdopt, keepLocalCopy, remoteDirty,
     base: () => snapshotCopy(base),
     pending: () => pending && snapshotCopy(pending),
     /** False means this session cannot switch; View-created hosts require a
@@ -253,17 +286,18 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     setMode(next: LiveMode): boolean {
       if (!represented() || (next === 'edit' && !writableHost)) return false;
       if (mode === next) return true;
-      mode = next; pollController?.abort(); writeController?.abort(); updateAccess();
+      mode = next; cancelAuto(); pollController?.abort(); writeController?.abort(); updateAccess();
+      if (mode === 'edit' && permitted() && deps.visible()) void poll();
       return true;
     },
     visibilityChanged(): void {
       if (!permitted() || !deps.visible()) pollController?.abort();
-      if (!writable()) writeController?.abort();
+      if (!writable() || !deps.visible()) { cancelAuto(); writeController?.abort(); }
       if (!permitted()) tell('paused');
       updateAccess();
       if (permitted() && deps.visible()) void poll();
     },
     start(): void { if (!polling && represented()) { polling = true; tick(); } },
-    close(): void { if (closed) return; closed = true; polling = false; clearTimeout(timer); pollController?.abort(); writeController?.abort(); deps.store.dispose?.(); },
+    close(): void { if (closed) return; closed = true; polling = false; clearTimeout(timer); cancelAuto(); autoPending = false; pollController?.abort(); writeController?.abort(); deps.store.dispose?.(); },
   };
 }

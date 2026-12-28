@@ -851,6 +851,7 @@ async function salvageOnOwn(documentId: string): Promise<void> {
 const versions = createVersionKeeper({ database: () => state.db, allowed: () => mayWrite() && keepHistory() });
 const saver = createSaver(state, statusLine, {
   viewMode, mayWrite, draftTitle, titleValue: currentDocumentTitle, workspace, writingPosition,
+  onSettled: result => liveSession?.noteLocalSave(result),
   snapshot: () => snapshot(),
   currentJournal: () => recovery.currentJournal(),
   suppressEditTracking: () => state.suppressEditTracking,
@@ -1626,7 +1627,7 @@ if (liveLease && liveSeed) {
         workspace, editor: mainSurface.surface, ordinarySaver: saver,
         allowed, mayEditLocal: mainSurface.mayEditLocal, mayPublish: () => mayWrite() && localAccess(),
         visible: () => document.visibilityState === 'visible', recoverCopy: recoverLocalCopy,
-        status: controls.status, detach,
+        status: controls.status, autoPublish: seed.mode === 'edit', detach,
         attachSession(session, closeSession) {
           liveSession = session;
           controls.attach(session, async () => {

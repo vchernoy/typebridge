@@ -5,7 +5,7 @@ import { createSinglePaneWorkspace } from './workspace';
 import { createChangeWriter } from './change-writer';
 import { createEditorState } from './editor-state';
 import type { StatusLine } from '../ui/status-line';
-import { createSaver } from './saver';
+import { createSaver, type SaveResult } from './saver';
 import { randomBytes } from 'node:crypto';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
 import { sha256Hex } from '../../server/src/api';
@@ -20,7 +20,7 @@ import { initializeLiveMirror } from './live-mirror-boot';
 import { createMainLiveSurface, editorHostTitle } from './live-main-surface';
 import { createOwnedLiveShare, revokeOwnedLiveShare } from '../account/live-share-owner';
 import { readConfirmedOriginal, readOwnedLiveRevision } from '../account/live-share-document';
-import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
+import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, LIVE_AUTOPUBLISH_MS, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
 
 vi.mock('../editor/indexeddb', async importOriginal => {
   const actual = await importOriginal<typeof import('../editor/indexeddb')>();
@@ -78,7 +78,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.mocked(commitOrCreateConflictCopy).mockReset(); });
 
-function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, draftId = 'ordinary-local-draft', mainHost = false) {
+function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, draftId = 'ordinary-local-draft', mainHost = false, autoPublish = false) {
   const workspace = createSinglePaneWorkspace({ root: fakeElement(), paneSurface: fakeElement() });
   const state = createEditorState();
   state.active = { id: draftId, revision: 1, updatedAt: 1, ...seed.content, find: 'local search', replace: 'local replacement' };
@@ -102,7 +102,9 @@ function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, dra
   });
   const status = { showSaving: vi.fn(), showSaveState: vi.fn(), kind: () => 'progress', riskText: () => '', setSaveStatus: vi.fn(),
     message: () => ({}), setRiskStatus: vi.fn(), updateStatus: vi.fn(), shouldAttachDraftListRefreshFailure: () => false } as unknown as StatusLine;
+  let notifyLocal: ((result: SaveResult) => void) | undefined;
   const saver = createSaver(state, status, {
+    onSettled: result => notifyLocal?.(result),
     viewMode: mode === 'view', mayWrite: () => local.publish && !local.private, draftTitle: title as unknown as HTMLInputElement,
     workspace, writingPosition: { save: () => undefined }, snapshot, currentJournal: () => undefined,
     suppressEditTracking: () => local.suppress, readOnlyNow: () => field.readOnly,
@@ -146,8 +148,10 @@ function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, dra
   const notify = vi.fn();
   const host = { workspace, editor: surface, ordinarySaver: saver,
     allowed: () => local.allowed, mayEditLocal: main?.mayEditLocal ?? (() => local.mayEdit),
-    mayPublish: () => local.publish, visible: () => local.visible, recoverCopy, status: notify, detach: vi.fn() };
+    mayPublish: () => local.publish, visible: () => local.visible, recoverCopy, status: notify, detach: vi.fn(), autoPublish,
+    attachSession: (next: ReturnType<typeof createLiveDocumentSession>) => { notifyLocal = next.noteLocalSave; } };
   const session = createLiveDocumentSession({ ...host, store: { read, commit }, initial: structuredClone(seed), mode });
+  if (!mainHost) notifyLocal = session.noteLocalSave;
   const type = (text: string) => editor.replaceRange(0, field.value.length, text);
   const setRendered = (rendered: boolean, activeSession: typeof session = session) => { local.rendered = rendered; applyOrdinaryAccess(); activeSession.visibilityChanged(); };
   return { setRendered, workspace, state, local, editor, titleEditor, field, title, snapshot, saver, journalEdit, append, savedCopies, read, commit,
@@ -158,7 +162,7 @@ function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, dra
 // This is a synthetic DOM surface but uses the actual one-shot handoff and
 // forced mirror boot installed in main.ts, alongside actual ordinary
 // Editor/Workspace/Saver and the encrypted Worker in the test below.
-async function mountThroughMainBoot(seed: LiveHostSeed, life: AbortSignal) {
+async function mountThroughMainBoot(seed: LiveHostSeed, life: AbortSignal, autoPublish = false) {
   const gate = createMainLiveMountGate();
   let fixture!: ReturnType<typeof setup>;
   const host = await gate.mount({
@@ -167,7 +171,7 @@ async function mountThroughMainBoot(seed: LiveHostSeed, life: AbortSignal) {
       const claim = gate.claim(true);
       if (claim.kind !== 'live') throw new Error('No main mount lease');
       const lease = claim.lease;
-      fixture = setup(seed.mode, seed.snapshot, seed.draft.id, true);
+      fixture = setup(seed.mode, seed.snapshot, seed.draft.id, true, autoPublish);
       const { state, workspace, editor, titleEditor, saver } = fixture;
       const owner = state.ownership!;
       state.active = { id: 'unrelated-placeholder', title: '', text: '', updatedAt: 1, revision: 0 };
@@ -472,6 +476,125 @@ describe('ordinary live editor session seam (synthetic fields, actual Editor/Wor
   });
 });
 
+
+describe('coalesced publication after ordinary Saver completion', () => {
+  it('rapid edits remain local until debounced ordinary save settles; publishes only final text once, not search fields', async () => {
+    const f = setup('edit', initial, 'ordinary-local-draft', false, true);
+    f.type('one');
+    await vi.advanceTimersByTimeAsync(100);
+    f.type('two');
+    await vi.advanceTimersByTimeAsync(100);
+    f.type('final');
+    await vi.advanceTimersByTimeAsync(299);
+    expect(f.savedCopies).toHaveLength(0); expect(f.commit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.savedCopies.at(-1)?.text).toBe('final');
+    expect(f.saver.inFlight()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(LIVE_AUTOPUBLISH_MS - 1);
+    expect(f.commit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    expect(f.commit.mock.calls[0]?.[1]).toEqual({ ...initial.content, text: 'final' });
+    expect(f.session.remoteDirty()).toBe(false);
+    f.state.active.find = 'local-only query'; f.saver.scheduleSave();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    f.session.close();
+  });
+
+  it('hidden or composing window keeps the persisted local draft and publishes after a safe visible reread', async () => {
+    const f = setup('edit', initial, 'ordinary-local-draft', false, true);
+    f.type('local draft');
+    await vi.advanceTimersByTimeAsync(300);
+    f.local.visible = false; f.session.visibilityChanged();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(f.savedCopies.at(-1)?.text).toBe('local draft');
+    expect(f.commit).not.toHaveBeenCalled();
+    f.field.dispatchEvent(new Event('compositionstart'));
+    f.local.visible = true; f.session.visibilityChanged();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.commit).not.toHaveBeenCalled();
+    f.field.dispatchEvent(new Event('compositionend'));
+    await f.session.poll();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    expect(f.session.remoteDirty()).toBe(false);
+    f.session.close();
+  });
+
+  it('unknown write outcome cannot retry automatically until authoritative read; matching committed content reconciles without duplicate', async () => {
+    const f = setup('edit', initial, 'ordinary-local-draft', false, true);
+    f.commit.mockImplementationOnce(async (_base, content) => { f.remote({ ...future(content.text), content }); return { kind: 'unavailable' }; });
+    f.type('committed but ACK lost');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    expect(f.notify).toHaveBeenLastCalledWith('unavailable');
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    await f.session.poll();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    expect(f.session.base().identity.revision).toBe(2);
+    expect(f.session.remoteDirty()).toBe(false);
+    f.session.close();
+  });
+
+  it('a conflicting newer remote revision blocks automatic retry and preserves ordinary local history', async () => {
+    const f = setup('edit', initial, 'ordinary-local-draft', false, true);
+    f.remote(future('other editor'));
+    f.type('my edit');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    expect(f.notify).toHaveBeenLastCalledWith('conflict');
+    await f.session.poll();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    expect(f.editor.canUndo).toBe(true);
+    expect(f.field.value).toBe('my edit');
+    expect(f.session.pending()?.content.text).toBe('other editor');
+    expect(await f.session.recoverAndAdopt()).toBe(true);
+    expect(f.recovered[0]?.text).toBe('my edit');
+    expect(f.field.value).toBe('other editor');
+    f.session.close();
+  });
+
+  it('authoritative unchanged head after unavailable permits one coalesced retry; failed reads do not', async () => {
+    const f = setup('edit', initial, 'ordinary-local-draft', false, true);
+    f.commit.mockResolvedValueOnce({ kind: 'unavailable' });
+    f.type('offline edit');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    f.read.mockResolvedValueOnce({ kind: 'unavailable' });
+    await f.session.poll(); await vi.advanceTimersByTimeAsync(5000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    await f.session.poll(); await vi.advanceTimersByTimeAsync(1000);
+    expect(f.commit).toHaveBeenCalledTimes(2);
+    expect(f.session.remoteDirty()).toBe(false);
+    f.session.close();
+  });
+
+  it('hiding after dispatch preserves ambiguous outcome; no late acknowledgement overwrites local draft', async () => {
+    const f = setup('edit', initial, 'ordinary-local-draft', false, true);
+    const result = deferred<LiveCommit>();
+    f.commit.mockImplementationOnce(() => result.promise);
+    f.type('submitted'); await vi.advanceTimersByTimeAsync(1000);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    f.local.visible = false; f.session.visibilityChanged();
+    const request = f.commit.mock.calls[0]![2];
+    expect(request.aborted).toBe(true);
+    f.remote(future('submitted'));
+    result.resolve({ kind: 'saved', identity: future('submitted').identity });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.session.base().identity.revision).toBe(1);
+    expect(f.field.value).toBe('submitted');
+    f.local.visible = true; f.session.visibilityChanged();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.session.base().identity.revision).toBe(2);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    f.session.close();
+  });
+});
+
 describe('synthetic two windows connected through actual encrypted Worker API', () => {
   it('publishes one ordinary edit, updates an independently read-only window, keeps original and history', async () => {
     const now = 1_700_000_000_000, server = accountTestServer({ now });
@@ -526,7 +649,7 @@ describe('synthetic two windows connected through actual encrypted Worker API', 
 });
 
 describe('disabled actual shared-host mounting seam', () => {
-  it('owner and anonymous independently opened host sessions use real encrypted transports, ordinary editor/saver, and explicit revoke recovery', async () => {
+  it.each([false, true])('owner and anonymous ordinary hosts use real encrypted transports, publish/reconcile and recover (autoPublish=%s)', async autoPublish => {
     const now = 1_700_000_000_000, server = accountTestServer({ now });
     server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
     const token = await testToken('user_a', now), origin = 'https://typebridge.net';
@@ -549,7 +672,7 @@ describe('disabled actual shared-host mounting seam', () => {
     const ownerLife = new AbortController(), viewLife = new AbortController(), editLife = new AbortController();
     let editor!: ReturnType<typeof setup>, rendered!: ReturnType<typeof setup>, guest!: ReturnType<typeof setup>;
     const own = await openOwnerLiveHost(owner, made.identity, { enabled: () => true, requestedMode: 'edit', signal: ownerLife.signal,
-      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, ownerLife.signal); editor = mounted.fixture; return mounted.host; } });
+      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, ownerLife.signal, autoPublish); editor = mounted.fixture; return mounted.host; } });
     expect(own.kind).toBe('mounted');
     if (own.kind !== 'mounted') throw new Error('Owner did not mount');
     const viewScrub = vi.fn(), editScrub = vi.fn();
@@ -557,7 +680,7 @@ describe('disabled actual shared-host mounting seam', () => {
       location: new URL(made.href, origin), history: { replaceState: viewScrub }, fetchImpl: async (url, init) => {
         expect(viewScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1'); return server.fetch(url, init);
       },
-      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, viewLife.signal); rendered = mounted.fixture; return mounted.host; } });
+      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, viewLife.signal, autoPublish); rendered = mounted.fixture; return mounted.host; } });
     const anon = await openRecipientLiveHost({ enabled: () => true, requestedMode: 'edit', signal: editLife.signal,
       location: new URL(made.href, origin), history: { replaceState: editScrub }, fetchImpl: async (url, init) => {
         expect(editScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1');
@@ -568,7 +691,7 @@ describe('disabled actual shared-host mounting seam', () => {
         }
         return response;
       },
-      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, editLife.signal); guest = mounted.fixture; return mounted.host; } });
+      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, editLife.signal, autoPublish); guest = mounted.fixture; return mounted.host; } });
     expect(view.kind).toBe('mounted'); expect(anon.kind).toBe('mounted');
     if (view.kind !== 'mounted' || anon.kind !== 'mounted') throw new Error('Recipients did not mount');
     expect([own.mode, view.mode, anon.mode]).toEqual(['edit', 'view', 'edit']);
@@ -585,7 +708,10 @@ describe('disabled actual shared-host mounting seam', () => {
     const previewGeneration = guest.workspace.paneGeneration();
     editor.titleEditor.replaceRange(0, editor.title.value.length, '  ');
     editor.type('owner edit');
-    expect(await own.session.save()).toBe(false);
+    if (autoPublish) {
+      await vi.advanceTimersByTimeAsync(300 + LIVE_AUTOPUBLISH_MS);
+      await vi.waitFor(() => expect(editor.notify).toHaveBeenLastCalledWith('unavailable'));
+    } else expect(await own.session.save()).toBe(false);
     expect(editor.notify).toHaveBeenLastCalledWith('unavailable');
     expect(editor.field.value).toBe('owner edit');
     expect(editor.editor.canUndo).toBe(true);
@@ -611,7 +737,10 @@ describe('disabled actual shared-host mounting seam', () => {
     await vi.waitFor(() => expect(guest.field.readOnly).toBe(false));
     await guest.saver.persist(); // normal local mirror save, never a remote publish by itself
     guest.type('anonymous edit');
-    expect(await anon.session.save()).toBe(false);
+    if (autoPublish) {
+      await vi.advanceTimersByTimeAsync(300 + LIVE_AUTOPUBLISH_MS);
+      await vi.waitFor(() => expect(guest.notify).toHaveBeenLastCalledWith('unavailable'));
+    } else expect(await anon.session.save()).toBe(false);
     expect(guest.notify).toHaveBeenLastCalledWith('unavailable');
     expect(guest.field.value).toBe('anonymous edit');
     expect(guest.editor.canUndo).toBe(true);

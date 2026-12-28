@@ -18,7 +18,7 @@ export function createLiveMainControls(doc: Document, anchor: Element, mode: Liv
   panel.setAttribute('aria-label', 'Live Share');
   const label = doc.createElement('p');
   label.textContent = mode === 'edit'
-    ? 'Live Share · Edit. A separate local document stores your edits and history on this device. Publishing changes updates the shared copy, not the original.'
+    ? 'Live Share · Edit. A separate local document stores your edits and history on this device. Saved local edits publish automatically when connected. Publishing updates the shared copy, not the original.'
     : 'Live Share · View. The shared text stays in memory unless you explicitly keep a local copy.';
   const status = doc.createElement('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const result = doc.createElement('p'); result.setAttribute('role', 'status');
@@ -41,7 +41,7 @@ export function createLiveMainControls(doc: Document, anchor: Element, mode: Liv
     try { result.textContent = await action() ? yes : no; }
     finally { busy = false; }
   };
-  const save = button('Publish changes', () => run(() => session!.save(), 'Shared copy is up to date.', 'Not confirmed. Local text is kept.'));
+  const save = button('Publish now', () => run(() => session!.save(), 'Shared copy is up to date.', 'Not confirmed. Local text is kept.'));
   const recover = button('Keep local copy and load latest', () => run(() => session!.recoverAndAdopt(), 'Local copy saved; latest shared revision loaded.', 'Latest revision not loaded. Your text is kept.'));
   const keep = button('Keep a local copy', () => run(() => session!.keepLocalCopy(), 'A separate local copy was saved.', 'Local copy could not be confirmed. Your text is kept.'));
   const close = button('Close Live Share', () => run(() => finish!(), 'Live Share closed.', 'Could not safely close. Your text is kept.'));

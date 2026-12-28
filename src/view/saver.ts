@@ -24,6 +24,8 @@ export type SaverDeps = {
   mayWrite: () => boolean;
   draftTitle: HTMLInputElement;
   titleValue?: () => string;
+  /** Ordinary save completed, after inFlight is cleared; not called for last-before-private. */
+  onSettled?: (result: SaveResult) => void;
   workspace: Workspace;
   writingPosition: { save: () => void };
   /** Text, title and history to save now. */
@@ -312,13 +314,17 @@ export function createSaver(state: EditorState, status: StatusLine, deps: SaverD
         return { saved: false, conflict: createdConflict };
       }
     })();
-    try { return await saving; } finally {
+    let result: SaveResult | undefined;
+    try { result = await saving; return result; } finally {
       saving = undefined;
       // An edit can arrive while the post-commit draft list is loading.
       if (!state.deleting && deps.workspace.dirty() && deps.mayWrite() && !state.saveFailed && !state.editBlock) {
         clearTimeout(saveTimer);
         saveTimer = setTimeout(() => { void persist(); }, 300);
       }
+      // Separate remote sync (when explicitly installed) must never change the
+      // ordinary save result or wait inside its own promise.
+      if (result) try { deps.onSettled?.(result); } catch { /* Local save already resolved. */ }
     }
   }
 

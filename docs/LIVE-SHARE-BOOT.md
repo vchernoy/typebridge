@@ -98,3 +98,32 @@ in-flight ordinary persistence and attempts to preserve consented local edits
 under ordinary privacy rules, releases the captured edit fence before closing
 the DB, and never erases recovery data. Failed persistence leaves the text
 visible for copying; browser shutdown can still interrupt asynchronous work.
+
+
+## Disabled auto-publication increment
+
+A specifically consented writable main host now subscribes to the **existing**
+ordinary Saver's successful local-save completion, after its in-flight promise
+has cleared. It coalesces again for 400 ms after the normal 300 ms local
+debounce, then goes through the same guarded CAS save path as Publish now.
+There is no separate per-keystroke writer and the remote payload remains only
+title/text/format. Ordinary mode and the last-before-private local preservation
+path have no remote publication. View-created hosts never publish.
+
+Automatic publication requires a locally persisted clean mirror, valid
+ownership, visible editing surface, no active IME composition, no unresolved
+remote head/conflict, no outstanding write and a valid enabled lease. A hidden,
+Rendered or private window pauses publication; local persistence follows the
+ordinary rules, and returning to visible Edit can resume. If a previously
+dispatched CAS is interrupted or its response is unknown, no retry occurs
+until an authoritative read. Matching already-committed content reconciles
+without a duplicate write. A genuinely newer conflicting revision remains
+pending and local text/history is kept for explicit recovery. A verified
+unchanged head permits another coalesced attempt, not a blind retry loop.
+Publish now is available under the same gates.
+
+Worker-backed synthetic owner/anonymous hosts exercise both automatic and
+manual publication, a Rendered window receiving both edits, exact title,
+lost-response reconciliation and revoke recovery. Real browsers, production
+rollout and rate budgets remain gated. The shipped entry still has no active
+Live Share launch or owner controls.
