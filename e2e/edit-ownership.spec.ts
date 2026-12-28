@@ -496,7 +496,10 @@ test('focus applies a missed newer revision before taking ownership', async ({ p
 
 test('typing during delayed delete refresh stays frozen then can dirty after completion', async ({ page }) => {
   await openOrdinary(page);
-  await saveAs(page, 'to delete');
+  const deletedId = await saveAs(page, 'to delete');
+  // Hold the existing refresh delay until every frozen-phase assertion has run.
+  await page.clock.install({ time: new Date() });
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
   await page.evaluate(() => {
     (window as Window & { __typebridgeDelayRefreshMs?: number }).__typebridgeDelayRefreshMs = 900;
   });
@@ -504,18 +507,26 @@ test('typing during delayed delete refresh stays frozen then can dirty after com
   const dialog = page.getByRole('dialog', { name: 'Delete document?' });
   await expect(dialog).toBeVisible();
   const deleteDone = dialog.getByRole('button', { name: 'Delete document' }).click();
-  await expect.poll(async () => page.locator('#editor').evaluate((el: HTMLTextAreaElement) => el.readOnly)).toBe(true);
+  // Deletion legitimately replaces the old text before the fallible list refresh.
+  await expect(page.locator('#editor')).toHaveValue('');
+  await expect(page.locator('#editor')).toHaveJSProperty('readOnly', true);
+  await expect.poll(async () => (await readStoredDocs(page)).some(row => row.id === deletedId)).toBe(false);
   const during = await page.locator('#editor').inputValue();
   await page.locator('#undo').click({ force: true });
   await page.locator('#redo').click({ force: true });
+  await page.locator('#editor').focus();
+  await expect(page.locator('#editor')).toBeFocused();
   await page.keyboard.type('should-not-apply');
   await page.locator('#convert-cyrillic').click({ force: true });
   await expect(page.locator('#editor')).toHaveValue(during);
+  await expect(page.locator('#editor')).toHaveJSProperty('readOnly', true);
   await expect(page.locator('#ownership-notice')).toBeHidden();
+  await page.clock.runFor(900);
   await deleteDone;
   await expect(role(page)).toHaveAttribute('data-role', 'editor');
   await expect(page.locator('#editor')).toHaveJSProperty('readOnly', false);
   await page.locator('#editor').fill('after delete dirty');
+  await page.clock.runFor(400);
   await expect(page.locator('#save-indicator')).toHaveText('Saved');
   await expect.poll(async () => (await readStoredDocs(page)).some(row => row.text === 'after delete dirty')).toBe(true);
 });
