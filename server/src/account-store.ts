@@ -4,6 +4,7 @@
  * revision, so a stale write is refused instead of overwriting newer text.
  */
 import type { D1Like, R2Like } from './store';
+import { liveIncarnationCurrent, validLiveIncarnation } from './live-share-incarnation';
 
 export const UNLOCK_METHODS = ['recovery-code', 'passkey-prf', 'passphrase'] as const;
 export type UnlockMethod = (typeof UNLOCK_METHODS)[number];
@@ -68,6 +69,7 @@ async function fingerprint(objectKey: string): Promise<string> {
 }
 
 export interface LiveSaveBackGuard {
+  incarnation: string;
   id: string;
   generation: string;
   revision: number;
@@ -179,12 +181,12 @@ export class AccountStore {
    * tell an ordinary save from one that means to bring the document back (#616).
    */
   async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits, keepDeleted = false, liveGuard?: LiveSaveBackGuard): Promise<PutResult> {
-    if (liveGuard && (base < 1 || !keepDeleted)) return { ok: false, revision: null };
+    if (liveGuard && (base < 1 || !keepDeleted || !validLiveIncarnation(liveGuard.incarnation))) return { ok: false, revision: null };
     const guard = liveGuard ? ` AND object_key = ? AND EXISTS (
-      SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ?
+      SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ? AND incarnation = ? AND ${liveIncarnationCurrent}
       AND generation = ? AND revision = ? AND commit_id = ? AND epoch = ? AND (token_hash IS NOT NULL) = ?
     ) AND EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id = ?)` : '';
-    const guardParams = liveGuard ? [liveGuard.objectKey, liveGuard.id, userId, id, liveGuard.generation, liveGuard.revision, liveGuard.commitId, liveGuard.epoch, Number(liveGuard.grantPresent), userId, liveGuard.keyId] : [];
+    const guardParams = liveGuard ? [liveGuard.objectKey, liveGuard.id, userId, id, liveGuard.incarnation, liveGuard.incarnation, liveGuard.generation, liveGuard.revision, liveGuard.commitId, liveGuard.epoch, Number(liveGuard.grantPresent), userId, liveGuard.keyId] : [];
     const revision = base + 1;
     // Everything stored for the document counts: content, wrapped key and sealed title.
     const size = content.length + new TextEncoder().encode(meta.wrappedKey + meta.sealedTitle).length;

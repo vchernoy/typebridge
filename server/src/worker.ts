@@ -24,6 +24,8 @@ export interface Env {
   ALLOWED_ORIGIN?: string;
   /** Local #692 testing only. Intentionally absent from production configuration. */
   LIVE_SHARE_ENABLED?: string;
+  /** Independent controlled-restore marker, intentionally absent from deployed config. */
+  LIVE_SHARE_INCARNATION?: string;
   /** Local-only scheduled cleanup opt-in, absent from deployed config. */
   LIVE_SHARE_CLEANUP_ENABLED?: string;
   FREE_EXPIRY_DAYS?: string;
@@ -80,7 +82,7 @@ export default {
       ? { store: new AccountStore(env.DB, env.BLOBS, () => Array.from(randomBytes(8), (b) => b.toString(16).padStart(2, '0')).join('')), config: parseAccountConfig(env as unknown as Record<string, unknown>) }
       : undefined;
     const liveShare = env.LIVE_SHARE_ENABLED === '1' && account
-      ? new LiveShareStore(env.DB, env.BLOBS, () => crypto.randomUUID())
+      ? new LiveShareStore(env.DB, env.BLOBS, () => crypto.randomUUID(), env.LIVE_SHARE_INCARNATION ?? '')
       : undefined;
     return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth, account, liveShare });
   },
@@ -103,7 +105,7 @@ export default {
       if ((await accounts.sweep(Date.now(), ABANDONED_AFTER_MS, CLEANUP_BATCH)) < CLEANUP_BATCH) break;
     }
     if (env.LIVE_SHARE_CLEANUP_ENABLED === '1') {
-      const live = new LiveShareStore(env.DB, env.BLOBS, () => crypto.randomUUID());
+      const live = new LiveShareStore(env.DB, env.BLOBS, () => crypto.randomUUID(), env.LIVE_SHARE_INCARNATION ?? '');
       // Do not scan R2 or discard unresolved writer fences. Each round is
       // independently bounded and restartable, even with the fetch API off.
       // The flag is never set in deployed config.

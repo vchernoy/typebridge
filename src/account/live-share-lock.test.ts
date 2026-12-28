@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { unlockStamp } from './unlock-identity';
 import { Account, IDLE_LOCK_MS } from './account';
 import type { SignInProvider } from './sign-in';
-import { accountTestServer, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
+import { accountTestServer, TEST_LIVE_INCARNATION, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
 import { LiveShareStore } from '../../server/src/live-share-store';
 import { newLiveId, consumeLiveLink } from './live-share-link';
 import { createOwnedLiveShare, createOwnerLiveStore, revokeOwnedLiveShare, reissueOwnedLiveShare } from './live-share-owner';
@@ -26,7 +26,7 @@ afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks();
 
 async function fixture() {
   const server = accountTestServer({ now: () => Date.now() });
-  server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId);
+  server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId, TEST_LIVE_INCARNATION);
   let auth: string | null = null;
   let failOwnerPut = false;
   let waitForToken: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;

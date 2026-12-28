@@ -1,5 +1,6 @@
 /** Disabled-by-default Live Share storage (#692). Creation only verifies an owned private document fence; live edits never write private data. */
 import type { D1Like, R2Like } from './store';
+import { liveIncarnationCurrent, validLiveIncarnation } from './live-share-incarnation';
 export { VERSIONS_MAX as LIVE_HISTORY_MAX, VERSIONS_MAX_BYTES as LIVE_HISTORY_MAX_BYTES } from '../../src/editor/version-policy';
 
 export const LIVE_MAX_DOC_BYTES = 4 * 1024 * 1024;
@@ -24,6 +25,7 @@ export interface LiveBase {
 export interface LiveContinuationSource extends LiveBase { id: string; originalId: string; objectKey: string }
 export interface LiveGrantScope { generation: string; epoch: number; originalId: string }
 export interface LiveRow {
+  incarnation: string;
   id: string;
   owner_id: string;
   original_id: string;
@@ -86,18 +88,29 @@ const tokenFree = 'NOT EXISTS (SELECT 1 FROM live_share_tokens WHERE token_hash 
 // in the same CAS, even if fewer actually need pruning.
 const historyRoom = '(SELECT COUNT(*) FROM live_share_orphans WHERE owner_id = live_share_docs.owner_id) + (SELECT COUNT(*) FROM live_share_versions WHERE doc_id = live_share_docs.id) <= ?';
 const historyClaimLimit = LIVE_MAX_UPLOAD_CLAIMS + 1;
-const claimFree = "EXISTS (SELECT 1 FROM live_share_orphans WHERE object_key = ? AND state = 'written')";
+const claimFree = "EXISTS (SELECT 1 FROM live_share_orphans WHERE object_key = ? AND incarnation = ? AND state = 'written')";
+const incarnationScope = `incarnation = ? AND ${liveIncarnationCurrent}`;
 
 export class LiveShareStore {
   constructor(
     private readonly db: D1Like,
     private readonly objects: R2Like,
     private readonly objectSuffix: () => string,
+    readonly incarnation: string,
   ) {}
+
+  /** Fresh check before live authorization. Missing table/row, invalid config
+   * and D1 failure fail closed. Ordinary endpoints do not consult it. */
+  async ready(): Promise<boolean> {
+    if (!validLiveIncarnation(this.incarnation)) return false;
+    try { return !!await this.db.prepare(`SELECT 1 WHERE ${liveIncarnationCurrent}`).bind(this.incarnation).first(); }
+    catch { return false; }
+  }
+  private get scopeParams() { return [this.incarnation, this.incarnation]; }
 
   async head(id: string, authority: LiveAuthority, now: number, write = false): Promise<LiveRow | null> {
     const auth = authoritySql(authority, write, now);
-    return this.db.prepare(`SELECT * FROM live_share_docs WHERE id = ? AND ${auth.sql}`).bind(id, ...auth.params).first<LiveRow>();
+    return this.db.prepare(`SELECT * FROM live_share_docs WHERE id = ? AND ${auth.sql} AND ${incarnationScope}`).bind(id, ...auth.params, ...this.scopeParams).first<LiveRow>();
   }
 
   /** Owner-only metadata list. SQL returns no ciphertext, key or token hash;
@@ -106,10 +119,10 @@ export class LiveShareStore {
   async byOriginal(owner: string, originalId: string, after: string): Promise<LiveOwnerListRow[]> {
     const { results } = await this.db.prepare(`SELECT d.id, d.original_id, d.generation, d.revision, d.commit_id, d.epoch, d.role, d.expires_at, d.updated_at,
       CASE WHEN d.token_hash IS NULL THEN 0 ELSE 1 END AS grant_present,
-      (SELECT p.id FROM live_share_docs p WHERE p.id = d.continued_from AND p.owner_id = d.owner_id AND p.original_id = d.original_id) AS continued_from,
-      (SELECT n.id FROM live_share_docs n WHERE n.continued_from = d.id AND n.owner_id = d.owner_id AND n.original_id = d.original_id) AS continued_to
-      FROM live_share_docs d WHERE d.owner_id = ? AND d.original_id = ? AND d.id > ?
-      ORDER BY d.id ASC LIMIT ?`).bind(owner, originalId, after, LIVE_MAX_DOCUMENTS + 1).all<LiveOwnerListRow>();
+      (SELECT p.id FROM live_share_docs p WHERE p.id = d.continued_from AND p.owner_id = d.owner_id AND p.original_id = d.original_id AND p.incarnation = d.incarnation) AS continued_from,
+      (SELECT n.id FROM live_share_docs n WHERE n.continued_from = d.id AND n.owner_id = d.owner_id AND n.original_id = d.original_id AND n.incarnation = d.incarnation) AS continued_to
+      FROM live_share_docs d WHERE d.owner_id = ? AND d.original_id = ? AND d.id > ? AND d.incarnation = ? AND ${liveIncarnationCurrent}
+      ORDER BY d.id ASC LIMIT ?`).bind(owner, originalId, after, ...this.scopeParams, LIVE_MAX_DOCUMENTS + 1).all<LiveOwnerListRow>();
     return results;
   }
 
@@ -130,18 +143,18 @@ export class LiveShareStore {
   // generation, or future revision. Only the owner route calls these methods.
   private static historyJoin = `FROM live_share_versions v JOIN live_share_docs d
     ON v.doc_id = d.id AND v.owner_id = d.owner_id AND v.original_id = d.original_id
-    AND v.generation = d.generation AND v.revision < d.revision AND v.epoch <= d.epoch
-    WHERE d.id = ? AND d.owner_id = ?`;
+    AND v.incarnation = d.incarnation AND v.generation = d.generation AND v.revision < d.revision AND v.epoch <= d.epoch
+    WHERE d.id = ? AND d.owner_id = ? AND d.incarnation = ? AND ${liveIncarnationCurrent}`;
 
   async history(id: string, owner: string): Promise<LiveVersionInfo[]> {
     const { results } = await this.db.prepare(`SELECT v.doc_id, v.generation, v.revision, v.commit_id, v.epoch, v.size, v.saved_at, v.kept_at
-      ${LiveShareStore.historyJoin} ORDER BY v.revision DESC`).bind(id, owner).all<LiveVersionInfo>();
+      ${LiveShareStore.historyJoin} ORDER BY v.revision DESC`).bind(id, owner, ...this.scopeParams).all<LiveVersionInfo>();
     return results;
   }
 
   private historical(id: string, owner: string, base: LiveBase): Promise<LiveVersionRow | null> {
     return this.db.prepare(`SELECT v.* ${LiveShareStore.historyJoin}
-      AND v.generation = ? AND v.revision = ? AND v.commit_id = ? AND v.epoch = ?`).bind(id, owner, ...baseParams(base)).first<LiveVersionRow>();
+      AND v.generation = ? AND v.revision = ? AND v.commit_id = ? AND v.epoch = ?`).bind(id, owner, ...this.scopeParams, ...baseParams(base)).first<LiveVersionRow>();
   }
 
   /** Recheck the retained identity AND owner after obtaining ciphertext. Pruning,
@@ -161,13 +174,13 @@ export class LiveShareStore {
     const object = await this.upload(id, owner, revision.content, now());
     const at = now();
     const won = await this.db
-      .prepare(`INSERT INTO live_share_docs (id, owner_id, original_id, generation, revision, commit_id, epoch, token_hash, role, expires_at, wrapped_key, object_key, size, updated_at, saved_at)
-        SELECT ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE (SELECT COUNT(*) FROM live_share_docs WHERE owner_id = ?) < ? AND ${tokenFree} AND ${claimFree} AND ? > ?
+      .prepare(`INSERT INTO live_share_docs (id, incarnation, owner_id, original_id, generation, revision, commit_id, epoch, token_hash, role, expires_at, wrapped_key, object_key, size, updated_at, saved_at)
+        SELECT ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ${liveIncarnationCurrent} AND (SELECT COUNT(*) FROM live_share_docs WHERE owner_id = ?) < ? AND ${tokenFree} AND ${claimFree} AND ? > ?
         AND EXISTS (SELECT 1 FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ? AND object_key = ?)
         ON CONFLICT(id) DO NOTHING RETURNING *`)
-      .bind(id, owner, original.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at, at,
-        owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, grant.expiresAt, at, owner, original.id, original.revision, original.objectKey)
+      .bind(id, this.incarnation, owner, original.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at, at,
+        this.incarnation, owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, this.incarnation, grant.expiresAt, at, owner, original.id, original.revision, original.objectKey)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }
@@ -182,18 +195,18 @@ export class LiveShareStore {
    * account slots are checked atomically with the accepted upload claim. */
   async continueFromCap(id: string, owner: string, generation: string, source: LiveContinuationSource, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
     const object = await this.upload(id, owner, revision.content, now()), at = now();
-    const won = await this.db.prepare(`INSERT INTO live_share_docs (id, owner_id, original_id, continued_from, generation, revision, commit_id, epoch,
+    const won = await this.db.prepare(`INSERT INTO live_share_docs (id, incarnation, owner_id, original_id, continued_from, generation, revision, commit_id, epoch,
         token_hash, role, expires_at, wrapped_key, object_key, size, updated_at, saved_at)
-      SELECT ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE (SELECT COUNT(*) FROM live_share_docs WHERE owner_id = ?) < ? AND ${tokenFree} AND ${claimFree} AND ? > ?
-      AND EXISTS (SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ? AND ${baseSql}
+      SELECT ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE ${liveIncarnationCurrent} AND (SELECT COUNT(*) FROM live_share_docs WHERE owner_id = ?) < ? AND ${tokenFree} AND ${claimFree} AND ? > ?
+      AND EXISTS (SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ? AND incarnation = ? AND ${baseSql}
         AND revision = ? AND token_hash IS NULL AND role IS NULL AND object_key = ? AND wrapped_key <> ?)
       AND EXISTS (SELECT 1 FROM account_docs WHERE owner_id = ? AND id = ?)
       ON CONFLICT DO NOTHING RETURNING *`)
-      .bind(id, owner, source.originalId, source.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt,
+      .bind(id, this.incarnation, owner, source.originalId, source.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt,
         grant.wrappedKey, object, revision.content.byteLength, at, at,
-        owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, grant.expiresAt, at,
-        source.id, owner, source.originalId, ...baseParams(source), LIVE_MAX_REVISION, source.objectKey, grant.wrappedKey, owner, source.originalId)
+        this.incarnation, owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, this.incarnation, grant.expiresAt, at,
+        source.id, owner, source.originalId, this.incarnation, ...baseParams(source), LIVE_MAX_REVISION, source.objectKey, grant.wrappedKey, owner, source.originalId)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }
@@ -208,10 +221,10 @@ export class LiveShareStore {
     // Closed/expired epochs stay unchanged until reissue with fresh ciphertext and keys.
     const won = await this.db
       .prepare(`UPDATE live_share_docs SET revision = revision + 1, commit_id = ?, object_key = ?, size = ?, updated_at = ?, saved_at = ?
-        WHERE id = ? AND ${baseSql} AND ${auth.sql} AND role IS NOT NULL AND expires_at > ?
+        WHERE id = ? AND ${incarnationScope} AND ${baseSql} AND ${auth.sql} AND role IS NOT NULL AND expires_at > ?
         AND revision < ? AND ${revisionFree} AND ${claimFree} AND ${historyRoom} RETURNING *`)
-      .bind(revision.commitId, object, revision.content.byteLength, at, at, id, ...baseParams(base), ...auth.params, at,
-        LIVE_MAX_REVISION, revision.commitId, object, historyClaimLimit)
+      .bind(revision.commitId, object, revision.content.byteLength, at, at, id, ...this.scopeParams, ...baseParams(base), ...auth.params, at,
+        LIVE_MAX_REVISION, revision.commitId, object, this.incarnation, historyClaimLimit)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }
@@ -222,8 +235,8 @@ export class LiveShareStore {
     // their unchanged full-head+grant CAS. Reissue advances epoch, so an old
     // confirmation can never revoke a newly issued link.
     return this.db.prepare(`UPDATE live_share_docs SET token_hash = NULL, role = NULL, expires_at = NULL, updated_at = ?
-      WHERE id = ? AND owner_id = ? AND original_id = ? AND generation = ? AND epoch = ? AND role IS NOT NULL RETURNING *`)
-      .bind(now, id, owner, scope.originalId, scope.generation, scope.epoch).first<LiveRow>();
+      WHERE id = ? AND owner_id = ? AND original_id = ? AND ${incarnationScope} AND generation = ? AND epoch = ? AND role IS NOT NULL RETURNING *`)
+      .bind(now, id, owner, scope.originalId, ...this.scopeParams, scope.generation, scope.epoch).first<LiveRow>();
   }
 
   async reissue(id: string, owner: string, base: LiveBase, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
@@ -233,10 +246,10 @@ export class LiveShareStore {
     // owner must supply a new ciphertext and wrapped key; the server cannot verify key freshness.
     const won = await this.db.prepare(`UPDATE live_share_docs SET revision = revision + 1, commit_id = ?, epoch = epoch + 1,
         token_hash = ?, role = ?, expires_at = ?, wrapped_key = ?, object_key = ?, size = ?, updated_at = ?, saved_at = ?
-      WHERE id = ? AND owner_id = ? AND ${baseSql} AND (role IS NULL OR expires_at <= ?)
+      WHERE id = ? AND owner_id = ? AND ${incarnationScope} AND ${baseSql} AND (role IS NULL OR expires_at <= ?)
         AND revision < ? AND ${revisionFree} AND ${tokenFree} AND wrapped_key <> ? AND ${claimFree} AND ? > ? AND ${historyRoom} RETURNING *`)
       .bind(revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at, at,
-        id, owner, ...baseParams(base), at, LIVE_MAX_REVISION, revision.commitId, grant.tokenHash, grant.wrappedKey, object, grant.expiresAt, at, historyClaimLimit)
+        id, owner, ...this.scopeParams, ...baseParams(base), at, LIVE_MAX_REVISION, revision.commitId, grant.tokenHash, grant.wrappedKey, object, this.incarnation, grant.expiresAt, at, historyClaimLimit)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }
@@ -247,11 +260,11 @@ export class LiveShareStore {
     // The cap is enforced in the same statement as the reservation, even for unsuccessful
     // creates using arbitrary document IDs. A successful commit consumes its written claim. History pruning is separately
     // guarded by the CAS, which reserves enough room for every discarded historical object.
-    const row = await this.db.prepare(`INSERT INTO live_share_orphans(object_key, owner_id, state, since)
-      SELECT ?, ?, 'pending', ? WHERE NOT EXISTS (SELECT 1 FROM live_share_docs WHERE object_key = ?)
+    const row = await this.db.prepare(`INSERT INTO live_share_orphans(object_key, incarnation, owner_id, state, since)
+      SELECT ?, ?, ?, 'pending', ? WHERE ${liveIncarnationCurrent} AND NOT EXISTS (SELECT 1 FROM live_share_docs WHERE object_key = ?)
       AND NOT EXISTS (SELECT 1 FROM live_share_versions WHERE object_key = ?)
       AND (SELECT COUNT(*) FROM live_share_orphans WHERE owner_id = ?) < ?
-      ON CONFLICT(object_key) DO NOTHING RETURNING object_key`).bind(key, owner, at, key, key, owner, LIVE_MAX_UPLOAD_CLAIMS).first();
+      ON CONFLICT(object_key) DO NOTHING RETURNING object_key`).bind(key, this.incarnation, owner, at, this.incarnation, key, key, owner, LIVE_MAX_UPLOAD_CLAIMS).first();
     if (!row) throw new Error('Live Share upload claim unavailable');
     // An exception/termination may leave the outcome of the R2 operation uncertain, so do not
     // remove a pending/fenced record on that path. Future cleanup may repeatedly delete it.
@@ -262,7 +275,7 @@ export class LiveShareStore {
     const written = await this.db.prepare(`UPDATE live_share_orphans
       SET state = CASE state WHEN 'pending' THEN 'written' ELSE 'discard' END,
           since = CASE state WHEN 'pending' THEN since ELSE 0 END
-      WHERE object_key = ? AND state IN ('pending', 'fenced') RETURNING object_key`).bind(key).first();
+      WHERE object_key = ? AND incarnation = ? AND state IN ('pending', 'fenced') RETURNING object_key`).bind(key, this.incarnation).first();
     if (!written) throw new Error('Live Share upload claim missing');
     return key;
   }
@@ -273,7 +286,7 @@ export class LiveShareStore {
       // A competing sweep may already have removed the discard; that is safe for a settled
       // write. Mark any remaining non-live written claim for deletion before attempting R2.
       await this.db.prepare(`UPDATE live_share_orphans SET state = 'discard', since = 0
-        WHERE object_key = ? AND state = 'written' AND object_key NOT IN (SELECT object_key FROM live_share_docs) AND object_key NOT IN (SELECT object_key FROM live_share_versions)`).bind(object).run();
+        WHERE object_key = ? AND incarnation = ? AND state = 'written' AND object_key NOT IN (SELECT object_key FROM live_share_docs) AND object_key NOT IN (SELECT object_key FROM live_share_versions)`).bind(object, this.incarnation).run();
     }
     await this.sweep(at, 0, 10);
     return row;
@@ -289,7 +302,7 @@ export class LiveShareStore {
    * and the next eligible delete time for settled discard (zero = immediate).
    * No bucket listing, expiry-history pruning, or account deletion is done. */
   async sweep(now: number, minAgeMs: number, limit: number): Promise<number> {
-    if (!Number.isSafeInteger(now) || now < 0 || now > Number.MAX_SAFE_INTEGER - LIVE_SWEEP_RETRY_MS ||
+    if (!validLiveIncarnation(this.incarnation) || !Number.isSafeInteger(now) || now < 0 || now > Number.MAX_SAFE_INTEGER - LIVE_SWEEP_RETRY_MS ||
         !Number.isSafeInteger(minAgeMs) || minAgeMs < 0 || !Number.isSafeInteger(limit) || limit < 1) return 0;
     try {
       const cutoff = minAgeMs === 0 ? 0 : now - minAgeMs;
@@ -298,13 +311,13 @@ export class LiveShareStore {
         SET state = CASE state WHEN 'pending' THEN 'fenced' WHEN 'written' THEN 'discard' ELSE state END,
             since = CASE WHEN state IN ('pending', 'fenced') THEN ? ELSE ? END
         WHERE object_key IN (SELECT object_key FROM live_share_orphans
-          WHERE ((state = 'discard' AND since <= ?) OR (state <> 'discard' AND ? > 0 AND since <= ?))
+          WHERE ${incarnationScope} AND ((state = 'discard' AND since <= ?) OR (state <> 'discard' AND ? > 0 AND since <= ?))
             AND object_key GLOB 'live/*/*'
             AND object_key NOT IN (SELECT object_key FROM live_share_docs)
             AND object_key NOT IN (SELECT object_key FROM live_share_versions)
             AND object_key NOT IN (SELECT object_key FROM account_docs)
           ORDER BY since, CASE state WHEN 'discard' THEN 0 WHEN 'written' THEN 1 ELSE 2 END, object_key LIMIT ?)
-        RETURNING object_key, state`).bind(now, retryAfter, now, minAgeMs, cutoff, Math.min(limit, LIVE_MAX_SWEEP_KEYS)).all<{ object_key: string; state: 'discard' | 'fenced' }>();
+        RETURNING object_key, state`).bind(now, retryAfter, ...this.scopeParams, now, minAgeMs, cutoff, Math.min(limit, LIVE_MAX_SWEEP_KEYS)).all<{ object_key: string; state: 'discard' | 'fenced' }>();
       if (!results.length) return 0;
       const keys = results.map((row) => row.object_key);
       await this.objects.delete(keys);
@@ -314,10 +327,10 @@ export class LiveShareStore {
       // newer attempt. All deletes remain scoped to reserved live keys.
       const settled = results.filter((row) => row.state === 'discard').map((row) => row.object_key);
       if (settled.length) await this.db.prepare(`DELETE FROM live_share_orphans
-        WHERE state = 'discard' AND since = ? AND object_key IN (SELECT value FROM json_each(?))
+        WHERE ${incarnationScope} AND state = 'discard' AND since = ? AND object_key IN (SELECT value FROM json_each(?))
           AND object_key NOT IN (SELECT object_key FROM live_share_docs)
           AND object_key NOT IN (SELECT object_key FROM live_share_versions)
-          AND object_key NOT IN (SELECT object_key FROM account_docs)`).bind(retryAfter, JSON.stringify(settled)).run();
+          AND object_key NOT IN (SELECT object_key FROM account_docs)`).bind(...this.scopeParams, retryAfter, JSON.stringify(settled)).run();
       return keys.length;
     } catch {
       // Claims remain durable; subsequent runs select other eligible keys

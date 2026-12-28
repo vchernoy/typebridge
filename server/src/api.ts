@@ -299,7 +299,7 @@ async function account(deps: Deps, request: Request, url: URL, path: string[]): 
   return handleAccount(
     {
       store: deps.account.store,
-      liveEnabled: deps.liveShare !== undefined,
+      liveShare: deps.liveShare,
       config: deps.account.config,
       userId: user.userId,
       now: deps.now,
@@ -317,6 +317,9 @@ async function account(deps: Deps, request: Request, url: URL, path: string[]): 
 async function liveShare(deps: Deps, request: Request, url: URL, path: string[]): Promise<Response> {
   const { config, account: accounts, liveShare: store } = deps;
   if (!store || !accounts || !deps.auth?.config.issuer) return fail(config, request, 404, 'not_found');
+  // Closed before guest token/rate processing or owner authentication; no
+  // restored metadata or ciphertext is consulted on a marker mismatch.
+  if (!(await store.ready())) return fail(config, request, 503, 'live_unavailable');
   let authority: LiveAuthority;
   const header = request.headers.get('Authorization') ?? '';
   // Canonical unpadded base64url for 32 bytes; trailing padding bits must be zero.

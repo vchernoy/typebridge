@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { accountTestServer, TEST_API, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
+import { accountTestServer, TEST_LIVE_INCARNATION, TEST_API, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
 import { LiveShareStore } from '../../server/src/live-share-store';
 import { AccountClient, LiveSaveBackAcknowledgementError } from './client';
 import { generateKey, sealLiveDocument, wrapLiveKey, toBase64Url } from './keys';
@@ -20,7 +20,7 @@ const signal = () => new AbortController().signal;
 
 async function fixture(role: 'view' | 'edit' = 'edit') {
   const server = accountTestServer({ now: NOW });
-  server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId);
+  server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId, TEST_LIVE_INCARNATION);
   const auth = await testToken('user_a', NOW);
   const client = new AccountClient(TEST_API, async () => auth, server.fetch);
   const unlocked = await setUpAccount(client), originalId = newLiveId();
@@ -117,9 +117,9 @@ describe('actual same-origin recipient transport via Worker/SQLite/R2', () => {
     const f = await fixture();
     // A synthetic minute represents 30 checks/window. Count actual Worker SQL
     // statements, R2 object reads and response body bytes, not estimates.
-    const calls = { count: 0, sql: 0, r2: 0, bytes: 0 };
+    const calls = { count: 0, sql: 0, fence: 0, r2: 0, bytes: 0 };
     const prepare = f.server.d1.prepare.bind(f.server.d1);
-    vi.spyOn(f.server.d1, 'prepare').mockImplementation(sql => { if (sql.includes('SELECT * FROM live_share_docs')) calls.sql++; return prepare(sql); });
+    vi.spyOn(f.server.d1, 'prepare').mockImplementation(sql => { if (sql.includes('SELECT * FROM live_share_docs')) calls.sql++; if (sql.startsWith('SELECT 1 WHERE EXISTS (SELECT 1 FROM live_share_incarnation')) calls.fence++; return prepare(sql); });
     const get = f.server.r2.get.bind(f.server.r2);
     vi.spyOn(f.server.r2, 'get').mockImplementation(key => { if (key.startsWith('live/')) calls.r2++; return get(key); });
     const fetcher: typeof fetch = async (url, init) => {
@@ -140,16 +140,16 @@ describe('actual same-origin recipient transport via Worker/SQLite/R2', () => {
       return answers;
     };
     await readAll();
-    expect(calls).toMatchObject({ count: 16, sql: 24, r2: 8 });
-    Object.assign(calls, { count: 0, sql: 0, r2: 0, bytes: 0 });
+    expect(calls).toMatchObject({ count: 16, sql: 24, fence: 16, r2: 8 });
+    Object.assign(calls, { count: 0, sql: 0, fence: 0, r2: 0, bytes: 0 });
     for (let tick = 0; tick < 30; tick++) await readAll();
-    expect(calls).toMatchObject({ count: 240, sql: 240, r2: 0 });
+    expect(calls).toMatchObject({ count: 240, sql: 240, fence: 240, r2: 0 });
     expect(calls.bytes).toBeLessThan(240 * 700);
     expect(await guests[0].commit(f.identity, edited, signal())).toMatchObject({ kind: 'saved' });
-    Object.assign(calls, { count: 0, sql: 0, r2: 0, bytes: 0 });
+    Object.assign(calls, { count: 0, sql: 0, fence: 0, r2: 0, bytes: 0 });
     const latest = await readAll();
     expect(latest.every(r => r.kind === 'snapshot' && r.snapshot.content.text === edited.text)).toBe(true);
-    expect(calls).toMatchObject({ count: 16, sql: 24, r2: 8 });
+    expect(calls).toMatchObject({ count: 16, sql: 24, fence: 16, r2: 8 });
     const current = latest[0];
     if (current.kind !== 'snapshot') throw new Error('Missing latest snapshot');
     const original = await readOwnedLiveRevision(account, current.snapshot.identity);
@@ -211,7 +211,7 @@ describe('actual same-origin recipient transport via Worker/SQLite/R2', () => {
 describe('explicit owner sharing controls and real owner transport', () => {
   it('owner creates bound View link, edits independently, revokes all, reissues fresh epoch and explicitly Saves Back', async () => {
     const server = accountTestServer({ now: NOW });
-    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId);
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId, TEST_LIVE_INCARNATION);
     const token = await testToken('user_a', NOW), requests: Request[] = [];
     // The disabled host uses same-origin account Worker routing here. No deployed proxy change.
     const client = new AccountClient(TEST_ORIGIN + '/api/v1', async () => token, async (url, init) => {

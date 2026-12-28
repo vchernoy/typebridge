@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict';
 import { randomBytes, createHash, generateKeyPairSync, sign, createCipheriv, createDecipheriv } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { URL, URLSearchParams } from 'node:url';
 import { createRequire } from 'node:module';
@@ -86,13 +87,15 @@ const grant = (doc, gen, epoch, originalId, l, role, expiry = Date.now()+120000)
 });
 const payload = (doc, h, l, text) => ({ nextCommitId: h.commitId, content: seal(l.key, Buffer.from(text), aad(doc,h)) });
 const params = h => new URLSearchParams(Object.entries(head(h)).map(([k,v])=>[k,String(v)])).toString();
-let mf;
-function setup(enabled, rateBudget=false, cleanup=false) {
+let mf, restoreScratch;
+const incarnation='a'.repeat(32), rotatedIncarnation='b'.repeat(32);
+function setup(enabled, rateBudget=false, cleanup=false, marker=incarnation, persistence={}) {
   return new Miniflare({
     modules: true, script: worker, compatibilityDate: '2026-08-06',
+    ...persistence,
     d1Databases: { DB: 'local-live-share' }, r2Buckets: { BLOBS: 'local-live-share' },
     bindings: { ALLOWED_ORIGIN: origin, AUTH_ISSUER: issuer, AUTH_ALLOWED_USERS: 'owner,other',
-      ...(enabled ? { LIVE_SHARE_ENABLED: '1' } : {}), ...(cleanup ? { LIVE_SHARE_CLEANUP_ENABLED:'1' } : {}) },
+      ...(enabled ? { LIVE_SHARE_ENABLED: '1', LIVE_SHARE_INCARNATION: marker } : {}), ...(cleanup ? { LIVE_SHARE_CLEANUP_ENABLED:'1', LIVE_SHARE_INCARNATION:marker } : {}) },
     ...(cleanup?{unsafeTriggerHandlers:true}:{}),
     ...(rateBudget?{ratelimits:{
       LIVE_HEAD_LIMITER:{namespace_id:'6920',simple:{limit:240,period:60}},
@@ -126,6 +129,8 @@ async function migrate(db){
     }
     eq(sql,[]);
   }
+  // Explicit local fixture provisioning, not runtime migration/repair.
+  await db.prepare('INSERT INTO live_share_incarnation(singleton,incarnation) VALUES(1,?)').bind(incarnation).run();
 }
 try {
   mf = setup(false);
@@ -441,7 +446,7 @@ try {
   const cleanNext={...cleanHead,revision:2,commitId:id()};
   await dispatch(cleanPath,'PUT','Live '+cleanKey.token,{...head(cleanHead),...payload(cleanDoc,cleanNext,cleanKey,JSON.stringify(clientEdited))});
   await dispatch(cleanPath+'/revoke','POST',owner,revokeScope(cleanHead,originalId));
-  const cleanOld=Date.now()-3_600_001,wall=Date.now(),claim=cleanupDb.prepare('INSERT INTO live_share_orphans(object_key,owner_id,state,since) VALUES (?,?,?,?)');
+  const cleanOld=Date.now()-3_600_001,wall=Date.now(),claim=cleanupDb.prepare(`INSERT INTO live_share_orphans(object_key,incarnation,owner_id,state,since) VALUES (?,'${incarnation}',?,?,?)`);
   const keys=Array.from({length:405},()=> 'live/'+id()+'/'+id());
   for(let i=0;i<keys.length;i++){await claim.bind(keys[i],'synthetic-owner-'+Math.floor(i/50),'discard',0).run();await cleanupR2.put(keys[i],'synthetic orphan');}
   const unknownKey='live/'+id()+'/'+id(),freshKey='live/'+id()+'/'+id();
@@ -463,7 +468,69 @@ try {
   eq((await dispatch(cleanPath+'/history','GET',owner)).versions.map(v=>v.revision),[1]);
   eq(JSON.parse(open(cleanKey.key,(await dispatch(cleanPath+'/content?'+params(cleanNext),'GET',owner)).content,aad(cleanDoc,cleanNext)).toString()),clientEdited);
   eq((await dispatch('/account/docs/'+originalId,'GET',owner)).revision,1);
+  // Synthetic exact rollback with independent Worker configuration rotation.
+  // Use only a private temporary local persistence directory; disposing the
+  // old local Worker drains it before reattaching the same D1/R2 data.
+  await mf.dispose();restoreScratch=await mkdtemp(resolve(tmpdir(),'typebridge-live-restore-'));
+  const persistence={d1Persist:resolve(restoreScratch,'d1'),r2Persist:resolve(restoreScratch,'r2')};
+  mf=setup(true,false,false,incarnation,persistence);
+  const restoreDb=await mf.getD1Database('DB'),restoreR2=await mf.getR2Bucket('BLOBS');
+  await migrate(restoreDb);
+  await dispatch('/account/keys/recovery-code?base=0','PUT',owner,{keyId,wrapped:{method:'recovery-code',...wrappedMaster}});
+  await dispatch('/account/docs/'+originalId+'?base=0&key='+keyId,'PUT',owner,privatePayload(1,'original','before'));
+  const restoreOriginal=await dispatch('/account/docs/'+originalId,'GET',owner);
+  const restoreDoc=id(),restoreKey=link(),restoreHead={id:restoreDoc,generation:id(),revision:1,commitId:id(),epoch:1},restorePath='/live/'+restoreDoc;
+  await dispatch(restorePath,'POST',owner,{generation:restoreHead.generation,
+    original:{id:originalId,revision:1,fingerprint:restoreOriginal.fingerprint},
+    ...grant(restoreDoc,restoreHead.generation,1,originalId,restoreKey,'edit'),
+    ...payload(restoreDoc,restoreHead,restoreKey,JSON.stringify(clientInitial))},201);
+  const restoreNext={...restoreHead,revision:2,commitId:id()},restoreGuest='Live '+restoreKey.token;
+  await dispatch(restorePath,'PUT',restoreGuest,{...head(restoreHead),...payload(restoreDoc,restoreNext,restoreKey,JSON.stringify(clientEdited))});
+  const snapshot=await restoreDb.prepare('SELECT * FROM live_share_docs WHERE id=?').bind(restoreDoc).first();
+  const readSnapshot=async db=>Object.fromEntries(await Promise.all(['live_share_incarnation','live_share_docs','live_share_commits','live_share_tokens','live_share_versions','live_share_orphans'].map(async table=>[table,(await db.prepare('SELECT * FROM '+table).all()).results])));
+  const orphan='live/'+id()+'/'+id();
+  await restoreDb.prepare("INSERT INTO live_share_orphans(object_key,incarnation,owner_id,state,since) VALUES(?,?,?,'discard',0)").bind(orphan,incarnation,'owner').run();
+  await restoreR2.put(orphan,'old incarnation orphan');
+  const snapshotD1=await readSnapshot(restoreDb),snapshotR2=(await restoreR2.list()).objects.map(o=>o.key).sort();
+  await dispatch(restorePath+'/revoke','POST',owner,revokeScope(restoreHead,originalId));
+  await dispatch(restorePath,'GET',restoreGuest,undefined,404);
+  await restoreDb.prepare('DELETE FROM live_share_tokens WHERE token_hash=?').bind(snapshot.token_hash).run();
+  await restoreDb.prepare('UPDATE live_share_docs SET token_hash=?,role=?,expires_at=?,updated_at=? WHERE id=?').bind(snapshot.token_hash,snapshot.role,snapshot.expires_at,snapshot.updated_at,restoreDoc).run();
+  eq(await readSnapshot(restoreDb),snapshotD1);eq((await restoreR2.list()).objects.map(o=>o.key).sort(),snapshotR2);
+  await dispatch(restorePath,'GET',restoreGuest); // same-config rollback remains indistinguishable
+  await mf.dispose();mf=setup(true,false,true,rotatedIncarnation,persistence);
+  const reopenedDb=await mf.getD1Database('DB'),reopenedR2=await mf.getR2Bucket('BLOBS');
+  eq(await readSnapshot(reopenedDb),snapshotD1);
+  const staleBack={...privatePayload(2,'old reviewed','no overwrite'),liveSaveBack:{id:restoreDoc,...head(restoreNext),grantPresent:true,fingerprint:restoreOriginal.fingerprint}};
+  const backPath='/account/docs/'+originalId+'?base=1&key='+keyId+'&keepDeleted=1';
+  for(const [path,method,auth,data] of [
+    [restorePath,'GET',restoreGuest],[restorePath+'/content?'+params(restoreNext),'GET',restoreGuest],
+    [restorePath,'GET',owner],[restorePath+'/history','GET',owner],[restorePath+'/history?'+params(restoreHead),'GET',owner],
+    ['/live/by-original/'+originalId,'GET',owner],[restorePath,'PUT',restoreGuest,{}],[restorePath,'PUT',owner,{}],
+    [restorePath+'/revoke','POST',owner,revokeScope(restoreHead,originalId)],[restorePath+'/reissue','POST',owner,{}],
+    ['/live/'+id(),'POST',owner,{}],['/live/'+id()+'/continue','POST',owner,{}],[backPath,'PUT',owner,staleBack]
+  ])eq((await dispatch(path,method,auth,data,503)).error,'live_unavailable');
+  await runCleanup();eq(await readSnapshot(reopenedDb),snapshotD1);eq((await reopenedR2.list()).objects.map(o=>o.key).sort(),snapshotR2);
+  await reopenedDb.prepare('UPDATE live_share_incarnation SET incarnation=? WHERE singleton=1').bind(rotatedIncarnation).run();
+  // Deliberate local fixture reprovision alone never reauthorizes old rows.
+  await dispatch(restorePath,'GET',restoreGuest,undefined,404);await dispatch(restorePath,'GET',owner,undefined,404);
+  await dispatch(restorePath+'/history','GET',owner,undefined,404);
+  eq((await dispatch('/live/by-original/'+originalId,'GET',owner)).copies,[]);
+  await dispatch(backPath,'PUT',owner,staleBack,409);await runCleanup();
+  eq(await (await reopenedR2.get(orphan)).text(),'old incarnation orphan');
+  eq((await reopenedDb.prepare('SELECT * FROM live_share_docs WHERE id=?').bind(restoreDoc).first()).incarnation,incarnation);
+  eq((await dispatch('/account/docs/'+originalId,'GET',owner)).revision,1);
+  const newDoc=id(),newKey=link(),newHead={id:newDoc,generation:id(),revision:1,commitId:id(),epoch:1};
+  await dispatch('/live/'+newDoc,'POST',owner,{generation:newHead.generation,
+    original:{id:originalId,revision:1,fingerprint:restoreOriginal.fingerprint},
+    ...grant(newDoc,newHead.generation,1,originalId,newKey,'edit'),
+    ...payload(newDoc,newHead,newKey,JSON.stringify(clientInitial))},201);
+  eq((await dispatch('/live/by-original/'+originalId,'GET',owner)).copies.map(c=>c.id),[newDoc]);
+  await dispatch('/live/'+newDoc,'GET','Live '+newKey.token);
+  await dispatch(backPath,'PUT',owner,privatePayload(2,'ordinary still works','ordinary'));
+  eq((await dispatch('/account/docs/'+originalId,'GET',owner)).revision,2);
   process.stdout.write(`Miniflare ${version}: ${checks} actual local Worker/D1/R2 assertions passed\n`);
 } finally {
   await mf?.dispose();
+  if(restoreScratch)await rm(restoreScratch,{recursive:true,force:true});
 }

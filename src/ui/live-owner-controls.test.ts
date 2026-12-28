@@ -1,7 +1,7 @@
 import { sealLiveDocument } from '../account/keys';
 import { liveTestLocation } from '../account/live-share-test-location';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { accountTestServer, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
+import { accountTestServer, TEST_LIVE_INCARNATION, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
 import { LiveShareStore } from '../../server/src/live-share-store';
 import { Account } from '../account/account';
 import type { SignInProvider } from '../account/sign-in';
@@ -67,7 +67,7 @@ afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals()
 
 async function fixture() {
   const server = accountTestServer({ now: () => Date.now() });
-  server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId);
+  server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId, TEST_LIVE_INCARNATION);
   let token: string | null = null;
   let tokenWait: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;
   let holdReply: { matches: (req: Request) => boolean; entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;

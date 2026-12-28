@@ -1,7 +1,13 @@
 -- Live Share (#692). Additive schema only; no account document is modified. The API is disabled
 -- until explicitly enabled. Owner-wrapped keys and document content are ciphertext.
+-- Empty by default: no migration or request can silently authorize restored rows.
+CREATE TABLE live_share_incarnation (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  incarnation TEXT NOT NULL CHECK (length(incarnation) = 32 AND incarnation NOT GLOB '*[^a-f0-9]*')
+);
 CREATE TABLE live_share_docs (
   id TEXT PRIMARY KEY,
+  incarnation TEXT NOT NULL CHECK (length(incarnation) = 32 AND incarnation NOT GLOB '*[^a-f0-9]*'),
   owner_id TEXT NOT NULL,
   original_id TEXT NOT NULL,
   -- A cap continuation is a new independent working copy. One successor per
@@ -42,13 +48,14 @@ CREATE TABLE live_share_tokens (
 -- orphan. Only a written (settled, unfenced) claim can become a live revision.
 CREATE TABLE live_share_orphans (
   object_key TEXT PRIMARY KEY,
+  incarnation TEXT NOT NULL CHECK (length(incarnation) = 32 AND incarnation NOT GLOB '*[^a-f0-9]*'),
   owner_id TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('pending', 'written', 'fenced', 'discard')),
   -- Pending/written/fenced reservation or last attempt; discard next retry time.
   since INTEGER NOT NULL
 );
 CREATE INDEX live_share_orphans_owner ON live_share_orphans(owner_id);
-CREATE INDEX live_share_orphans_due ON live_share_orphans(since, state, object_key);
+CREATE INDEX live_share_orphans_due ON live_share_orphans(incarnation, since, state, object_key);
 
 CREATE TRIGGER live_share_created AFTER INSERT ON live_share_docs BEGIN
   INSERT INTO live_share_commits(doc_id, commit_id) VALUES (new.id, new.commit_id);
@@ -67,6 +74,7 @@ END;
 -- The current head is never stored here until it is actually replaced.
 CREATE TABLE live_share_versions (
   doc_id TEXT NOT NULL,
+  incarnation TEXT NOT NULL CHECK (length(incarnation) = 32 AND incarnation NOT GLOB '*[^a-f0-9]*'),
   owner_id TEXT NOT NULL,
   original_id TEXT NOT NULL,
   generation TEXT NOT NULL,
@@ -85,13 +93,13 @@ CREATE TRIGGER live_share_version_immutable BEFORE UPDATE ON live_share_versions
 END;
 -- Pruned content stays a tracked, settled discard until deletion succeeds.
 CREATE TRIGGER live_share_version_pruned AFTER DELETE ON live_share_versions BEGIN
-  INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (old.object_key, old.owner_id, 'discard', 0);
+  INSERT INTO live_share_orphans(object_key, incarnation, owner_id, state, since) VALUES (old.object_key, old.incarnation, old.owner_id, 'discard', 0);
 END;
 CREATE TRIGGER live_share_replaced AFTER UPDATE OF object_key ON live_share_docs
 WHEN old.object_key <> new.object_key BEGIN
   DELETE FROM live_share_orphans WHERE object_key = new.object_key;
-  INSERT INTO live_share_versions(doc_id, owner_id, original_id, generation, revision, commit_id, epoch, wrapped_key, object_key, size, saved_at, kept_at)
-  VALUES(old.id, old.owner_id, old.original_id, old.generation, old.revision, old.commit_id, old.epoch, old.wrapped_key, old.object_key, old.size, old.saved_at, new.saved_at);
+  INSERT INTO live_share_versions(doc_id, incarnation, owner_id, original_id, generation, revision, commit_id, epoch, wrapped_key, object_key, size, saved_at, kept_at)
+  VALUES(old.id, old.incarnation, old.owner_id, old.original_id, old.generation, old.revision, old.commit_id, old.epoch, old.wrapped_key, old.object_key, old.size, old.saved_at, new.saved_at);
   -- Atomic equivalent of version-policy.ts: newest 10, then first of each older day
   -- (UTC on the server), at most 30 and 5 MiB of sealed content. The first is always kept.
   -- Window sums include all eligible candidates, including the first that does not fit.
@@ -126,4 +134,14 @@ END;
 CREATE TRIGGER live_share_continuation_immutable BEFORE UPDATE OF continued_from ON live_share_docs
 WHEN old.continued_from IS NOT new.continued_from BEGIN
   SELECT RAISE(ABORT, 'immutable continuation source');
+END;
+
+-- Updating the independent singleton is never enough to bless old copies.
+CREATE TRIGGER live_share_incarnation_immutable BEFORE UPDATE OF incarnation ON live_share_docs
+WHEN old.incarnation <> new.incarnation BEGIN
+  SELECT RAISE(ABORT, 'immutable live incarnation');
+END;
+CREATE TRIGGER live_share_claim_incarnation_immutable BEFORE UPDATE OF incarnation ON live_share_orphans
+WHEN old.incarnation <> new.incarnation BEGIN
+  SELECT RAISE(ABORT, 'immutable live claim incarnation');
 END;

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
+import { accountTestServer, TEST_LIVE_INCARNATION, TEST_API, testToken } from '../../server/src/test-account-server';
 import { sha256Hex } from '../../server/src/api';
 import { LiveShareStore } from '../../server/src/live-share-store';
 import { AccountClient } from './client';
@@ -19,7 +19,7 @@ const accountPayload = ({ title, text, format }: AccountDocumentContent) => ({ t
 
 async function fixture() {
   const server = accountTestServer({ now: NOW });
-  server.deps.liveShare = new LiveShareStore(server.d1, server.r2, ID);
+  server.deps.liveShare = new LiveShareStore(server.d1, server.r2, ID, TEST_LIVE_INCARNATION);
   const token = await testToken('user_a', NOW);
   const client = new AccountClient(TEST_API, async () => token, server.fetch);
   const unlocked = await setUpAccount(client);
@@ -133,7 +133,7 @@ describe('durable original binding, source and restore ABA fences', () => {
     expect(await f.stored()).toEqual({ revision: 1, ...accountPayload(original) });
   });
 
-  it.each(['edit', 'revoke', 'reissue'] as const)('fences source %s while the private upload is already in progress', async (event) => {
+  it.each(['edit', 'revoke', 'reissue', 'rotate-incarnation'] as const)('fences source %s while the private upload is already in progress', async (event) => {
     const f = await fixture(), reviewed = await f.inspect();
     const put = f.server.r2.put.bind(f.server.r2);
     let once = true;
@@ -141,6 +141,7 @@ describe('durable original binding, source and restore ABA fences', () => {
       if (once && key.startsWith('a/')) {
         once = false;
         if (event === 'edit') await f.edit();
+        else if (event === 'rotate-incarnation') f.server.d1.db.prepare('UPDATE live_share_incarnation SET incarnation=?').run('b'.repeat(32));
         else {
           await f.revoke();
           if (event === 'reissue') {

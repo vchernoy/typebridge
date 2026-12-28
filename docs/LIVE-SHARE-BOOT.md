@@ -622,3 +622,89 @@ operation is provisioned in this candidate. Both the automatic fence and
 the exact approved operational procedure must be independently designed,
 implemented and acceptance-tested before production. The current disabled
 tests and cleanup cannot claim external identical-rollback protection.
+
+### Controlled restore incarnation guard (disabled implementation)
+
+This implements only the fail-closed seam for option 1 above; no production
+marker, data migration, repair or backup/restore has been performed.
+The independent non-secret `LIVE_SHARE_INCARNATION` Worker configuration
+is a 32-character lowercase hexadecimal random incarnation ID, not a key
+or access token. It must live outside the protected D1/R2 restore scope.
+It is intentionally absent from deployed config. The additive not-deployed
+schema creates an **empty** singleton `live_share_incarnation`; no fetch,
+scheduled job or migration code auto-initializes or rewrites it.
+The local fixture explicitly provisions a synthetic matching marker.
+
+Every Live Share API request checks the singleton against the independent
+configuration before user/token authentication, rate processing or any
+live metadata/content access. Missing/invalid config, missing singleton,
+mismatch or singleton read failure produces a generic unavailable response.
+Current-copy metadata, discovery, owner/guest reads, retained history,
+create/continue, content CAS, revoke/reissue and guarded Save Back also
+check the incarnation in their SQL scope. Upload reservations and
+settled/uncertain orphan claims are incarnation-bound and scoped to
+cleanup; an old writer cannot commit after the singleton changes. A
+private guarded Save Back performs a fresh source/binding check before
+upload, then includes both the exact source incarnation and singleton in
+the existing private atomic CAS. The ordinary unguarded account routes
+retain their existing behavior; they make no singleton query.
+
+Simply replacing the singleton with a new ID **does not authorize any
+restored document, grant or claim**. Each copy is bound to its immutable
+creation incarnation; versions and claims inherit that association.
+Old-incarnation rows, R2 ciphertext, key wrappers, retained history and
+claims remain physically intact but unavailable through normal owner/
+guest Live Share operations, including history, discovery and Save Back.
+Old rows continue counting against the existing storage/document/claim
+caps; no silent quota reset, deletion, in-place rebind or token/key
+reissue is provided. A new copy from a verified private original can be
+created only after explicit fixture provision of a matching current
+singleton and with the ordinary available quota. Old owner recovery
+and controlled sanitation/reissue require a separately reviewed and
+approved offline recovery path before any production rollout; one may
+need a tool to inspect exact old encrypted snapshots under owner-only
+authentication, create new independent identities/keys/grants and fence
+or archive the old data without bypassing consent or overwriting original
+documents. This is intentionally not implemented by changing a singleton
+or blessing old rows. No automatic release of old-incarnation uncertain
+claims is permitted.
+
+The healthy poll now makes one additional D1 singleton read per live API
+request, not an additional R2 request: eight visible windows at the 2s
+target make 240 metadata/head reads plus 240 singleton reads per minute
+(480 D1 statements; zero R2 reads on unchanged data). Cold/changed bursts
+also check the singleton per request. Pre-authenticated rejected live
+traffic can consume a singleton read, so aggregate abuse/cost budgeting
+and edge ingress rate protection remain release gates. Scheduled cleanup
+checks the singleton inside the bounded claim selection/finalization
+SQL, retaining the existing 50-statement upper bound, and cannot select
+old-incarnation claims even with a newly provisioned singleton.
+
+Local synthetic tests restore exactly the same D1 rows and token ledger
+after revocation and preserve all R2 bytes. They intentionally demonstrate
+that same-config rollback is undetectable; then rotate the independent
+configuration and verify unavailable responses, no old grants/read/history/
+discovery/revoke/reissue/publish/Save Back/cleanup. After test-only singleton
+provision, old rows remain invisible and immutable and no old claim is
+removed; a newly created copy works and ordinary private writes work.
+A held R2 upload and private Save Back CAS are fenced when the singleton
+changes. Actual local Workerd tests use a temporary local D1/R2 persistence
+directory and a disposed/restarted Worker with a different configuration,
+not a remote restore or new cloud resource.
+
+For a real controlled restore, the operator MUST first freeze ingress and
+drain all old Worker versions, in-flight R2 put/delete, scheduled jobs and
+retries, then advance the independent config and restore the protected
+D1/R2 data. Do not permit old workers with the old marker to serve traffic
+against restored old data. Do not restore the independent marker with
+the database. Validate the mismatch, preserve all old content, complete
+the separately approved offline owner recovery/sanitation/reissue design,
+and only then provision the new singleton and resume new-incarnation
+traffic. Without that operational freeze/drain, a previously authorized
+read or already-dispatched R2 operation may still complete; the SQL
+checks do not claim cross-system transactional rollback. Arbitrary
+out-of-band restores without rotating the independent configuration, or
+restoring it too, remain **undetectable**; the external monotonic
+authorization/head ledger (option 2) remains necessary for that stronger
+guarantee. No live production activation until this policy is reviewed,
+implemented where required and independently acceptance-tested.

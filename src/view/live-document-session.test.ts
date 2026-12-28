@@ -8,7 +8,7 @@ import { createEditorState } from './editor-state';
 import type { StatusLine } from '../ui/status-line';
 import { createSaver, type SaveResult } from './saver';
 import { randomBytes } from 'node:crypto';
-import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
+import { accountTestServer, TEST_LIVE_INCARNATION, TEST_API, testToken } from '../../server/src/test-account-server';
 import { sha256Hex } from '../../server/src/api';
 import { LiveShareStore } from '../../server/src/live-share-store';
 import { AccountClient } from '../account/client';
@@ -686,7 +686,7 @@ describe('coalesced publication after ordinary Saver completion', () => {
 describe('synthetic two windows connected through actual encrypted Worker API', () => {
   it('publishes one ordinary edit, updates an independently read-only window, keeps original and history', async () => {
     const now = 1_700_000_000_000, server = accountTestServer({ now });
-    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const ownerToken = await testToken('user_a', now), client = new AccountClient(TEST_API, async () => ownerToken, server.fetch);
     const unlocked = await setUpAccount(client), originalId = ID(9), liveKey = await generateKey();
     await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
@@ -739,7 +739,7 @@ describe('synthetic two windows connected through actual encrypted Worker API', 
 describe('disabled actual shared-host mounting seam', () => {
   it.each([false, true])('owner and anonymous ordinary hosts use real encrypted transports, publish/reconcile and recover (autoPublish=%s)', async autoPublish => {
     const now = 1_700_000_000_000, server = accountTestServer({ now });
-    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const token = await testToken('user_a', now), origin = 'https://typebridge.net';
     let dropOwnerAck = true, dropGuestAck = true, ownerPuts = 0, guestPuts = 0;
     const client = new AccountClient(origin + '/api/v1', async () => token, async (url, init) => {
@@ -864,7 +864,7 @@ describe('disabled actual shared-host mounting seam', () => {
 
   it.each(['recipient-disable', 'recipient-route', 'legacy-owner-disable'] as const)('observed outer lifetime loss is terminal for %s but local recovery remains', async how => {
     const now = 1_700_000_000_000, server = accountTestServer({ now });
-    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const origin = 'https://typebridge.net', token = await testToken('user_a', now);
     const requests = vi.fn(server.fetch), client = new AccountClient(origin + '/api/v1', async () => token, requests);
     const unlocked = await setUpAccount(client), unsubscribe = vi.fn();
@@ -940,7 +940,7 @@ describe('disabled actual shared-host mounting seam', () => {
 
   it('a View grant cannot mount writable, and a host that conflicts with the new mirror identity is rejected without replacing its text', async () => {
     const now = 1_700_000_000_000, server = accountTestServer({ now });
-    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const origin = 'https://typebridge.net', token = await testToken('user_a', now);
     const client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
     const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked }, originalId = ID(91);
@@ -998,7 +998,7 @@ describe('recipient launcher with actual early HTML gate and ordinary host', () 
   async function fixture(role: 'view' | 'edit') {
     let now = 1_700_000_000_000;
     const server = accountTestServer({ now: () => now });
-    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const origin = 'https://typebridge.net', token = await testToken('user_a', now);
     const client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
     const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
@@ -1165,7 +1165,7 @@ describe('owner independent child launcher: actual account and ordinary host', (
     const { Account } = await import('../account/account');
     const { createOwnerWindowLauncher } = await import('./live-owner-launch');
     const now = 1_700_000_000_000, server = accountTestServer({ now }), origin = 'https://typebridge.net';
-    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'), TEST_LIVE_INCARNATION);
     const token = await testToken('user_a', now), client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
     const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
     const originalId = ID(92);

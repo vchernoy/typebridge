@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import worker, { LIVE_CLEANUP_BATCH, LIVE_CLEANUP_ROUNDS, type Env } from './worker';
 import type { D1Like } from './store';
 import { randomBytes } from 'node:crypto';
-import { accountTestServer, TEST_API, testToken } from './test-account-server';
+import { accountTestServer, TEST_LIVE_INCARNATION, TEST_API, testToken } from './test-account-server';
 import { sha256Hex } from './api';
 import { VERSIONS_MAX, VERSIONS_MAX_BYTES, versionsToDrop } from '../../src/editor/version-policy';
 import { LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_REVISION, LIVE_MAX_UPLOAD_CLAIMS, LIVE_SWEEP_RETRY_MS, LiveShareStore } from './live-share-store';
@@ -23,7 +23,7 @@ type Reply = { status: number; body: Record<string, unknown>; headers: Headers }
 async function fixture(enabled = true) {
   let now = INITIAL;
   const env = accountTestServer({ now: () => now });
-  if (enabled) env.deps.liveShare = new LiveShareStore(env.d1, env.r2, ID);
+  if (enabled) env.deps.liveShare = new LiveShareStore(env.d1, env.r2, ID, TEST_LIVE_INCARNATION);
   const owner = 'Bearer ' + await testToken('user_a', now, { seconds: 10_000_000 });
   const other = 'Bearer ' + await testToken('user_b', now, { seconds: 10_000_000 });
   async function request(path: string, method: string, auth?: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
@@ -96,6 +96,93 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(data.body.head).not.toHaveProperty('originalId');
     expect(data.body.head).not.toHaveProperty('fingerprint');
     expect(f.d1.db.prepare('SELECT * FROM account_docs').all()).toEqual(before);
+  });
+
+  test('controlled identical rollback closes every live route, and singleton reprovision cannot bless old grants or claims', async () => {
+    const f = await fixture(), a = await f.create('edit', undefined, INITIAL + 10_800_000);
+    const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    expect(saved.status).toBe(200);
+    const head = saved.body as Head, newMarker = 'b'.repeat(32);
+    const readTables = () => Object.fromEntries(['live_share_incarnation', 'live_share_docs', 'live_share_commits', 'live_share_tokens', 'live_share_versions', 'live_share_orphans'].map(name => [name, f.d1.db.prepare('SELECT * FROM ' + name).all()]));
+    const oldClaim = 'live/' + ID() + '/' + ID();
+    f.d1.db.prepare("INSERT INTO live_share_orphans(object_key,incarnation,owner_id,state,since) VALUES (?,?,?,'discard',0)").run(oldClaim, TEST_LIVE_INCARNATION, 'user_a');
+    await f.r2.put(oldClaim, new Uint8Array([9]));
+    const backup = readTables(), backupObjects = new Map(f.r2.objects);
+    const row = backup.live_share_docs[0]!;
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, scope(head, f.original.id))).status).toBe(200);
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    // Synthetic identical restore: reinsert the old token via its normal
+    // trigger after removing just its retained ledger row, restoring every
+    // live table and R2 object byte-for-byte (no real backup/restore invoked).
+    f.d1.db.prepare('DELETE FROM live_share_tokens WHERE token_hash=?').run(row.token_hash as string);
+    f.d1.db.prepare('UPDATE live_share_docs SET token_hash=?,role=?,expires_at=?,updated_at=? WHERE id=?').run(row.token_hash as string, row.role as string, row.expires_at as number, row.updated_at as number, a.doc);
+    expect(readTables()).toEqual(backup);
+    expect(f.r2.objects).toEqual(backupObjects);
+    // Same-config rollback is indistinguishable, explicitly NOT protected.
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(200);
+    f.deps.liveShare = new LiveShareStore(f.d1, f.r2, ID, newMarker);
+    const attempts: Array<[string,string,string,unknown?]> = [
+      [a.path, 'GET', a.auth], [a.path + '/content?' + params(head), 'GET', a.auth],
+      [a.path, 'GET', f.owner], [a.path + '/history', 'GET', f.owner],
+      [a.path + '/history?' + params(a.head), 'GET', f.owner], ['/live/by-original/' + f.original.id, 'GET', f.owner],
+      [a.path, 'PUT', a.auth, { ...fields(head), ...next() }], [a.path, 'PUT', f.owner, { ...fields(head), ...next() }],
+      [a.path + '/revoke', 'POST', f.owner, scope(head,f.original.id)], [a.path + '/reissue', 'POST', f.owner, {}],
+      ['/live/' + ID(), 'POST', f.owner, {}], ['/live/' + ID() + '/continue', 'POST', f.owner, {}],
+    ];
+    const limiterCalls: string[] = [];
+    f.deps.limiter = { allow: async (_kind,key) => { limiterCalls.push(key); return true; } };
+    for(const [path,method,auth,body] of attempts) expect(await f.request(path,method,auth,body)).toMatchObject({ status:503, body:{error:'live_unavailable'} });
+    expect(limiterCalls).toEqual([]); // pre-auth/rate guard
+    expect((await f.request(a.path, 'GET', 'garbage')).status).toBe(503);
+    const saveBack = { wrappedKey: wrap(), sealedTitle: wrap(), content: cipher(),
+      liveSaveBack: { id:a.doc,...fields(head),grantPresent:true,fingerprint:f.original.fingerprint } };
+    const savePath='/account/docs/'+f.original.id+'?base=1&key='+KEY_ID+'&keepDeleted=1';
+    expect((await f.request(savePath, 'PUT', f.owner, saveBack)).status).toBe(503);
+    expect(await f.deps.liveShare.sweep(f.now(),0,10)).toBe(0);
+    expect(readTables()).toEqual(backup); expect(f.r2.objects).toEqual(backupObjects);
+    // This is an explicit TEST fixture action, not an application repair.
+    f.d1.db.prepare('UPDATE live_share_incarnation SET incarnation=? WHERE singleton=1').run(newMarker);
+    for (const [path,method,auth,body] of attempts.slice(0,10)) {
+      const answer=await f.request(path,method,auth,body);
+      if(path.includes('/by-original/')) expect(answer.body.copies).toEqual([]);
+      else expect(answer.status).toBe(404);
+    }
+    expect((await f.request(savePath,'PUT',f.owner,saveBack)).status).toBe(409);
+    expect(await f.deps.liveShare.sweep(f.now(),0,10)).toBe(0);
+    expect(f.r2.objects).toEqual(backupObjects);
+    expect(f.d1.db.prepare('SELECT * FROM live_share_docs WHERE id=?').get(a.doc)).toEqual(row);
+    expect(()=>f.d1.db.prepare('UPDATE live_share_docs SET incarnation=? WHERE id=?').run(newMarker,a.doc)).toThrow('immutable live incarnation');
+    const fresh = await f.create();
+    expect((await f.request(fresh.path,'GET',fresh.auth)).status).toBe(200);
+    expect((await f.request('/live/by-original/'+f.original.id,'GET',f.owner)).body.copies).toMatchObject([{id:fresh.doc}]);
+    expect((await f.request(a.path,'GET',a.auth)).status).toBe(404);
+    // Ordinary private operations still work and carry no live incarnation.
+    expect((await f.request('/account/docs/'+f.original.id,'GET',f.owner)).body.revision).toBe(1);
+    expect((await f.request(savePath,'PUT',f.owner,{wrappedKey:wrap(),sealedTitle:wrap(),content:cipher()})).status).toBe(200);
+  });
+
+  test('missing/invalid singleton or marker fails closed; old in-flight CAS cannot commit after marker changes', async () => {
+    const f = await fixture(), a = await f.create('edit', undefined, INITIAL + 10_800_000), marker = 'b'.repeat(32);
+    for(const missing of ['', 'invalid', marker]) {
+      f.deps.liveShare = new LiveShareStore(f.d1,f.r2,ID,missing);
+      expect((await f.request(a.path,'GET',a.auth)).status).toBe(503);
+    }
+    f.deps.liveShare = new LiveShareStore(f.d1,f.r2,ID,TEST_LIVE_INCARNATION);
+    f.d1.db.exec('DELETE FROM live_share_incarnation');
+    expect((await f.request(a.path,'GET',f.owner)).status).toBe(503);
+    expect((await f.request('/account/docs/'+f.original.id,'GET',f.owner)).status).toBe(200);
+    f.d1.db.prepare('INSERT INTO live_share_incarnation(singleton,incarnation) VALUES(1,?)').run(TEST_LIVE_INCARNATION);
+    const arrived=deferred(), release=deferred(), put=f.r2.put.bind(f.r2);
+    f.r2.put=async(key,value)=>{arrived.resolve();await release.promise;await put(key,value);};
+    const pending=f.request(a.path,'PUT',a.auth,{...fields(a.head),...next()});
+    await arrived.promise;
+    f.d1.db.prepare('UPDATE live_share_incarnation SET incarnation=?').run(marker);
+    release.resolve(); expect((await pending).status).toBe(404);
+    expect(f.d1.db.prepare('SELECT revision FROM live_share_docs WHERE id=?').get(a.doc)?.revision).toBe(1);
+    expect(f.d1.db.prepare('SELECT state,incarnation FROM live_share_orphans').get()).toEqual({state:'discard',incarnation:TEST_LIVE_INCARNATION});
+    const newer=new LiveShareStore(f.d1,f.r2,ID,marker);
+    expect(await newer.sweep(f.now(),0,10)).toBe(0);
+    expect(await f.deps.liveShare.sweep(f.now(),0,10)).toBe(0);
   });
 
   test('creation requires exact owned original; binding cannot be switched and races fail atomically', async () => {
@@ -286,7 +373,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     const orphan = f.d1.db.prepare('SELECT object_key, state FROM live_share_orphans').get();
     expect(orphan?.state).toBe('discard');
     expect(f.r2.objects.has(orphan?.object_key as string)).toBe(true);
-    const restarted = new LiveShareStore(f.d1, f.r2, ID);
+    const restarted = new LiveShareStore(f.d1, f.r2, ID, TEST_LIVE_INCARNATION);
     f.r2.delete = originalDelete;
     expect(await restarted.sweep(f.now(), 0, 10)).toBe(0);
     f.advance(LIVE_SWEEP_RETRY_MS);
@@ -333,7 +420,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(f.liveObjects()).toBe(2);
     // An uncertain put must not let the sweep remove its durable fence.
     expect(f.d1.db.prepare('SELECT state FROM live_share_orphans').get()?.state).toBe('fenced');
-    const restarted = new LiveShareStore(f.d1, f.r2, ID);
+    const restarted = new LiveShareStore(f.d1, f.r2, ID, TEST_LIVE_INCARNATION);
     f.advance(3_600_001);
     expect(await restarted.sweep(f.now(), 3_600_000, 10)).toBe(1);
     expect(f.liveObjects()).toBe(1);
@@ -344,7 +431,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
   test('outstanding upload claims are bounded atomically across arbitrary create IDs and never aged out unsafely', async () => {
     const f = await fixture();
     const count = () => f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count;
-    const seed = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (?, 'user_a', 'fenced', ?)");
+    const seed = f.d1.db.prepare(`INSERT INTO live_share_orphans(object_key, incarnation, owner_id, state, since) VALUES (?, '${TEST_LIVE_INCARNATION}', 'user_a', 'fenced', ?)`);
     for (let i = 0; i < LIVE_MAX_UPLOAD_CLAIMS - 1; i++) seed.run('live/fenced/' + i, INITIAL);
     const originalPut = f.r2.put.bind(f.r2), arrived = deferred(), release = deferred();
     f.r2.put = async (key, value) => { arrived.resolve(); await release.promise; await originalPut(key, value); };
@@ -369,7 +456,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
     expect(saved.status).toBe(200);
     const before = new Map(f.r2.objects);
-    const seed = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key,owner_id,state,since) VALUES (?,?,?,?)");
+    const seed = f.d1.db.prepare(`INSERT INTO live_share_orphans(object_key,incarnation,owner_id,state,since) VALUES (?,'${TEST_LIVE_INCARNATION}',?,?,?)`);
     const keys = Array.from({ length: 4 }, () => 'live/' + ID() + '/' + ID());
     for (const key of keys) { seed.run(key, 'user_a', 'discard', 0); await f.r2.put(key, new Uint8Array([1])); }
     const deleteOriginal = f.r2.delete.bind(f.r2), entered = deferred(), release = deferred();
@@ -382,7 +469,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     };
     const firstSweep = f.deps.liveShare!.sweep(f.now(), 3_600_000, 2);
     await entered.promise;
-    const restarted = new LiveShareStore(f.d1, f.r2, ID);
+    const restarted = new LiveShareStore(f.d1, f.r2, ID, TEST_LIVE_INCARNATION);
     expect(await restarted.sweep(f.now(), 3_600_000, 2)).toBe(2);
     expect(new Set(deleted).size).toBe(4);
     release.resolve(); expect(await firstSweep).toBe(0);
@@ -400,7 +487,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     const head = saved.body as Head;
     await f.request(a.path + '/revoke', 'POST', f.owner, scope(head, f.original.id));
     const baseline = new Map(f.r2.objects);
-    const claim = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key,owner_id,state,since) VALUES (?,?,?,?)");
+    const claim = f.d1.db.prepare(`INSERT INTO live_share_orphans(object_key,incarnation,owner_id,state,since) VALUES (?,'${TEST_LIVE_INCARNATION}',?,?,?)`);
     const wall = Date.now(), old = wall - 3_600_001, n = LIVE_CLEANUP_BATCH * LIVE_CLEANUP_ROUNDS + 13;
     const settled = Array.from({ length: n }, () => 'live/' + ID() + '/' + ID());
     for (let i = 0; i < n; i++) { claim.run(settled[i], 'owner_' + Math.floor(i / 50), 'discard', 0); await f.r2.put(settled[i], new Uint8Array([1])); }
@@ -422,7 +509,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     }
     let queries = 0, liveQueries = 0;
     const counted: D1Like = { prepare(sql) { queries++; if (sql.includes('live_share_orphans')) liveQueries++; return f.d1.prepare(sql); } };
-    const env: Env = { DB: counted, BLOBS: f.r2 };
+    const env: Env = { DB: counted, BLOBS: f.r2, LIVE_SHARE_INCARNATION: TEST_LIVE_INCARNATION };
     await worker.scheduled(undefined, env);
     expect(liveQueries).toBe(0);
     expect(settled.every(key => f.r2.objects.has(key))).toBe(true);
@@ -540,7 +627,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
       head = result.body as Head;
     }
     const count = () => f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count;
-    const seed = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (?, 'user_a', 'fenced', ?)");
+    const seed = f.d1.db.prepare(`INSERT INTO live_share_orphans(object_key, incarnation, owner_id, state, since) VALUES (?, '${TEST_LIVE_INCARNATION}', 'user_a', 'fenced', ?)`);
     for (let i = 0; i < LIVE_MAX_UPLOAD_CLAIMS - 9; i++) seed.run('live/fenced/' + i, INITIAL);
     const history = (await f.request(a.path + '/history', 'GET', f.owner)).body;
     expect((await f.request(a.path, 'PUT', a.auth, { ...fields(head), ...next() })).status).toBe(409);
@@ -559,7 +646,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
       expect(ra.status).toBe(200); expect(rb.status).toBe(200);
       headA = ra.body as Head; headB = rb.body as Head;
     }
-    const seed = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (?, 'user_a', 'fenced', ?)");
+    const seed = f.d1.db.prepare(`INSERT INTO live_share_orphans(object_key, incarnation, owner_id, state, since) VALUES (?, '${TEST_LIVE_INCARNATION}', 'user_a', 'fenced', ?)`);
     for (let i = 0; i < LIVE_MAX_UPLOAD_CLAIMS - 10; i++) seed.run('live/fenced/' + i, INITIAL);
     const count = () => Number(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count);
     const originalPut = f.r2.put.bind(f.r2), arrivedA = deferred(), arrivedB = deferred(), releaseA = deferred(), releaseB = deferred();
