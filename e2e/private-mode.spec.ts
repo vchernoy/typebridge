@@ -270,6 +270,10 @@ test('last-save failure then flag-only success warns when the change log did not
   await waitForEditorReady(page);
   await page.locator('#editor').fill('Flag only base');
   await expect(status(page)).toHaveText('Saved locally');
+  // Keep the background autosave debounce from consuming the one-shot failure while
+  // the checkbox waits for stability. The explicit private transition must flush it.
+  await page.clock.install({ time: new Date() });
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
   // Fail the first documents put (full last save), allow the flag-only put, and block change-log writes
   // so protects() is false and the SAVE_FAILED warning is shown.
   await page.evaluate(() => {

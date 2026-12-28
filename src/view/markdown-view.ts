@@ -95,9 +95,20 @@ export function setupMarkdownView(deps: {
   let live: ReturnType<typeof import('./active-renderer').mountDocument> | undefined;
   let renderer: ReturnType<typeof import('./active-renderer').createDocumentRenderer> | undefined;
   let acceptedSource: { id: string; text: string; quizSeeds: ReadonlySet<string | undefined> } | undefined;
+  let visibleDocumentId: string | undefined;
+  let visibleStage: HTMLElement | undefined;
+  let pendingHost: HTMLElement | undefined;
   let pageActive = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const stop = (): void => { generation++; clearTimeout(timer); stopDiagnostics(); renderer?.cancel(); attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; };
+  const stop = (): void => {
+    generation++; clearTimeout(timer); stopDiagnostics(); renderer?.cancel();
+    attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined;
+    pendingHost?.remove(); pendingHost = undefined;
+    if (visibleStage) {
+      visibleStage.inert = true;
+      for (const control of visibleStage.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>('input, button, select, textarea')) control.disabled = true;
+    }
+  };
   function edit(): void {
     preferred = 'edit';
     try { sessionStorage.setItem(deps.key, preferred); } catch { /* Per-window preference is optional. */ }
@@ -105,7 +116,7 @@ export function setupMarkdownView(deps: {
   }
   async function render(text: string): Promise<void> {
     const started = generation;
-    root.textContent = 'Rendering…';
+    if (!visibleStage) root.textContent = 'Rendering…';
     problems.hidden = true; problems.replaceChildren(list); list.replaceChildren();
     try {
       const { createDocumentRenderer, mountDocument } = await import('./active-renderer');
@@ -117,11 +128,19 @@ export function setupMarkdownView(deps: {
       const prepared = await inputState.prepare(documentId, () => generation === started);
       if (generation !== started) { prepared.destroy(); return; }
       attachment = prepared;
-      const stage = document.createElement('div'); stage.style.visibility = 'hidden'; root.replaceChildren(stage);
+      // Mount with the same reading styles/width, without replacing the last accepted image.
+      // Keep the pending controls out of both focus and the displayed root's selectors.
+      const host = document.createElement('div'); host.className = root.className;
+      host.dataset.previewStaging = ''; host.inert = true; host.setAttribute('aria-hidden', 'true');
+      Object.assign(host.style, { visibility: 'hidden', position: 'fixed', left: '-100000px', top: '0', width: `${root.getBoundingClientRect().width}px` });
+      const stage = document.createElement('div'); host.append(stage); root.after(host); pendingHost = host;
       live = mountDocument(stage, rendered, navigator.language, prepared.initialInputs, prepared.initialQuiz);
       await live.settled();
       if (generation !== started) return;
-      prepared.bind(live); acceptedSource = { id: documentId, text, quizSeeds: live.quizSeeds }; stage.style.removeProperty('visibility');
+      prepared.bind(live); acceptedSource = { id: documentId, text, quizSeeds: live.quizSeeds };
+      root.replaceChildren(stage); host.remove(); pendingHost = undefined;
+      visibleStage = stage; visibleDocumentId = documentId;
+      root.removeAttribute('aria-busy');
       // WebKit can retain focus on the now-hidden Load button during remount.
       // Return it to Reset, but preserve an explicit move to another control.
       const load = document.querySelector<HTMLButtonElement>('#editable-input-load');
@@ -149,7 +168,11 @@ export function setupMarkdownView(deps: {
       }
       problems.hidden = !live.messages.length;
     } catch (error) {
-      if (generation === started) { acceptedSource = undefined; attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; root.textContent = `${renderFailureText(error)} Switch to Edit to read the source.`; }
+      if (generation === started) {
+        acceptedSource = undefined; attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined;
+        pendingHost?.remove(); pendingHost = undefined; visibleStage = undefined; visibleDocumentId = undefined;
+        root.removeAttribute('aria-busy'); root.textContent = `${renderFailureText(error)} Switch to Edit to read the source.`;
+      }
     }
   }
   function sync(): void {
@@ -165,9 +188,15 @@ export function setupMarkdownView(deps: {
     const text = deps.text();
     const key = JSON.stringify([draft.id, markdown, rendered, composing, text]);
     if (key === previous) return;
+    const retain = rendered && visibleDocumentId === draft.id && visibleStage?.parentElement === root;
     previous = key; stop(); problems.hidden = true;
-    if (rendered) timer = setTimeout(() => { void render(text); }, 120);
+    if (!retain) { visibleStage = undefined; visibleDocumentId = undefined; root.replaceChildren(); }
+    if (rendered) {
+      root.setAttribute('aria-busy', 'true');
+      timer = setTimeout(() => { void render(text); }, 120);
+    }
     else {
+      root.removeAttribute('aria-busy');
       root.replaceChildren(); problems.replaceChildren(list); list.replaceChildren();
       if (pageActive && markdown && !composing) {
         diagnosticSource = { id: draft.id, text };
