@@ -49,7 +49,9 @@ jobs:
       # Always verify the default-off production build. Ordinary CI never consumes
       # deployment settings or uploads a Pages artifact.
       - name: Build disabled Live Share artifact
-        run: npm run build
+        run: |
+          node scripts/check-live-share-build.mjs config disabled
+          npm run build
         env:
           VITE_SHORT_LINK_API: https://api.typebridge.net/api/v1
           VITE_ACCOUNT_API: https://api.typebridge.net/api/v1
@@ -62,7 +64,9 @@ jobs:
       # replaces the default-off artifact before upload.
       - name: Build enabled Live Share artifact
         if: (inputs.upload-pages-artifact && github.ref == 'refs/heads/main' && inputs.live-share-enabled) || (github.event_name == 'pull_request' && (github.head_ref == 'dot/live-share-692-integrated' || contains(github.event.pull_request.body, '<!-- live-share-acceptance -->')))
-        run: npm run build
+        run: |
+          node scripts/check-live-share-build.mjs config enabled
+          npm run build
         env:
           VITE_SHORT_LINK_API: https://api.typebridge.net/api/v1
           VITE_ACCOUNT_API: https://api.typebridge.net/api/v1

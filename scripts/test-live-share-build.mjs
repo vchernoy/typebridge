@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 import { test } from 'node:test';
-import { verifyLiveShareBuild } from './check-live-share-build.mjs';
+import { verifyLiveShareBuild, verifyProductionBuildConfig } from './check-live-share-build.mjs';
 
 const original = readFileSync(new URL('../editor.html', import.meta.url), 'utf8');
 const enabled = original.replace('const localRecipientLaunch = null;', `const localRecipientLaunch = (captured) => {
@@ -34,5 +34,41 @@ test('reject earlier scripts, missing scrub, and synthetic fixture in either art
     assert.throws(() => verifyLiveShareBuild(html.replace('window.history.replaceState(', 'noop('), assets, mode), /scrubbed before launch/);
     assert.throws(() => verifyLiveShareBuild(html, { ...assets, 'fake.js': 'preview@example.invalid' }, mode), /Local preview fixture/);
     assert.throws(() => verifyLiveShareBuild(html, { ...assets, 'fake.js': '/__live-preview/token' }, mode), /Local preview fixture/);
+  }
+});
+
+test('verify configured API and real Clerk before either build, not bundled literals', () => {
+  const config = {
+    VITE_ACCOUNT_API: 'https://api.typebridge.net/api/v1',
+    VITE_ACCOUNT_SIGN_IN: 'clerk:pk_live_Y2xlcmsudHlwZWJyaWRnZS5uZXQk',
+  };
+  for (const mode of [false, true]) {
+    const env = { ...config, VITE_LIVE_SHARE: mode ? '1' : '0' };
+    verifyProductionBuildConfig(env, mode);
+    // The canonical API remains present in the artifact, e.g. LIVE_API_BASE.
+    // That is not evidence that VITE_ACCOUNT_API is actually configured correctly.
+    verifyLiveShareBuild(mode ? enabled : original, assets, mode);
+    assert.throws(() => verifyProductionBuildConfig({ ...env, VITE_ACCOUNT_API: 'https://example.invalid/api/v1' }, mode), /account API configuration/);
+    assert.throws(() => verifyProductionBuildConfig({ ...env, VITE_ACCOUNT_API: undefined }, mode), /account API configuration/);
+    assert.throws(() => verifyProductionBuildConfig({ ...env, VITE_ACCOUNT_SIGN_IN: 'test:https://example.invalid/token' }, mode), /Clerk sign-in configuration/);
+    assert.throws(() => verifyProductionBuildConfig({ ...env, VITE_ACCOUNT_SIGN_IN: 'clerk:pk_test_e2e' }, mode), /Clerk sign-in configuration/);
+    assert.throws(() => verifyProductionBuildConfig({ ...env, VITE_ACCOUNT_SIGN_IN: 'clerk:pk_live_wrong' }, mode), /Clerk sign-in configuration/);
+    assert.throws(() => verifyProductionBuildConfig({ ...env, VITE_ACCOUNT_SIGN_IN: undefined }, mode), /Clerk sign-in configuration/);
+    assert.throws(() => verifyProductionBuildConfig({ ...env, VITE_LIVE_SHARE: mode ? '0' : '1' }, mode), /build mode configuration/);
+  }
+});
+
+test('reject injected HTML and configured test provider in every shipped script', () => {
+  const htmlFixture = '<script>window.__typebridgeTestClerk={email:"someone@example.com",code:"424242"};</script>';
+  const testConfig = 'const provider = "test:https://example.invalid/token";';
+  const dormantReader = "testKnob('__typebridgeTestClerk'); if (spec.startsWith('test:')) {}";
+  for (const [html, mode] of [[original, false], [enabled, true]]) {
+    verifyLiveShareBuild(html, { ...assets, 'provider.js': dormantReader }, mode);
+    assert.throws(() => verifyLiveShareBuild(html.replace('</head>', htmlFixture + '</head>'), assets, mode), /production HTML/);
+    assert.throws(() => verifyLiveShareBuild(html, assets, mode, { 'other.html': htmlFixture }), /production HTML/);
+    assert.throws(() => verifyLiveShareBuild(html, { ...assets, 'provider.js': testConfig }, mode), /production asset/);
+    assert.throws(() => verifyLiveShareBuild(html, { ...assets, 'provider.js': 'window.__typebridgeTestClerk={email:"test@example.com"};' }, mode), /production asset/);
+    assert.throws(() => verifyLiveShareBuild(html, assets, mode, {}, { 'extra.js': testConfig }), /production asset/);
+    assert.throws(() => verifyLiveShareBuild(html, assets, mode, { 'other.html': '<script>' + testConfig + '</script>' }), /production HTML/);
   }
 });

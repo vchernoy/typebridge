@@ -13,9 +13,13 @@ builds and checks the enabled artifact without uploading or deploying it.
 Only the main Pages workflow can upload its checked artifact; an enabled
 Pages run builds and checks both modes before uploading the enabled build.
 
-The artifact verifier checks the early scrub/launch order, expected gate,
-bundled launcher/export, pinned API, and absence of the local preview adapter
-markers. These are structural checks, not browser execution or proof of
+Each build first verifies the actual build environment's production API,
+Clerk publishable configuration, and explicit mode without printing supplied
+values, in the same shell and environment as the build. The artifact verifier
+checks the early scrub/launch order, expected gate, bundled launcher/export,
+consistent API literal and absence of injected fixture/test markers across
+shipped HTML and JavaScript. A canonical literal alone is not evidence of
+correct build configuration. These are structural checks, not browser execution or proof of
 production CORS/CSP, authentication, key containment, or billing readiness.
 The separate real Worker/browser acceptance and ordinary full browser matrix
 remain mandatory.
