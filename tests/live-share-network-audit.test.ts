@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { inspectLiveRequest, type AuditPolicy, type AuditRequest } from '../e2e/fixtures/live-share-audit';
+import { inspectWireIngress, inspectLiveRequest, type AuditPolicy, type AuditRequest } from '../e2e/fixtures/live-share-audit';
 
 const origin = 'http://127.0.0.1:4179';
 const edit = { id: 'edit-copy', token: 'synthetic-edit-token', key: 'synthetic-edit-key' };
@@ -93,5 +93,28 @@ describe('split-origin production transport', () => {
     expect(inspectLiveRequest(request('', { url, method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'PUT', 'access-control-request-headers': 'authorization,content-type' } }), { ...policy, recipient: { grant: edit, mayWrite: false } }).violations).not.toHaveLength(0);
     for (const target of [origin, 'https://evil.invalid']) expect(inspectLiveRequest(request('Live ' + edit.token, { url: target + '/api/v1/live/' + edit.id, headers }), policy).violations).not.toHaveLength(0);
     expect(inspectLiveRequest(request('Live ' + edit.token, { url, headers: { ...headers, cookie: 'synthetic=session' } }), policy).violations).not.toHaveLength(0);
+  });
+});
+
+describe('proven disconnected observations and independent actual ingress', () => {
+  it('exempts only missing Origin on an explicitly disconnected scoped request', () => {
+    const apiOrigin = 'http://127.0.0.1:4180';
+    const url = apiOrigin + '/api/v1/live/' + edit.id;
+    const policy = { ...editor, apiOrigin };
+    const auth = 'Live ' + edit.token;
+    const baseRequest = request(auth, { url });
+    expect(inspectLiveRequest(baseRequest, policy).violations).toContain('API request missing Origin');
+    expect(inspectLiveRequest({ ...baseRequest, offlineDisconnected: true }, policy)).toEqual({ usedGrant: true, violations: [] });
+    expect(inspectLiveRequest({ ...baseRequest, offlineDisconnected: true, headers: { authorization: auth, origin: 'https://other.invalid' } }, policy).violations).toContain('API request wrong Origin');
+    expect(inspectLiveRequest({ ...baseRequest, offlineDisconnected: true, headers: { authorization: auth, cookie: '' } }, policy).violations).toContain('API request includes Cookie');
+    expect(inspectLiveRequest({ ...baseRequest, offlineDisconnected: true, method: 'POST' }, policy).violations).toContain('API request missing Origin');
+    expect(inspectLiveRequest({ ...baseRequest, offlineDisconnected: true, headers: { authorization: auth, 'x-leak': edit.key } }, policy).violations).toContain('capability outside its scoped authorization header');
+  });
+  it('never exempts missing/wrong origin or any cookie on actual HTTP ingress', () => {
+    expect(inspectWireIngress(origin, false, origin)).toEqual([]);
+    expect(inspectWireIngress(undefined, false, origin)).toEqual(['API request missing Origin']);
+    expect(inspectWireIngress('null', false, origin)).toEqual(['API request wrong Origin']);
+    expect(inspectWireIngress(origin, true, origin)).toEqual(['API request includes Cookie']);
+    expect(inspectWireIngress(undefined, true, origin)).toEqual(['API request missing Origin', 'API request includes Cookie']);
   });
 });

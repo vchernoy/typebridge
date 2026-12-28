@@ -11,6 +11,7 @@ import process from 'node:process';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'vite';
 import { rolldown } from 'rolldown';
+import { inspectWireIngress } from '../e2e/fixtures/live-share-audit.ts';
 
 const prefix=process.argv[2], args=process.argv.slice(3);
 if(!prefix||args.some(a=>a!=='--check'&&!/^--(?:api-)?port=\d+$/.test(a)))throw new Error('Usage: node scripts/serve-live-share-local.mjs MINIFLARE_PREFIX [--check] [--port=4179] [--api-port=4180]');
@@ -51,6 +52,8 @@ const mf=new Miniflare({
   },
 });
 let vite,apiServer,closing;
+const wireAudit={accepted:0,violations:0};
+const wireReasons=new Set();
 const close=()=>closing??=(async()=>{await vite?.close();if(apiServer?.listening)await new Promise(resolve=>apiServer.close(resolve));await mf.dispose();})();
 const injection={
   name:'local-only-live-share-preview',enforce:'pre',
@@ -73,6 +76,10 @@ const injection={
         if(req.method!=='POST'||req.headers.origin!==origin||path.search){res.statusCode=403;res.end();return;}
         res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({token:token()}));return;
       }
+      if(path.pathname==='/__live-preview/wire-audit'){
+        if(req.method!=='GET'||path.search){res.statusCode=403;res.end();return;}
+        res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({...wireAudit,reasons:[...wireReasons]}));return;
+      }
       if(path.pathname.startsWith('/api/v1/')){res.statusCode=404;res.end();return;}
       next();
     });
@@ -82,6 +89,16 @@ async function serveApi(req,res){
   if(req.headers.host!==apiAddress){res.statusCode=403;res.end();return;}
   const path=new URL(req.url??'/',apiOrigin);
   if(path.origin!==apiOrigin||!path.pathname.startsWith('/api/v1/')){res.statusCode=404;res.end();return;}
+  // Real HTTP boundary, independent of the browser's provisional headers.
+  // Reject and latch every failure; no received values are ever recorded.
+  const reasons=inspectWireIngress(req.headers.origin,req.headers.cookie!==undefined,origin);
+  if(reasons.length){
+    wireAudit.violations++;
+    const method=['GET','PUT','POST','DELETE','OPTIONS'].includes(req.method)?req.method:'other';
+    for(const reason of reasons)wireReasons.add('wire/'+method+': '+reason);
+    res.statusCode=403;res.end('Local API ingress refused');return;
+  }
+  wireAudit.accepted++;
   try{
     const head=new globalThis.Headers();
     for(const [key,value] of Object.entries(req.headers))if(value!==undefined&&!['host','connection','content-length','accept-encoding','transfer-encoding'].includes(key))head.set(key,Array.isArray(value)?value.join(', '):value);
@@ -155,6 +172,16 @@ try{
     assert.equal(preflight.status,204);assert.equal(preflight.headers.get('Access-Control-Allow-Origin'),origin);assert.equal(preflight.headers.get('Access-Control-Allow-Credentials'),null);
     const wrongOrigin=await globalThis.fetch(apiOrigin+'/api/v1/me',{headers:{Origin:'https://other.invalid',Authorization:'Bearer '+jwt}});
     assert.equal(wrongOrigin.status,403);assert.equal(wrongOrigin.headers.get('Access-Control-Allow-Origin'),null);
+    const missingOrigin=await globalThis.fetch(apiOrigin+'/api/v1/me',{headers:{Authorization:'Bearer '+jwt}});
+    assert.equal(missingOrigin.status,403);
+    const cookieIngress=await globalThis.fetch(apiOrigin+'/api/v1/me',{headers:{Origin:origin,Cookie:'synthetic=not-allowed',Authorization:'Bearer '+jwt}});
+    assert.equal(cookieIngress.status,403);
+    const wire=JSON.parse(await get('/__live-preview/wire-audit'));
+    assert.equal(wire.violations,3);assert.equal(wire.accepted,3);
+    // Separately verify the actual Worker still rejects foreign Origin,
+    // rather than mistaking the local bridge's rejection for Worker behavior.
+    const workerWrong=await mf.dispatchFetch(apiOrigin+'/api/v1/me',{headers:{Origin:'https://other.invalid',Authorization:'Bearer '+jwt}});
+    assert.equal(workerWrong.status,403);assert.equal(workerWrong.headers.get('Access-Control-Allow-Origin'),null);
     // Verify the separate local API can carry synthetic encrypted
     // request bodies all the way through actual D1/R2, not only GETs.
     const id=()=>randomBytes(16).toString('hex'), master=randomBytes(32), keyId=id(), doc=id(), original=id(), generation=id(), commitId=id();

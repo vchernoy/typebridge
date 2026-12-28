@@ -3,7 +3,7 @@
  * only: never include observed credentials, headers, paths or document text. */
 export type AuditCapability = { id: string; token: string; key: string };
 export type AuditRecipient = { grant: Pick<AuditCapability, 'id' | 'token'>; mayWrite: boolean };
-export type AuditRequest = { url: string; method: string; body: string; headers: Record<string, string> };
+export type AuditRequest = { url: string; method: string; body: string; headers: Record<string, string>; offlineDisconnected?: boolean };
 export type AuditPolicy = {
   origin: string;
   apiOrigin?: string;
@@ -11,6 +11,15 @@ export type AuditPolicy = {
   recipient?: AuditRecipient;
   plaintextMarkers: readonly string[];
 };
+
+/** Actual HTTP ingress check; no headers or values escape as diagnostics. */
+export function inspectWireIngress(originHeader: unknown, hasCookie: boolean, siteOrigin: string): string[] {
+  const violations: string[] = [];
+  if (originHeader === undefined) violations.push('API request missing Origin');
+  else if (originHeader !== siteOrigin) violations.push('API request wrong Origin');
+  if (hasCookie) violations.push('API request includes Cookie');
+  return violations;
+}
 
 export function inspectLiveRequest(request: AuditRequest, policy: AuditPolicy) {
   const url = new URL(request.url);
@@ -36,8 +45,16 @@ export function inspectLiveRequest(request: AuditRequest, policy: AuditPolicy) {
     url.origin === apiOrigin && expectedTarget;
   const apiRequest = url.origin === apiOrigin && url.pathname.startsWith('/api/v1/');
   if (url.origin !== policy.origin && !apiRequest) violations.add('unexpected network origin');
-  if (apiOrigin !== policy.origin && apiRequest && (header('origin') !== policy.origin || header('cookie')))
-    violations.add('API request has unexpected origin or cookies');
+  if (apiOrigin !== policy.origin && apiRequest) {
+    // Chromium can report only provisional headers for a request initiated while
+    // explicitly offline and conclusively failed before reaching the network.
+    // The separate actual HTTP ingress audit still rejects and counts every
+    // missing/wrong Origin or Cookie that physically reaches the API.
+    const disconnectedWithoutOrigin = request.offlineDisconnected === true && usedGrant && header('origin') === undefined;
+    for (const reason of inspectWireIngress(header('origin'), header('cookie') !== undefined, policy.origin)) {
+      if (reason !== 'API request missing Origin' || !disconnectedWithoutOrigin) violations.add(reason);
+    }
+  }
   const preflightMethod = header('access-control-request-method');
   const preflight = !!recipient && expectedKnown && apiRequest && request.method === 'OPTIONS' &&
     !authorization && !header('cookie') && !header('referer') &&
