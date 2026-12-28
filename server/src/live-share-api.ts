@@ -1,6 +1,6 @@
 /** Live Share API (#692), available only in a separately opted-in local Worker. */
 import {
-  LIVE_MAX_DOC_BYTES, LIVE_MAX_EXPIRY_MS, LIVE_MAX_REVISION, matches,
+  LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_EXPIRY_MS, LIVE_MAX_REVISION, matches,
   type LiveAuthority, type LiveBase, type LiveGrant, type LiveRevision, type LiveRow, type LiveVersionInfo, type LiveShareStore,
 } from './live-share-store';
 
@@ -103,6 +103,24 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
   const fail = (status: number, error: string) => ctx.reply(status, { error });
   const hidden = () => fail(404, 'not_found');
   const owner = 'owner' in ctx.authority ? ctx.authority.owner : null;
+  // The owner list is not a document-id route. A share token (including a
+  // valid Edit token) cannot discover even its own private original binding.
+  if (doc === 'by-original') {
+    if (owner === null || extra !== undefined || typeof operation !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(operation)) return hidden();
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    const params = [...url.searchParams.keys()];
+    const after = url.searchParams.get('after');
+    if (params.length > 1 || (params.length === 1 && (params[0] !== 'after' || !id(after)))) return fail(400, 'bad_query');
+    const at = ctx.now();
+    const rows = await ctx.store.byOriginal(owner, operation, after ?? '');
+    const copies = rows.slice(0, LIVE_MAX_DOCUMENTS).map(row => ({
+      id: row.id, originalId: row.original_id, generation: row.generation, revision: row.revision,
+      commitId: row.commit_id, epoch: row.epoch, role: row.expires_at !== null && row.expires_at > at ? row.role : null,
+      expiresAt: row.expires_at, updatedAt: row.updated_at, grantPresent: row.grant_present === 1,
+    }));
+    return ctx.reply(200, { originalId: operation, copies, next: rows.length > LIVE_MAX_DOCUMENTS ? copies.at(-1)!.id : null });
+  }
+
   const head = (write = false) => ctx.store.head(doc, ctx.authority, ctx.now(), write);
   const replyHead = (status: number, row: LiveRow) => ctx.reply(status, publicHead(row, owner !== null, ctx.now()));
   const conflict = async () => {

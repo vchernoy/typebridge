@@ -7,6 +7,7 @@ import type { SignInProvider } from '../account/sign-in';
 import { newLiveId, consumeLiveLink } from '../account/live-share-link';
 import { createRecipientLiveStore } from '../account/live-share-transport';
 import { createOwnedLiveShare } from '../account/live-share-owner';
+import { listOwnedLiveCopies } from '../account/live-share-discovery';
 import { readConfirmedOriginal } from '../account/live-share-document';
 import { saveDocument, openStoredDocument } from '../account/session';
 import type { ConfirmChoiceOptions } from './confirm-dialog';
@@ -122,7 +123,7 @@ async function fixture() {
   };
   const armToken = () => { const wait = { entered: deferred<void>(), release: deferred<void>() }; tokenWait = wait; return wait; };
   const armReply = (matches: (req: Request) => boolean) => { const wait = { entered: deferred<void>(), release: deferred<void>(), matches }; holdReply = wait; return wait; };
-  return { account, server, originalId, original, dom, mount, life, clipboard, recovered, requests, mutationCount, armToken, armReply,
+  return { account, recoveryCode: setup.recoveryCode, server, originalId, original, dom, mount, life, clipboard, recovered, requests, mutationCount, armToken, armReply,
     guest, click, confirm, openOwner, unknownCreate: () => { loseCreate = true; }, unknownSaveBack: () => { loseSaveBack = true; }, unknownRevoke: () => { loseRevoke = true; } };
 }
 
@@ -191,7 +192,7 @@ describe('disabled owner UI controls with actual Account and Worker/D1/R2', () =
     expect(f.dom.container.children).toHaveLength(0);
   });
 
-  it('existing account document picker opt-in passes exact selected account key/id; close/reopen retains identity only, not capability', async () => {
+  it('existing account document picker opt-in passes exact selected account key/id; close/reopen discovers identity, not capability', async () => {
     const f = await fixture();
     const ownApiRecords = new Map<string, string>();
     const api = accountDocuments(f.account, {
@@ -457,6 +458,115 @@ describe('disabled owner UI controls with actual Account and Worker/D1/R2', () =
     await f.click('Revoke access for everyone', 'Could not confirm');
     expect(f.mutationCount()).toBe(before);
     expect(await (await f.guest(new URL(other.href, TEST_ORIGIN).href)).read(signal())).toMatchObject({ kind: 'snapshot' });
+    f.life.abort();
+  });
+});
+
+
+describe('owner discovery on exact original, authenticated pagination and account reload', () => {
+  function picker(f: Awaited<ReturnType<typeof fixture>>, enabled = () => true) {
+    return createLiveOwnerPickerAction({ document: f.dom.document, container: f.dom.container as unknown as Element,
+      account: f.account, signal: f.life.signal, origin: TEST_ORIGIN, enabled, confirm: f.confirm,
+      clipboard: async href => { f.clipboard.push(href); }, recover: async () => false });
+  }
+  const selection = (f: Awaited<ReturnType<typeof fixture>>) => ({ id: f.originalId, keyId: f.account.unlocked!.keyId });
+  const focus = (f: Awaited<ReturnType<typeof fixture>>) => f.dom.container as unknown as HTMLElement;
+  function choose(f: Awaited<ReturnType<typeof fixture>>, id: string) {
+    const select = f.dom.container.all().find(node => node.attributes.get('aria-label') === 'Working copy')!;
+    select.value = id; select.dispatchEvent(new Event('change')); return select;
+  }
+
+  it('fresh picker after account lock/unlock discovers two independent copies; reissue/revoke only selected one', async () => {
+    const f = await fixture();
+    const old = picker(f); expect(await old.manage(selection(f), focus(f))).toBe(true);
+    await f.click('Create link', 'View link created'); await f.click('Copy View link', 'Link copied');
+    const first = await f.guest(f.clipboard[0]!);
+    choose(f, '');
+    await f.click('Create link', 'View link created'); await f.click('Copy View link', 'Link copied');
+    const second = await f.guest(f.clipboard[1]!);
+    const a = await first.read(signal()), b = await second.read(signal());
+    if (a.kind !== 'snapshot' || b.kind !== 'snapshot') throw new Error('Fixture share failed');
+    old.detach(); f.account.lock(); await f.account.unlock('recovery-code', f.recoveryCode);
+    const fresh = picker(f); expect(await fresh.manage(selection(f), focus(f))).toBe(true);
+    expect(f.dom.button('Check shared state').disabled).toBe(true); // multiple copies require explicit choice
+    const select = choose(f, a.snapshot.identity.id);
+    expect(select.children.map(n => n.value)).toEqual(['', ...[a.snapshot.identity.id, b.snapshot.identity.id].sort()]);
+    expect(f.dom.button('Copy link').disabled).toBe(true);
+    await f.click('Check shared state', 'Reissue to get a new copyable link');
+    await f.click('Reissue / change permission', 'View link created'); await f.click('Copy View link', 'Link copied');
+    expect(await first.read(signal())).toEqual({ kind: 'denied' });
+    expect(await second.read(signal())).toMatchObject({ kind: 'snapshot' });
+    choose(f, b.snapshot.identity.id);
+    await f.click('Revoke access for everyone', 'Link revoked for everyone');
+    expect(await second.read(signal())).toEqual({ kind: 'denied' });
+    expect(await (await f.guest(f.clipboard[2]!)).read(signal())).toMatchObject({ kind: 'snapshot' });
+    f.life.abort();
+  });
+
+  it('owner-only list has no secret/foreign metadata, uses bounded continuation for restored >16, and is account rate limited', async () => {
+    const f = await fixture();
+    const made = await createOwnedLiveShare(f.account, await readConfirmedOriginal(f.account, f.originalId), '/editor.html', 'edit', NOW + 60_000);
+    if (made.kind !== 'shared') throw new Error('Fixture share failed');
+    const row = f.server.d1.db.prepare('SELECT * FROM live_share_docs WHERE id = ?').get(made.identity.id)!;
+    // Simulate restored over-cap historical metadata in local SQLite only.
+    // Normal create has an existing atomic per-owner maximum of 16.
+    const clone = (owner: string, original: string) => {
+      const id = newLiveId(), copy = { ...row, id, owner_id: owner, original_id: original, commit_id: newLiveId(),
+        token_hash: newLiveId() + newLiveId(), object_key: 'synthetic-restored/' + id };
+      const keys = Object.keys(copy) as (keyof typeof copy)[];
+      f.server.d1.db.prepare(`INSERT INTO live_share_docs (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map(k => copy[k] as string | number | null));
+      return id;
+    };
+    const expected = [made.identity.id, ...Array.from({ length: 17 }, () => clone('user_a', f.originalId))].sort();
+    const otherOriginal = newLiveId(), unrelated = clone('user_a', otherOriginal), foreign = clone('user_b', f.originalId);
+    const first = await listOwnedLiveCopies(f.account, f.originalId);
+    expect(first.copies.map(copy => copy.id)).toEqual(expected.slice(0, 16)); expect(first.next).toBe(expected[15]);
+    const second = await listOwnedLiveCopies(f.account, f.originalId, first.next!);
+    expect(second.copies.map(copy => copy.id)).toEqual(expected.slice(16)); expect(second.next).toBeNull();
+    expect((await listOwnedLiveCopies(f.account, otherOriginal)).copies.map(copy => copy.id)).toEqual([unrelated]);
+    const path = TEST_ORIGIN + '/api/v1/live/by-original/' + f.originalId;
+    const foreignToken = await testToken('user_b', NOW);
+    const foreignResponse = await f.server.fetch(path, { headers: { Authorization: 'Bearer ' + foreignToken } });
+    const body = await foreignResponse.json() as { copies: { id: string }[] };
+    expect(body.copies.map(copy => copy.id)).toEqual([foreign]);
+    expect(Object.keys(body.copies[0]!).sort()).toEqual(['id', 'originalId', 'generation', 'revision', 'commitId', 'epoch', 'role', 'expiresAt', 'updatedAt', 'grantPresent'].sort());
+    const grantToken = new URL(made.href, TEST_ORIGIN).hash.split('.').at(-2)!;
+    expect((await f.server.fetch(path, { headers: { Authorization: 'Live ' + grantToken } })).status).toBe(404);
+    expect((await f.server.fetch(path)).status).toBe(401);
+    expect((await f.server.fetch(path + '?after=bad', { headers: { Authorization: 'Bearer ' + foreignToken } })).status).toBe(400);
+    const p = picker(f); expect(await p.manage(selection(f), focus(f))).toBe(true);
+    expect(f.dom.container.textContent).toContain('More working copies exist');
+    expect(f.dom.button('Next page').disabled).toBe(false);
+    await f.click('Next page', 'Select a working copy');
+    expect(choose(f, expected[17]!).children.map(n => n.value)).toEqual(['', ...expected.slice(16)]);
+    expect(f.dom.button('Next page').disabled).toBe(true);
+    await f.click('Refresh / first page', 'Select a working copy');
+    expect(choose(f, expected[0]!).children.map(n => n.value)).toEqual(['', ...expected.slice(0, 16)]);
+    f.server.deps.limiter = { allow: async (kind, who) => { expect(kind).toBe('account'); expect(who).toBe('user_a'); return false; } };
+    await expect(listOwnedLiveCopies(f.account, f.originalId)).rejects.toMatchObject({ status: 429 });
+    f.life.abort();
+  });
+
+  it('in-flight selection cannot dispatch or reopen after lock, disable, or a different original selection', async () => {
+    const f = await fixture(); let enabled = true;
+    const p = picker(f, () => enabled);
+    const wait = f.armToken(), requesting = p.manage(selection(f), focus(f));
+    await wait.entered.promise;
+    enabled = false; wait.release.resolve();
+    expect(await requesting).toBe(false);
+    expect(f.requests.some(r => r.url.includes('/live/by-original/'))).toBe(false);
+    enabled = true;
+    const hold = f.armReply(req => req.url.includes('/live/by-original/'));
+    const opening = p.manage(selection(f), focus(f)); await hold.entered.promise;
+    f.account.lock(); hold.release.resolve();
+    expect(await opening).toBe(false); expect(f.dom.container.children).toHaveLength(0);
+    await f.account.unlock('recovery-code', f.recoveryCode);
+    const old = f.armReply(req => req.url.includes('/live/by-original/'));
+    const delayed = p.manage(selection(f), focus(f)); await old.entered.promise;
+    const other = newLiveId();
+    expect(await p.manage({ ...selection(f), id: other }, focus(f))).toBe(true);
+    old.release.resolve(); expect(await delayed).toBe(false);
+    expect(f.dom.container.all().filter(node => node.attributes.get('aria-label') === 'Owner Live Share')).toHaveLength(1);
     f.life.abort();
   });
 });

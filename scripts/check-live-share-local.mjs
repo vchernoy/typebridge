@@ -256,6 +256,40 @@ try {
   await dispatch('/live/'+clientDoc+'/revoke','POST',owner,head(clientSaved.identity));
   eq((await clientA.read(clientSignal())).kind,'denied');
   eq((await clientB.read(clientSignal())).kind,'denied');
+  // Actual owner-only discovery and deterministic pagination. The existing
+  // normal create cap is 16; inject metadata only to model restored over-cap
+  // rows without issuing real guest grants or touching external data.
+  const discover='/live/by-original/'+originalId;
+  const beforeDiscovery=await dispatch(discover,'GET',owner);
+  eq(beforeDiscovery.copies.map(c=>c.id).sort(),[doc,clientDoc].sort());
+  eq(beforeDiscovery.next,null);
+  for (const c of beforeDiscovery.copies) {
+    eq(Object.keys(c).sort(),['id','originalId','generation','revision','commitId','epoch','role','expiresAt','updatedAt','grantPresent'].sort());
+    eq(c.originalId,originalId); eq(c.role,null); eq(c.grantPresent,false);
+  }
+  await dispatch(discover,'GET',newGuest,undefined,404);
+  await dispatch(discover,'GET',undefined,undefined,401);
+  eq((await dispatch(discover,'GET',other)).copies,[]);
+  await dispatch(discover+'?after=bad','GET',owner,undefined,400);
+  await dispatch(discover+'?after='+doc+'&after='+clientDoc,'GET',owner,undefined,400);
+  const source=await db.prepare('SELECT * FROM live_share_docs WHERE id = ?').bind(clientDoc).first();
+  async function restored(ownerId, original) {
+    const restoredId=id(), values={...source,id:restoredId,owner_id:ownerId,original_id:original,commit_id:id(),
+      token_hash:id()+id(),role:'view',expires_at:Date.now()+120000,object_key:'synthetic-restored/'+restoredId};
+    const fields=Object.keys(values);
+    await db.prepare(`INSERT INTO live_share_docs (${fields.join(',')}) VALUES (${fields.map(()=>'?').join(',')})`).bind(...fields.map(k=>values[k])).run();
+    return restoredId;
+  }
+  const expected=[doc,clientDoc];
+  for(let i=0;i<17;i++) expected.push(await restored('owner',originalId));
+  expected.sort();
+  const unrelatedOriginal=id(), unrelated=await restored('owner',unrelatedOriginal), foreign=await restored('other',originalId);
+  const one=await dispatch(discover,'GET',owner);
+  eq(one.copies.map(c=>c.id),expected.slice(0,16)); eq(one.next,expected[15]);
+  const two=await dispatch(discover+'?after='+one.next,'GET',owner);
+  eq(two.copies.map(c=>c.id),expected.slice(16)); eq(two.next,null);
+  eq((await dispatch('/live/by-original/'+unrelatedOriginal,'GET',owner)).copies.map(c=>c.id),[unrelated]);
+  eq((await dispatch(discover,'GET',other)).copies.map(c=>c.id),[foreign]);
   process.stdout.write(`Miniflare ${version}: ${checks} actual local Worker/D1/R2 assertions passed\n`);
 } finally {
   await mf?.dispose();

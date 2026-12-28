@@ -230,3 +230,26 @@ replaceState. A no-op or mismatched replacement with a surviving secret
 is scrub_failed; an old early-success marker cannot bypass this check.
 Direct adapter fetches are also gated on the address remaining sanitized.
 Tests model a mutable Location rather than treating a spy invocation as proof.
+
+### Disabled owner discovery
+
+The explicit saved-account original picker now queries the authenticated
+owner-only Live Share list on every open, including after lock and fresh
+unlock. The D1 query filters owner_id and immutable original_id and selects
+only public owner-management metadata, never ciphertext, wrapped keys, token
+digests, private original fingerprints, or document text. Existing account
+rate limits apply. Normal create atomically caps all copies per owner at 16;
+this listing also has deterministic ID-ordered 16-item continuation to
+handle restored over-cap metadata without silently omitting active links.
+It is a moving listing, not a cross-request snapshot: Refresh / first page
+rediscovers changes made in other windows. The panel displays More when a
+continuation exists, and exact current head/original checks precede every
+management action. It does not reconstruct any prior guest token or silently
+revoke a different working copy. A single listed copy may be selected by
+default; multiple copies require explicit selection. A new copy remains a
+separate explicit operation. Copyability of a freshly issued link is only
+in memory for that current panel selection; switching or closing intentionally
+drops it. Existing distributed links remain valid until revoked or expired.
+
+No owner cross-window credential bridge, production activation, deployed
+route or actual browser acceptance is added by this discovery increment.

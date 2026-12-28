@@ -34,6 +34,7 @@ export interface LiveRow {
   updated_at: number;
   saved_at: number;
 }
+export type LiveOwnerListRow = Pick<LiveRow, 'id' | 'original_id' | 'generation' | 'revision' | 'commit_id' | 'epoch' | 'role' | 'expires_at' | 'updated_at'> & { grant_present: number };
 export interface LiveVersionInfo {
   doc_id: string;
   generation: string;
@@ -90,6 +91,17 @@ export class LiveShareStore {
   async head(id: string, authority: LiveAuthority, now: number, write = false): Promise<LiveRow | null> {
     const auth = authoritySql(authority, write, now);
     return this.db.prepare(`SELECT * FROM live_share_docs WHERE id = ? AND ${auth.sql}`).bind(id, ...auth.params).first<LiveRow>();
+  }
+
+  /** Owner-only metadata list. SQL returns no ciphertext, key or token hash;
+   * Existing atomic owner cap normally bounds it to 16; a cursor also handles
+   * restored over-cap records without silently hiding active links. */
+  async byOriginal(owner: string, originalId: string, after: string): Promise<LiveOwnerListRow[]> {
+    const { results } = await this.db.prepare(`SELECT id, original_id, generation, revision, commit_id, epoch, role, expires_at, updated_at,
+      CASE WHEN token_hash IS NULL THEN 0 ELSE 1 END AS grant_present
+      FROM live_share_docs WHERE owner_id = ? AND original_id = ? AND id > ?
+      ORDER BY id ASC LIMIT ?`).bind(owner, originalId, after, LIVE_MAX_DOCUMENTS + 1).all<LiveOwnerListRow>();
+    return results;
   }
 
   /** Read an immutable object, then re-authorize against current D1 state. The last D1 read is the

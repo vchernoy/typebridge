@@ -4,6 +4,7 @@
  * A generated href exists only in this closure and is passed directly to the
  * clipboard on an explicit Copy action after revalidating the active grant. */
 import { AccountError, LiveSaveBackAcknowledgementError } from '../account/client';
+import { listOwnedLiveCopies, type OwnedLiveCopyPage } from '../account/live-share-discovery';
 import { trustedLiveOrigin } from '../account/live-share-transport';
 import { createOwnedLiveShare, reissueOwnedLiveShare, revokeOwnedLiveShare, type LiveOwnerAccount, type LiveOwnerResult } from '../account/live-share-owner';
 import { listOwnedLiveHistory, readOwnedLiveHistoryVersion, readConfirmedOriginal, readOwnedLiveRevision, saveReviewedLiveRevisionBack, LiveSaveBackError, type ReviewedLiveRevision } from '../account/live-share-document';
@@ -27,8 +28,8 @@ export interface LiveOwnerControlsDeps {
   originalId: string;
   /** Account identity captured alongside the explicitly selected original. */
   expectedKeyId: string;
-  /** Optional transient owner-picker continuity, never receives a capability. */
-  rememberIdentity?: (identity: LiveIdentity) => void;
+  /** Verified owner discovery page, loaded for this exact selected original. */
+  initialCopies?: OwnedLiveCopyPage;
   returnFocus?: HTMLElement;
   initialIdentity?: LiveIdentity;
   origin: string;
@@ -55,7 +56,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   if (!ownerUnlock || ownerUnlock.keyId !== deps.expectedKeyId) return;
   let origin: string;
   try { origin = trustedLiveOrigin(deps.origin); } catch { return; }
+  let page = deps.initialCopies;
   let identity = deps.initialIdentity && parseLiveIdentity(deps.initialIdentity);
+  if (!identity && page?.copies.length === 1) identity = parseLiveIdentity(page.copies[0]);
   if (deps.initialIdentity && !identity) return;
   let link: OwnerGrant | undefined, detached = false, busy = false;
   const life = new AbortController(), confirm = deps.confirm ?? askConfirmChoice, history = deps.history ?? showOwnedLiveHistoryComparison;
@@ -65,18 +68,35 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   const panel = doc.createElement('section'); panel.setAttribute('aria-label', 'Owner Live Share');
   const headline = doc.createElement('h3'); headline.textContent = 'Live Share (owner)';
   const explanation = doc.createElement('p');
-  explanation.textContent = 'Share an encrypted working copy of the selected saved account document. The original changes only if you explicitly Save Back. Create makes a separate working copy; other previously created links may remain active. Revoke or reissue invalidates this working copy’s previous link for everyone.';
+  explanation.textContent = 'Share an encrypted working copy of the selected saved account document. The original changes only if you explicitly Save Back. Create makes a separate working copy; other previously created links may remain active. Revoke or reissue invalidates this working copy’s previous link for everyone. Switching copies or pages discards the copyable link in this panel, but does not revoke distributed links.';
   const roleLabel = doc.createElement('label'); roleLabel.textContent = 'Link permission ';
   const role = doc.createElement('select');
   for (const [value, label] of [['view', 'View only'], ['edit', 'Can edit']] as const) {
     const option = doc.createElement('option'); option.value = value; option.textContent = label; role.append(option);
   }
   role.value = 'view'; roleLabel.append(role);
+  const copyLabel = doc.createElement('label'); copyLabel.textContent = 'Working copy ';
+  const copySelect = doc.createElement('select'); copySelect.setAttribute('aria-label', 'Working copy'); copyLabel.append(copySelect);
+  const pageNotice = doc.createElement('p');
   const status = doc.createElement('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   status.textContent = 'Links expire in 24 hours. A View or Edit link can be copied only in this owner session.';
   const active = () => !detached && deps.enabled() && !life.signal.aborted && !deps.signal.aborted &&
     deps.account.unlocked === ownerUnlock;
-  const remember = (next: LiveIdentity) => { identity = { ...next }; deps.rememberIdentity?.({ ...next }); };
+  const remember = (next: LiveIdentity) => { identity = { ...next }; refreshChoices(); };
+  function refreshChoices() {
+    if (!page) return;
+    const option = (value: string, label: string) => {
+      const item = doc.createElement('option'); item.value = value; item.textContent = label; return item;
+    };
+    const choices = [option('', 'New separate working copy')];
+    for (const copy of page.copies) {
+      const selected = copy.id === identity?.id ? identity : copy;
+      choices.push(option(copy.id, `Copy …${copy.id.slice(-8)} · revision ${selected.revision} · ${copy.role ?? (copy.grantPresent ? 'expired' : 'revoked')} at listing · ${new Date(copy.updatedAt).toISOString()}`));
+    }
+    if (identity && !page.copies.some(copy => copy.id === identity?.id)) choices.push(option(identity.id, `Current copy …${identity.id.slice(-8)} · revision ${identity.revision}`));
+    copySelect.replaceChildren(...choices); copySelect.value = identity?.id ?? '';
+    pageNotice.textContent = page.next ? 'More working copies exist. Use Next page to review them.' : 'Last page of this listing. Refresh to discover changes made in other windows.';
+  }
   const tell = (text: string) => { if (active()) status.textContent = text; };
   const ensure = () => { if (!active()) throw new Error('Owner controls unavailable'); };
   const selectedRole = (): LiveMode => role.value === 'edit' ? 'edit' : 'view';
@@ -121,6 +141,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   function shareResult(result: LiveOwnerResult, permission: LiveMode) {
     ensure();
     if (result.kind === 'shared') {
+      if (page && !page.copies.some(copy => copy.id === result.identity.id)) page = { ...page, copies: [...page.copies, {
+        ...result.identity, originalId: deps.originalId, role: permission, grantPresent: true, expiresAt: now() + DAY_MS, updatedAt: now(),
+      }] };
       remember(result.identity); link = { identity: { ...result.identity }, href: result.href, role: permission };
       tell(`${permission === 'edit' ? 'Edit' : 'View'} link created. Copy it only for recipients you trust. The original is unchanged.`);
     } else if (result.kind === 'unavailable') {
@@ -247,6 +270,26 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
       else tell('Could not confirm Save Back. Reread the original before trying again.');
     }
   });
+  async function readPage(after?: string) {
+    const next = await listOwnedLiveCopies(deps.account, deps.originalId, after, life.signal, active);
+    ensure();
+    // Switching copies releases the only copyable link; reissue if needed.
+    link = undefined; page = next;
+    identity = next.copies.length === 1 ? parseLiveIdentity(next.copies[0]) : undefined;
+    refreshChoices();
+    tell(next.copies.length ? 'Select a working copy to review its current state. Existing links are not recreated or revoked by discovery.' : 'No working copies on this page. Refresh or create a separate copy.');
+  }
+  const firstPage = button('Refresh / first page', async () => { await readPage(); });
+  const nextPage = button('Next page', async () => { if (page?.next) await readPage(page.next); });
+  copySelect.addEventListener('change', () => {
+    if (!active() || busy || !page) return;
+    const selected = page.copies.find(copy => copy.id === copySelect.value);
+    if (copySelect.value && !selected) { refreshChoices(); return; }
+    const next = selected && parseLiveIdentity(selected);
+    if (identity?.id !== next?.id) link = undefined;
+    identity = next; refreshChoices(); refresh();
+    tell(identity ? 'Working copy selected. Check its current shared state before making changes.' : 'New separate working copy selected. Existing links remain unchanged.');
+  });
   const ownerEdit = button('Open owner Edit window', async () => {
     const current = await inspect(); ensure();
     if (deps.openOwner) tell(await deps.openOwner(current.reviewed.identity, 'edit', life.signal) ? 'Owner Edit window opened.' : 'Owner Edit window could not be opened.');
@@ -256,7 +299,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (deps.openOwner) tell(await deps.openOwner(current.reviewed.identity, 'view', life.signal) ? 'Owner View window opened.' : 'Owner View window could not be opened.');
   });
   ownerEdit.hidden = ownerView.hidden = !deps.openOwner;
-  const all = [create, check, copy, revoke, reissue, historyButton, saveBack, ownerEdit, ownerView];
+  const all = [create, check, copy, revoke, reissue, historyButton, saveBack, ownerEdit, ownerView, firstPage, nextPage];
   function refresh() {
     const blocked = busy || !active();
     for (const control of all) control.disabled = blocked;
@@ -265,12 +308,14 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     revoke.disabled ||= !identity; reissue.disabled ||= !identity;
     historyButton.disabled ||= !identity; saveBack.disabled ||= !identity;
     ownerEdit.disabled ||= !identity || !deps.openOwner; ownerView.disabled ||= !identity || !deps.openOwner;
-    role.disabled = blocked;
+    role.disabled = blocked; copySelect.disabled = blocked;
+    firstPage.hidden = nextPage.hidden = copyLabel.hidden = pageNotice.hidden = !page;
+    firstPage.disabled ||= !page; nextPage.disabled ||= !page?.next;
     copy.textContent = link ? 'Copy ' + (link.role === 'edit' ? 'Edit' : 'View') + ' link' : 'Copy link';
   }
   const close = doc.createElement('button'); close.type = 'button'; close.textContent = 'Close owner controls';
   close.addEventListener('click', () => { detach(); if (deps.returnFocus?.isConnected) deps.returnFocus.focus({ preventScroll: true }); });
-  panel.append(headline, explanation, roleLabel, status, ...all, close);
+  panel.append(headline, explanation, roleLabel, copyLabel, pageNotice, status, ...all, close);
   const detach = () => {
     if (detached) return;
     detached = true; link = undefined; identity = undefined; life.abort();
@@ -281,31 +326,27 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   });
   deps.signal.addEventListener('abort', detach, { once: true });
   if (!active()) { detach(); return; }
-  deps.container.append(panel); refresh();
+  deps.container.append(panel); refreshChoices(); refresh();
   return { detach };
 }
 
 
-/** Disabled injection for the existing Open from account picker. It holds only
- * non-secret identity metadata while the same account remains unlocked.
- * Closing the panel always loses the copyable capability; reopening can check,
- * revoke or reissue. No persisted management index is invented here. */
-export function createLiveOwnerPickerAction(deps: Omit<LiveOwnerControlsDeps, 'originalId' | 'expectedKeyId' | 'initialIdentity' | 'rememberIdentity' | 'returnFocus'>): NonNullable<AccountDocumentsDeps['liveShare']> & { detach: () => void } {
-  const known = new Map<string, LiveIdentity>();
+/** Disabled injection for the existing Open from account picker. Every
+ * explicit selection queries the owner-indexed backend. No management index
+ * or share capability is persisted or carried across account unlocks. */
+export function createLiveOwnerPickerAction(deps: Omit<LiveOwnerControlsDeps, 'originalId' | 'expectedKeyId' | 'initialIdentity' | 'initialCopies' | 'returnFocus'>): NonNullable<AccountDocumentsDeps['liveShare']> & { detach: () => void } {
   let panel: ReturnType<typeof mountLiveOwnerControls>, detached = false;
+  let pending: AbortController | undefined;
   let unlocked = deps.account.unlocked;
   const enabled = () => !detached && deps.enabled() && !deps.signal.aborted && !!deps.account.unlocked;
+  const clear = () => { pending?.abort(); pending = undefined; panel?.detach(); panel = undefined; };
   const unsubscribe = deps.account.onChange(state => {
     const current = deps.account.unlocked;
-    if (state.kind !== 'unlocked' || current !== unlocked) {
-      panel?.detach(); panel = undefined; known.clear();
-      unlocked = current;
-    }
+    if (state.kind !== 'unlocked' || current !== unlocked) { clear(); unlocked = current; }
   });
   const detach = () => {
     if (detached) return;
-    detached = true; panel?.detach(); panel = undefined; known.clear();
-    unsubscribe(); deps.signal.removeEventListener('abort', detach);
+    detached = true; clear(); unsubscribe(); deps.signal.removeEventListener('abort', detach);
   };
   deps.signal.addEventListener('abort', detach, { once: true });
   if (deps.signal.aborted) detach();
@@ -313,11 +354,17 @@ export function createLiveOwnerPickerAction(deps: Omit<LiveOwnerControlsDeps, 'o
     enabled,
     async manage(selection, returnFocus) {
       if (!enabled() || deps.account.unlocked?.keyId !== selection.keyId) return false;
-      panel?.detach();
-      const key = selection.keyId + ':' + selection.id;
-      panel = mountLiveOwnerControls({ ...deps, originalId: selection.id, expectedKeyId: selection.keyId, returnFocus, initialIdentity: known.get(key),
-        rememberIdentity: value => { if (enabled() && deps.account.unlocked?.keyId === selection.keyId) known.set(key, value); } });
-      return !!panel;
+      clear();
+      const request = new AbortController(), capturedUnlock = deps.account.unlocked;
+      pending = request;
+      const active = () => enabled() && pending === request && !request.signal.aborted && deps.account.unlocked === capturedUnlock;
+      try {
+        const copies = await listOwnedLiveCopies(deps.account, selection.id, undefined, request.signal, active);
+        if (!active()) return false;
+        panel = mountLiveOwnerControls({ ...deps, originalId: selection.id, expectedKeyId: selection.keyId, returnFocus, initialCopies: copies });
+        return !!panel;
+      } catch { return false; }
+      finally { if (pending === request) pending = undefined; }
     },
     detach,
   };

@@ -212,6 +212,11 @@ export class AccountClient {
     return ack.revision;
   }
 
+  /** Owner-only bounded metadata; no guest capability or wrapped key. */
+  async liveOwnerCopies(originalId: string, after?: string, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
+    return this.request('GET', `live/by-original/${encodeURIComponent(originalId)}${after ? '?after=' + encodeURIComponent(after) : ''}`, undefined, { signal }, guard);
+  }
+
   /** Owner-only exact live working-copy read; the caller validates/decrypts the response. */
   async liveOwnerContent(id: string, base: { generation: string; revision: number; commitId: string; epoch: number }, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
     const params = new URLSearchParams({ generation: base.generation, revision: String(base.revision), commitId: base.commitId, epoch: String(base.epoch) });
