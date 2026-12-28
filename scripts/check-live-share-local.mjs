@@ -46,7 +46,9 @@ const clientBundle = await rolldown({
 const { output: clientOutput } = await clientBundle.generate({ format: 'esm' });
 await clientBundle.close();
 assert.equal(clientOutput.length, 1);
-const { createRecipientLiveStore, liveShareHref, consumeLiveLink, createOwnerLiveStore, AccountClient } = await import('data:text/javascript;base64,' + Buffer.from(clientOutput[0].code).toString('base64'));
+// Vite normally supplies import.meta.env; this Node-only bundle uses the
+// unconfigured empty environment and explicit AccountClient construction.
+const { createRecipientLiveStore, liveShareHref, consumeLiveLink, createOwnerLiveStore, AccountClient } = await import('data:text/javascript;base64,' + Buffer.from('import.meta.env = {};\n' + clientOutput[0].code).toString('base64'));
 
 const issuer = 'https://typebridge.test';
 const origin = 'https://editor.typebridge.test';
