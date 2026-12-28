@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { selectDocument, setAutosave } from './settings-helpers';
 import { readStoredDocs, writeForeignRevision } from './storage-helpers';
 
-test('interrupted write and immediate tab close leave a recoverable Unicode copy', async ({ page, context }) => {
+test('known write failure and immediate tab close leave a recoverable Unicode copy', async ({ page, context }) => {
   await page.goto('/editor.html');
   const editor = page.locator('#editor');
   await editor.fill('Начало');
@@ -11,6 +11,10 @@ test('interrupted write and immediate tab close leave a recoverable Unicode copy
   await page.evaluate(() => {
     IDBObjectStore.prototype.put = function () { throw new DOMException('test failure', 'QuotaExceededError'); };
   });
+  // Establish lost protection before the final edit: an append still queued at close
+  // belongs to the explicitly accepted in-flight loss window, not emergency fallback.
+  await editor.fill('Начало — проверка отказа записи');
+  await expect(page.locator('#status')).toContainText('Save failed');
   await editor.fill('Начало — последняя фраза 🙂\nВторая строка');
   page.once('dialog', dialog => dialog.accept());
   await page.close({ runBeforeUnload: true });
