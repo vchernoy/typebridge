@@ -57,6 +57,9 @@ test('failed writes keep current text and can be retried without switching away'
   await page.locator('#editor').fill('Сохраните мои изменения');
   await expect(page.locator('#status')).toContainText('Save failed');
   await documentAction(page, '#new-draft');
+  // The unchanged text can match before the asynchronous switch flush has failed.
+  // Keep writes failing until the switch finishes and re-enables Autosave.
+  await expect(page.locator('#autosave')).toBeEnabled();
   await expect(page.locator('#editor')).toHaveValue('Сохраните мои изменения');
   await page.evaluate(() => (window as unknown as { restorePut: () => void }).restorePut());
   await page.locator('#editor').fill('Сохраните мои изменения!');
