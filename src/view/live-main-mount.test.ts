@@ -73,7 +73,7 @@ function bootSetup() {
   let active = true, privateMode = false;
   const deps = {
     active: () => active, privateNow: () => privateMode, openDatabase: vi.fn(async () => db),
-    get: vi.fn(async (_db: IDBDatabase, _id: string): Promise<StoredDraft | undefined> => undefined),
+    get: vi.fn(async (boundDb: IDBDatabase, id: string): Promise<StoredDraft | undefined> => { expect(boundDb).toBe(db); expect(id).toBe(ID); return undefined; }),
     acquire: vi.fn(async () => ({ ownership, block: '' as const, generation: 0 })),
     install: vi.fn(() => { state.ownership = ownership; }),
     show: vi.fn(() => { workspace.setDocumentId(state.active.id); workspace.setDirty(false); }),
