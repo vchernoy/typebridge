@@ -519,10 +519,26 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     const hostContext = await fresh(), hostRequests = observe(hostContext);
     const host = await hostContext.newPage();
     await host.goto('/');
+    await host.bringToFront();
+    // The host's HTML has a clickable Settings button before entry.ts's
+    // dynamic import installs its handler. Wait for the real account group:
+    // installHostSettings binds that handler before importing Account.
+    // This is a cold host-navigation readiness condition, not a click retry.
+    await expect(group(host).locator('#account-summary')).toHaveText('Not signed in.', { timeout: 20_000 });
+    await expect.poll(() => host.evaluate(() => document.visibilityState === 'visible' && document.hasFocus()), {
+      message: 'fresh host is the visible focused top-level page', timeout: 10_000,
+    }).toBe(true);
     await openSettings(host);
+    await expect(host.locator('#settings-open')).toHaveAttribute('aria-expanded', 'true');
     await group(host).getByRole('button', { name: 'Sign in', exact: true }).click();
     await finishSignIn(host);
     await unlockWithCode(host, recovery);
+    // The opt-in production picker is itself a separate dynamic import.
+    // Check only its nonsecret readiness signal, never account/key material.
+    await expect.poll(() => host.evaluate(() => {
+      const api = window as unknown as { __typebridgeLiveShare?: () => { enabled(): boolean } };
+      return api.__typebridgeLiveShare?.()?.enabled() === true;
+    }), { message: 'real host Live Share picker ready for the unlocked account', timeout: 20_000 }).toBe(true);
     await closeSettings(host);
     const frame = host.frameLocator('iframe.host-editor').first();
     await expect(frame.locator('#editor')).toBeEnabled();
