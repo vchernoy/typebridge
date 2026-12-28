@@ -3,6 +3,7 @@
 CREATE TABLE live_share_docs (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
+  original_id TEXT NOT NULL,
   generation TEXT NOT NULL,
   revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 4096),
   commit_id TEXT NOT NULL,
@@ -60,4 +61,11 @@ CREATE TRIGGER live_share_replaced AFTER UPDATE OF object_key ON live_share_docs
 WHEN old.object_key <> new.object_key BEGIN
   DELETE FROM live_share_orphans WHERE object_key = new.object_key;
   INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (old.object_key, old.owner_id, 'discard', 0);
+END;
+
+-- The owner selects the existing private original at creation. Its identity cannot be
+-- replaced by a later grant, revision, or client request.
+CREATE TRIGGER live_share_original_immutable BEFORE UPDATE OF original_id ON live_share_docs
+WHEN old.original_id <> new.original_id BEGIN
+  SELECT RAISE(ABORT, 'immutable original');
 END;

@@ -28,16 +28,21 @@ async function fixture(enabled = true) {
   }
   const setup = await request('/account/keys/recovery-code?base=0', 'PUT', owner, { wrapped: { method: 'recovery-code', ...wrap() }, keyId: KEY_ID });
   expect(setup.status).toBe(200);
+  const originalId = ID();
+  expect((await request('/account/docs/' + originalId + '?base=0&key=' + KEY_ID, 'PUT', owner, { wrappedKey: wrap(), sealedTitle: wrap(), content: cipher() })).status).toBe(200);
+  const privateHead = await request('/account/docs/' + originalId, 'GET', owner);
+  const original = { id: originalId, revision: 1, fingerprint: privateHead.body.fingerprint };
+  const liveObjects = () => [...env.r2.objects.keys()].filter((k) => k.startsWith('live/')).length;
   async function grant(role: 'view' | 'edit' = 'edit', token = TOKEN(), expiresAt = now + 60_000) {
     return { token, value: { tokenHash: await sha256Hex(token), role, expiresAt, wrappedKey: wrap(), keyId: KEY_ID } };
   }
   async function create(role: 'view' | 'edit' = 'edit', token?: string, expiresAt?: number) {
     const doc = ID(), generation = ID(), g = await grant(role, token, expiresAt), encrypted = next();
-    const result = await request('/live/' + doc, 'POST', owner, { generation, ...g.value, ...encrypted });
+    const result = await request('/live/' + doc, 'POST', owner, { generation, original, ...g.value, ...encrypted });
     expect(result.status).toBe(201);
     return { doc, path: '/live/' + doc, head: result.body as Head, auth: 'Live ' + g.token, token: g.token, grant: g, encrypted, result };
   }
-  return { ...env, owner, other, request, create, grant, advance: (ms: number) => { now += ms; }, now: () => now };
+  return { ...env, owner, other, request, create, grant, original, liveObjects, advance: (ms: number) => { now += ms; }, now: () => now };
 }
 
 function deferred() {
@@ -69,10 +74,13 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect((await f.request(a.path + '?secret=not-a-token', 'GET', a.auth)).status).toBe(400);
     const owner = await f.request(a.path, 'GET', f.owner);
     expect(owner.body.wrappedKey).toEqual(a.grant.value.wrappedKey);
+    expect(owner.body.originalId).toBe(f.original.id);
     const guest = await f.request(a.path, 'GET', a.auth);
     expect(guest.status).toBe(200);
     expect(guest.headers.get('Cache-Control')).toBe('no-store');
     expect(guest.body).not.toHaveProperty('wrappedKey');
+    expect(guest.body).not.toHaveProperty('originalId');
+    expect(guest.body).not.toHaveProperty('fingerprint');
     expect(guest.body).not.toHaveProperty('tokenHash');
     expect(guest.body).not.toHaveProperty('owner_id');
     expect(guest.body).not.toHaveProperty('object_key');
@@ -81,6 +89,8 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(data.status).toBe(200);
     expect(data.body.content).toEqual(a.encrypted.content);
     expect(data.body.head).not.toHaveProperty('wrappedKey');
+    expect(data.body.head).not.toHaveProperty('originalId');
+    expect(data.body.head).not.toHaveProperty('fingerprint');
     expect(f.d1.db.prepare('SELECT * FROM account_docs').all()).toEqual(before);
   });
 
@@ -101,11 +111,12 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     // The revoked token may not be reused in another epoch OR another document.
     const reused = await f.grant('edit', a.token);
     expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(h), ...reused.value, ...next() })).status).toBe(409);
-    expect((await f.request('/live/' + ID(), 'POST', f.owner, { generation: ID(), ...reused.value, ...next() })).status).toBe(409);
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { generation: ID(), original: f.original, ...reused.value, ...next() })).status).toBe(409);
     const fresh = await f.grant();
     expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(h), ...fresh.value, wrappedKey: a.grant.value.wrappedKey, ...next() })).status).toBe(409);
     const issued = await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(h), ...fresh.value, ...next() });
     expect(issued.status).toBe(200);
+    expect(issued.body.originalId).toBe(f.original.id);
     const updated = issued.body as Head;
     expect(updated).toMatchObject({ generation: h.generation, revision: 3, epoch: 2 });
     expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
@@ -126,7 +137,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect((await f.request(a.path, 'PUT', a.auth, { ...fields(winner), generation: ID(), ...next() })).status).toBe(409);
     expect((await f.request(a.path, 'PUT', a.auth, { ...fields(winner), epoch: 2, ...next() })).status).toBe(409);
     expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(409);
-    expect(f.r2.objects.size).toBe(1);
+    expect(f.liveObjects()).toBe(1);
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(0);
   });
 
@@ -144,7 +155,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(200);
     release.resolve();
     expect((await pending).status).toBe(404);
-    expect(f.r2.objects.size).toBe(1);
+    expect(f.liveObjects()).toBe(1);
     f.r2.put = originalPut;
     const b = await f.create('edit', undefined, f.now() + 10);
     arrived = deferred(); release = deferred();
@@ -155,7 +166,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     release.resolve();
     expect((await late).status).toBe(404);
     expect((await f.request(b.path, 'GET', b.auth)).status).toBe(404);
-    expect(f.r2.objects.size).toBe(2);
+    expect(f.liveObjects()).toBe(2);
   });
 
   test('revocation fences a content response still waiting on R2', async () => {
@@ -190,25 +201,25 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     f.r2.delete = async () => { throw new Error('synthetic failure'); };
     release.resolve();
     expect((await pending).status).toBe(409);
-    expect(f.r2.objects.size).toBe(2);
+    expect(f.liveObjects()).toBe(2);
     const orphan = f.d1.db.prepare('SELECT object_key, state FROM live_share_orphans').get();
     expect(orphan?.state).toBe('discard');
     expect(f.r2.objects.has(orphan?.object_key as string)).toBe(true);
     const restarted = new LiveShareStore(f.d1, f.r2, ID);
     f.r2.delete = originalDelete;
     expect(await restarted.sweep(f.now(), 0, 10)).toBe(1);
-    expect(f.r2.objects.size).toBe(1);
+    expect(f.liveObjects()).toBe(1);
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(0);
     expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(200);
     f.r2.put = originalPut;
     f.r2.delete = async () => { throw new Error('synthetic failure'); };
     const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
     expect(saved.status).toBe(200);
-    expect(f.r2.objects.size).toBe(2);
+    expect(f.liveObjects()).toBe(2);
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(1);
     f.r2.delete = originalDelete;
     expect(await f.deps.liveShare!.sweep(f.now(), 0, 10)).toBe(1);
-    expect(f.r2.objects.size).toBe(1);
+    expect(f.liveObjects()).toBe(1);
     expect((await f.request(a.path + '/content?' + params(saved.body as Head), 'GET', a.auth)).status).toBe(200);
   });
 
@@ -225,13 +236,13 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(await f.deps.liveShare!.sweep(f.now(), 3_600_000, 10)).toBe(1);
     release.resolve();
     expect((await pending).status).toBe(503);
-    expect(f.r2.objects.size).toBe(2);
+    expect(f.liveObjects()).toBe(2);
     // An uncertain put must not let the sweep remove its durable fence.
     expect(f.d1.db.prepare('SELECT state FROM live_share_orphans').get()?.state).toBe('fenced');
     const restarted = new LiveShareStore(f.d1, f.r2, ID);
     f.advance(3_600_001);
     expect(await restarted.sweep(f.now(), 3_600_000, 10)).toBe(1);
-    expect(f.r2.objects.size).toBe(1);
+    expect(f.liveObjects()).toBe(1);
     expect(f.d1.db.prepare('SELECT state FROM live_share_orphans').get()?.state).toBe('fenced');
     expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(200);
   });
@@ -243,20 +254,20 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     for (let i = 0; i < LIVE_MAX_UPLOAD_CLAIMS - 1; i++) seed.run('live/fenced/' + i, INITIAL);
     const originalPut = f.r2.put.bind(f.r2), arrived = deferred(), release = deferred();
     f.r2.put = async (key, value) => { arrived.resolve(); await release.promise; await originalPut(key, value); };
-    const a = f.request('/live/' + ID(), 'POST', f.owner, { generation: ID(), ...(await f.grant()).value, ...next() });
+    const a = f.request('/live/' + ID(), 'POST', f.owner, { generation: ID(), original: f.original, ...(await f.grant()).value, ...next() });
     await arrived.promise;
     expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS);
-    const b = await f.request('/live/' + ID(), 'POST', f.owner, { generation: ID(), ...(await f.grant()).value, ...next() });
+    const b = await f.request('/live/' + ID(), 'POST', f.owner, { generation: ID(), original: f.original, ...(await f.grant()).value, ...next() });
     expect(b.status).toBe(503);
     expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS);
     release.resolve();
     expect((await a).status).toBe(201);
     expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1);
-    expect(f.r2.objects.size).toBe(1);
+    expect(f.liveObjects()).toBe(1);
     f.advance(3_600_001);
     expect(await f.deps.liveShare!.sweep(f.now(), 3_600_000, LIVE_MAX_UPLOAD_CLAIMS)).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1);
     expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1); // no unsafe forgetting of unknown writers
-    expect(f.r2.objects.size).toBe(1); // live contents excluded from sweep
+    expect(f.liveObjects()).toBe(1); // live contents excluded from sweep
   });
 
   test('uses existing account and IP read/upload rate gates without using document secrets as keys', async () => {
@@ -271,7 +282,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
 
   test('wrong key, malformed ciphertext, limits and caller-controlled fields fail safely', async () => {
     const f = await fixture();
-    const data = { generation: ID(), ...(await f.grant()).value, ...next() };
+    const data = { generation: ID(), original: f.original, ...(await f.grant()).value, ...next() };
     expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, keyId: ID() })).body.error).toBe('wrong_key');
     expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, content: { ...data.content, text: 'secret' } })).status).toBe(400);
     expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, content: { ...data.content, ct: 'Z'.repeat(LIVE_MAX_DOC_BYTES + 5000) } })).status).toBe(413);
@@ -283,6 +294,6 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect((await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), revision: LIVE_MAX_REVISION, ...next() })).status).toBe(409);
     for (let i = 1; i < LIVE_MAX_DOCUMENTS; i++) await f.create();
     expect((await f.request('/live/' + ID(), 'POST', f.owner, data)).status).toBe(409);
-    expect(f.r2.objects.size).toBe(LIVE_MAX_DOCUMENTS);
+    expect(f.liveObjects()).toBe(LIVE_MAX_DOCUMENTS);
   });
 });

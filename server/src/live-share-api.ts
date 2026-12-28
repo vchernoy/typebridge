@@ -10,8 +10,9 @@ export interface LiveContext {
   now: () => number;
   readBody: (max: number) => Promise<Uint8Array | 'too-large'>;
   reply: (status: number, body: unknown) => Response;
-  /** Only owner requests consult their own existing account key id; no document access. */
+  /** Only owner requests consult their own existing account key id. */
   ownerKeyId: () => Promise<string | null>;
+  originalFence: (id: string, revision: number, fingerprint: string) => Promise<string | null>;
 }
 
 const ID = /^[a-f0-9]{32}$/; // browser CSPRNG, 128 bits, independent of the link secret
@@ -78,7 +79,7 @@ function publicHead(row: LiveRow, owner: boolean, now: number) {
     id: row.id, generation: row.generation, revision: row.revision, commitId: row.commit_id, epoch: row.epoch,
     role: row.expires_at !== null && row.expires_at > now ? row.role : null,
     expiresAt: row.expires_at, updatedAt: row.updated_at, size: row.size,
-    ...(owner ? { wrappedKey: JSON.parse(row.wrapped_key) as unknown } : {}),
+    ...(owner ? { wrappedKey: JSON.parse(row.wrapped_key) as unknown, originalId: row.original_id, grantPresent: row.token_hash !== null } : {}),
   };
 }
 
@@ -135,6 +136,7 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
   if (body === 'too-large') return fail(413, 'too_large');
   if (!body) return fail(400, 'bad_document');
 
+  if (!creating && Object.hasOwn(body, 'original')) return fail(400, 'bad_original');
   const expected = creating ? undefined : base(body);
   if (!creating && !expected) return fail(400, 'bad_revision');
   if (expected && current && !matches(current, expected)) return conflict();
@@ -153,7 +155,13 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
     if (!keyId || body.keyId !== keyId) return fail(409, 'wrong_key');
 
     if (creating && owner !== null && id(body.generation)) {
-      const row = await ctx.store.create(doc, owner, body.generation, next, newGrant, ctx.now);
+      const original = object(body.original);
+      if (!original || typeof original.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(original.id) || original.id === doc ||
+          !int(original.revision) || original.revision < 1 || original.revision > 999_999_999 ||
+          typeof original.fingerprint !== 'string' || !TOKEN_HASH.test(original.fingerprint)) return fail(400, 'bad_original');
+      const objectKey = await ctx.originalFence(original.id, original.revision, original.fingerprint);
+      if (!objectKey) return fail(409, 'cannot_create');
+      const row = await ctx.store.create(doc, owner, body.generation, { id: original.id, revision: original.revision, objectKey }, next, newGrant, ctx.now);
       return row ? replyHead(201, row) : fail(409, 'cannot_create');
     }
     if (reissuing && owner !== null && expected) {

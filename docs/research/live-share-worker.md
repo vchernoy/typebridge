@@ -126,3 +126,22 @@ the live metadata) and enforce that binding before wiring this helper. Private b
 rollback/ABA beyond the existing account CAS needs the separate restore fence. Shared
 history, local dirty draft protection, normal editor integration, local Undo/Redo,
 polling and history/diff/restore reuse are still required. No alternate editor is added.
+
+### Bound original / guarded Save Back (disabled candidate)
+
+Creation now requires an explicitly selected existing private account document, its
+revision and an opaque fingerprint of its immutable R2 object identity. The owner's
+private document GET returns this fingerprint only while the experimental live feature
+is enabled; guest responses never expose the original ID or private fingerprint.
+Creation rechecks the original revision and object identity in the same SQL statement
+that creates the live head. The original ID is immutable and survives reissue.
+The normal account writer's guarded Save Back path checks the source generation,
+revision, commit ID, epoch, grant presence, owner, and bound original ID in the same
+SQL UPDATE as the private revision and exact object identity CAS. A revoked copy can
+be deliberately rereviewed by the owner, but a revocation racing a previously inspected
+active copy fails the write. Private deletion never recreates the document in this path.
+
+A divergent restoration with the same revision but a different immutable object is
+rejected. Restoring *all* account and live metadata and objects to an identical old
+state remains indistinguishable without a restore epoch outside that rollback domain;
+that fence is still a production prerequisite. This doesn't modify the private schema.

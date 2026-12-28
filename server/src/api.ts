@@ -299,6 +299,7 @@ async function account(deps: Deps, request: Request, url: URL, path: string[]): 
   return handleAccount(
     {
       store: deps.account.store,
+      liveEnabled: deps.liveShare !== undefined,
       config: deps.account.config,
       userId: user.userId,
       now: deps.now,
@@ -335,6 +336,7 @@ async function liveShare(deps: Deps, request: Request, url: URL, path: string[])
     return await handleLive({
       store, authority, now: deps.now, readBody: (max) => readLimited(request, max),
       reply: (status, body) => json(config, request, status, body),
+      originalFence: async (id, revision, fingerprint) => 'owner' in authority ? accounts.store.resolveFence(authority.owner, id, revision, fingerprint) : null,
       ownerKeyId: async () => 'owner' in authority ? (await accounts.store.keys(authority.owner))[0]?.key_id ?? null : null,
     }, request.method, path, url);
   } catch {

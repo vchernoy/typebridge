@@ -108,10 +108,14 @@ try {
   }
   const wrappedMaster = seal(randomBytes(32), master, 'setup');
   await dispatch('/account/keys/recovery-code?base=0','PUT',owner,{keyId,wrapped:{method:'recovery-code',...wrappedMaster}});
+  const originalId=id();
+  await dispatch('/account/docs/'+originalId+'?base=0&key='+keyId+'&keepDeleted=1','PUT',owner,{wrappedKey:wrappedMaster,sealedTitle:wrappedMaster,content:wrappedMaster});
+  const originalHead=await dispatch('/account/docs/'+originalId,'GET',owner);
+  const original={id:originalId,revision:1,fingerprint:originalHead.fingerprint};
   const doc=id(), l=link(), path='/live/'+doc, h1={generation:id(),revision:1,commitId:id(),epoch:1};
   const g=grant(doc,h1.generation,1,l,'edit');
   const initial='synthetic document\n\n:slider[Test]{input=quantity}';
-  await dispatch(path,'POST',owner,{generation:h1.generation,...g,...payload(doc,h1,l,initial)},201);
+  await dispatch(path,'POST',owner,{generation:h1.generation,original,...g,...payload(doc,h1,l,initial)},201);
   await dispatch(path,'GET',other,undefined,404);
   await dispatch(path,'GET','Live '+link().token,undefined,404);
   await dispatch(path,'GET',undefined,undefined,401);

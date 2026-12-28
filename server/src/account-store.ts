@@ -61,6 +61,23 @@ const toDoc = (row: DocRow): AccountDoc => ({
   updatedAt: row.updated_at,
 });
 
+/** Opaque fingerprint of the immutable R2 object identity; never disclose its path. */
+async function fingerprint(objectKey: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(objectKey)));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export interface LiveSaveBackGuard {
+  id: string;
+  generation: string;
+  revision: number;
+  commitId: string;
+  epoch: number;
+  grantPresent: boolean;
+  objectKey: string;
+  keyId: string;
+}
+
 export class AccountStore {
   constructor(
     private readonly db: D1Like,
@@ -133,15 +150,21 @@ export class AccountStore {
     return row ?? { live: 0, deleted: 0, bytes: 0, otherBytes: 0 };
   }
 
-  async get(userId: string, id: string): Promise<{ doc: AccountDoc; content: Uint8Array } | null> {
+  async get(userId: string, id: string): Promise<{ doc: AccountDoc; content: Uint8Array; fingerprint: string } | null> {
     // A save that lands between the two reads replaces the object; read the row again then.
     for (let attempt = 0; attempt < 3; attempt++) {
       const row = await this.db.prepare('SELECT * FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<DocRow>();
       if (!row) return null;
       const object = await this.objects.get(row.object_key);
-      if (object) return { doc: toDoc(row), content: new Uint8Array(await object.arrayBuffer()) };
+      if (object) return { doc: toDoc(row), content: new Uint8Array(await object.arrayBuffer()), fingerprint: await fingerprint(row.object_key) };
     }
     return null;
+  }
+
+  /** Resolve an exact owner/private revision fingerprint to the internal CAS identity. */
+  async resolveFence(userId: string, id: string, revision: number, expected: string): Promise<string | null> {
+    const row = await this.db.prepare('SELECT object_key FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ?').bind(userId, id, revision).first<{ object_key: string }>();
+    return row && await fingerprint(row.object_key) === expected ? row.object_key : null;
   }
 
   /**
@@ -155,7 +178,13 @@ export class AccountStore {
    * With `keepDeleted` a deleted one stays deleted and the write is a conflict, so a browser can
    * tell an ordinary save from one that means to bring the document back (#616).
    */
-  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits, keepDeleted = false): Promise<PutResult> {
+  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits, keepDeleted = false, liveGuard?: LiveSaveBackGuard): Promise<PutResult> {
+    if (liveGuard && (base < 1 || !keepDeleted)) return { ok: false, revision: null };
+    const guard = liveGuard ? ` AND object_key = ? AND EXISTS (
+      SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ?
+      AND generation = ? AND revision = ? AND commit_id = ? AND epoch = ? AND (token_hash IS NOT NULL) = ?
+    ) AND EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id = ?)` : '';
+    const guardParams = liveGuard ? [liveGuard.objectKey, liveGuard.id, userId, id, liveGuard.generation, liveGuard.revision, liveGuard.commitId, liveGuard.epoch, Number(liveGuard.grantPresent), userId, liveGuard.keyId] : [];
     const revision = base + 1;
     // Everything stored for the document counts: content, wrapped key and sealed title.
     const size = content.length + new TextEncoder().encode(meta.wrappedKey + meta.sealedTitle).length;
@@ -172,8 +201,8 @@ export class AccountStore {
       base === 0
         ? null
         : await this.db
-            .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota} RETURNING revision`)
-            .bind(revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues)
+            .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota}${guard} RETURNING revision`)
+            .bind(revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues, ...guardParams)
             .first<{ revision: number }>();
     // The insert adds a live document. A deleted id gives up its deletion record for it, so only an
     // id never stored before adds to the total.
@@ -182,7 +211,7 @@ export class AccountStore {
     const hasRoom = `(? IS NULL OR (${live} < ? AND (EXISTS (SELECT 1 FROM account_tombstones WHERE owner_id = ? AND id = ?) OR ${live} + (SELECT COUNT(*) FROM account_tombstones WHERE owner_id = ?) < ?)))`;
     const roomValues = [maxDocuments, userId, maxDocuments, userId, id, userId, userId, maxTotal];
     // Past revision 0 an insert can only bring back a deleted document.
-    const mayInsert = base === 0 || !keepDeleted;
+    const mayInsert = !liveGuard && (base === 0 || !keepDeleted);
     if (mayInsert) won ??= await this.db
       .prepare(
         `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) = ? AND ${hasRoom} AND ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
@@ -196,6 +225,7 @@ export class AccountStore {
     const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ? AND since > 0').bind(objectKey).first();
     await this.release(objectKey);
     if (!claimed) return { ok: false, ...state, tryAgain: true };
+    if (liveGuard) return { ok: false, ...state };
     if ((state.revision ?? state.deletedRevision ?? 0) !== base || (!mayInsert && state.revision === null)) return { ok: false, ...state };
     // Not a conflict, so a limit refused it. Name the one that is reached; of both document limits
     // the total, since deleting a document would not make room then (#623).

@@ -5,7 +5,7 @@ import { sha256Hex } from '../../server/src/api';
 import { LiveShareStore } from '../../server/src/live-share-store';
 import { AccountClient } from './client';
 import { generateKey, sealLiveDocument, wrapLiveKey, WrongKeyError } from './keys';
-import { readOwnedLiveRevision, saveReviewedLiveRevisionBack, type LiveIdentity } from './live-share-document';
+import { readConfirmedOriginal, readOwnedLiveRevision, saveReviewedLiveRevisionBack, type LiveIdentity } from './live-share-document';
 import { deleteStoredDocument, openStoredDocument, saveDocument, setUpAccount } from './session';
 import type { AccountDocumentContent } from './documents';
 
@@ -24,13 +24,13 @@ async function fixture() {
   const owner = { client, use: () => unlocked, unlocked };
   const targetId = ID();
   await saveDocument(client, unlocked, targetId, 0, accountPayload(original));
-  const originalSnapshot = { id: targetId, revision: 1, keyId: unlocked.keyId, content: original };
+  const originalSnapshot = await readConfirmedOriginal(owner, targetId);
   const liveKey = await generateKey();
   let h: LiveIdentity = { id: ID(), generation: ID(), revision: 1, commitId: ID(), epoch: 1 };
   const grant = randomBytes(32).toString('base64url');
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
   const create = await server.fetch(TEST_API + '/live/' + h.id, { method: 'POST', headers, body: JSON.stringify({
-    generation: h.generation, nextCommitId: h.commitId, content: await sealLiveDocument(liveKey, h, shared),
+    generation: h.generation, original: { id: targetId, revision: 1, fingerprint: originalSnapshot.fingerprint }, nextCommitId: h.commitId, content: await sealLiveDocument(liveKey, h, shared),
     tokenHash: await sha256Hex(grant), role: 'edit', expiresAt: NOW + 60_000, keyId: unlocked.keyId,
     wrappedKey: await wrapLiveKey(unlocked.masterKey, liveKey, h.id, h.generation, h.epoch),
   }) });

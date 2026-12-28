@@ -46,6 +46,7 @@ export function parseAccountConfig(env: Record<string, unknown>): AccountConfig 
 
 export interface AccountContext {
   store: AccountStore;
+  liveEnabled?: boolean;
   config: AccountConfig;
   userId: string;
   /** Read when storage work starts, after the body has arrived. */
@@ -153,11 +154,12 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
     if (method === 'GET') {
       const found = await store.get(userId, item);
       if (!found) return ctx.reply(404, { error: 'not_found' });
-      const { doc, content } = found;
+      const { doc, content, fingerprint } = found;
       return ctx.reply(200, {
         id: doc.id,
         revision: doc.revision,
         updatedAt: doc.updatedAt,
+        ...(ctx.liveEnabled ? { fingerprint } : {}),
         wrappedKey: JSON.parse(doc.wrappedKey) as unknown,
         sealedTitle: JSON.parse(doc.sealedTitle) as unknown,
         content: JSON.parse(new TextDecoder().decode(content)) as unknown,
@@ -180,7 +182,19 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       if (!wrappedKey || !sealedTitle || !content) return ctx.reply(400, { error: 'bad_document' });
       const bytes = new TextEncoder().encode(content);
       const limits = unlimited ? { quotaBytes: null, maxDocuments: null } : { quotaBytes: ctx.config.quotaBytes, maxDocuments: ctx.config.maxDocuments };
-      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits, url.searchParams.get('keepDeleted') === '1');
+      let liveGuard;
+      if (body && Object.hasOwn(body, 'liveSaveBack')) {
+        if (!ctx.liveEnabled) return ctx.reply(404, { error: 'not_found' });
+        const g = body.liveSaveBack as Record<string, unknown> | null;
+        const hex = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v);
+        if (!g || !hex(g.id) || !hex(g.generation) || !hex(g.commitId) || typeof g.revision !== 'number' || !Number.isInteger(g.revision) || g.revision < 1 || g.revision > 4096 ||
+            typeof g.epoch !== 'number' || !Number.isInteger(g.epoch) || g.epoch < 1 || g.epoch > g.revision || typeof g.grantPresent !== 'boolean' ||
+            typeof g.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(g.fingerprint) || base < 1 || url.searchParams.get('keepDeleted') !== '1') return ctx.reply(400, { error: 'bad_original' });
+        const objectKey = await store.resolveFence(userId, item, base, g.fingerprint);
+        if (!objectKey) return ctx.reply(409, { error: 'conflict' });
+        liveGuard = { id: g.id, generation: g.generation, revision: g.revision, commitId: g.commitId, epoch: g.epoch, grantPresent: g.grantPresent, objectKey, keyId: url.searchParams.get('key')! };
+      }
+      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits, url.searchParams.get('keepDeleted') === '1', liveGuard);
       // Nothing was saved: the upload outlived its claim (over an hour) and was cleaned up, or a
       // limit refused it and another request has made room since.
       if (!result.ok && result.tryAgain) return ctx.reply(503, { error: 'try_again' });

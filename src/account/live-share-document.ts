@@ -1,14 +1,14 @@
 /**
  * Local, unconnected foundation for #692. The working copy is a normal account document
  * payload in a different encrypted container. Only the owner account can open its wrapped
- * key. UI must supply an explicitly reviewed source + original destination and a durable
+ * key. UI must supply an explicitly reviewed source + original destination consistent with the durable
  * original binding before exposing Save Back. No polling, editor or persistence is wired here.
  */
 import type { Account } from './account';
 import { AccountLockedError } from './account';
 import type { AccountDocumentContent } from './documents';
 import { openLiveDocument, unwrapLiveKey } from './keys';
-import { openStoredDocument, saveDocument } from './session';
+import { decryptStoredDocument, saveDocument } from './session';
 
 export interface LiveIdentity {
   id: string;
@@ -22,12 +22,15 @@ export interface ReviewedLiveRevision {
   identity: LiveIdentity;
   content: AccountDocumentContent;
   keyId: string;
+  originalId: string;
+  grantPresent: boolean;
 }
 
 export interface ConfirmedOriginal {
-  /** A UI-created, explicit target, not supplied by the live document or its recipients. */
+  /** The UI must explicitly confirm the immutable owner-only original binding. */
   id: string;
   revision: number;
+  fingerprint: string;
   keyId: string;
   content: AccountDocumentContent;
 }
@@ -78,33 +81,45 @@ export async function readOwnedLiveRevision(account: OwnerAccount, identity: Liv
   const reply = record(await account.client.liveOwnerContent(expected.id, expected));
   const head = record(reply?.head);
   if (!head || !sameIdentity(expected, head)) throw new LiveSaveBackError('source_changed');
+  if (typeof head.originalId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(head.originalId) || typeof head.grantPresent !== 'boolean') throw new LiveSaveBackError('invalid_source');
   const key = await unwrapLiveKey(unlocked.masterKey, expected.id, expected.generation, expected.epoch, envelope(head.wrappedKey));
   const content = documentContent(await openLiveDocument(key, expected, envelope(reply?.content)));
   if (account.unlocked !== unlocked) throw new AccountLockedError();
-  return { identity: expected, content, keyId: unlocked.keyId };
+  return { identity: expected, content, keyId: unlocked.keyId, originalId: head.originalId, grantPresent: head.grantPresent };
+}
+
+/** Read the exact private original via the same normal account decryption code, with an
+ * opaque fingerprint from its immutable stored object. Only an explicit user confirmation
+ * of this snapshot can be passed to Save Back. */
+export async function readConfirmedOriginal(account: OwnerAccount, id: string): Promise<ConfirmedOriginal> {
+  const unlocked = account.use();
+  if (!unlocked) throw new AccountLockedError();
+  const stored = await account.client.get(id);
+  if (!stored || stored.id !== id || !stored.fingerprint || !/^[a-f0-9]{64}$/.test(stored.fingerprint)) throw new LiveSaveBackError('original_changed');
+  const opened = await decryptStoredDocument<Omit<AccountDocumentContent, 'title'>>(unlocked, id, stored);
+  if (account.unlocked !== unlocked) throw new AccountLockedError();
+  return { id, revision: opened.revision, keyId: unlocked.keyId, fingerprint: stored.fingerprint, content: documentContent({ title: opened.title, text: opened.content?.text, format: opened.content?.format }) };
 }
 
 /**
- * Save the reviewed live revision to a caller-confirmed original. No implicit retry or relink.
- * Existing private account CAS prevents overwriting concurrent saves and deletion resurrection.
- * The source check is not a transaction across the two documents: a later live save may occur
- * after the read, so this copies the explicitly reviewed revision, not an unspecified latest.
- *
- * Not a production endpoint: the source -> original relationship is not yet durably recorded
- * by #692. A host must establish and verify that binding before calling this operation.
+ * Save the reviewed revision to its durably bound private original. A stale source, revoke
+ * or reissue, restored/divergent original, deletion or newer original fails the atomic
+ * private CAS, even between the checks below and PUT. No retry, relink, or resurrection.
+ * A full rollback of every row and object to an identical state needs an external fence.
+ * Unconnected and disabled until the remaining #692 gates are complete.
  */
 export async function saveReviewedLiveRevisionBack(account: OwnerAccount, reviewed: ReviewedLiveRevision, original: ConfirmedOriginal): Promise<number> {
-  const source = { identity: { ...reviewed.identity }, content: documentContent(reviewed.content), keyId: reviewed.keyId };
+  const source = { identity: { ...reviewed.identity }, content: documentContent(reviewed.content), keyId: reviewed.keyId, originalId: reviewed.originalId, grantPresent: reviewed.grantPresent };
   const target = { ...original, content: documentContent(original.content) };
   const unlocked = account.use();
   if (!unlocked || unlocked.keyId !== source.keyId || unlocked.keyId !== target.keyId) throw new LiveSaveBackError('wrong_account');
-  if (!target.id || !Number.isSafeInteger(target.revision) || target.revision < 1 || target.id === source.identity.id) throw new LiveSaveBackError('original_changed');
+  if (target.id !== source.originalId || !/^[a-f0-9]{64}$/.test(target.fingerprint) || !Number.isSafeInteger(target.revision) || target.revision < 1 || target.id === source.identity.id) throw new LiveSaveBackError('original_changed');
   const fresh = await readOwnedLiveRevision(account, source.identity);
-  if (!sameContent(fresh.content, source.content)) throw new LiveSaveBackError('source_changed');
-  const stored = await openStoredDocument<Omit<AccountDocumentContent, 'title'>>(account.client, unlocked, target.id);
-  if (!stored || stored.revision !== target.revision || !stored.content || !sameContent({ title: stored.title, text: stored.content.text, format: stored.content.format }, target.content)) {
+  if (fresh.originalId !== target.id || fresh.originalId !== source.originalId || fresh.grantPresent !== source.grantPresent || !sameContent(fresh.content, source.content)) throw new LiveSaveBackError('source_changed');
+  const stored = await readConfirmedOriginal(account, target.id);
+  if (stored.revision !== target.revision || stored.fingerprint !== target.fingerprint || !sameContent(stored.content, target.content)) {
     throw new LiveSaveBackError('original_changed');
   }
   if (account.unlocked !== unlocked) throw new AccountLockedError();
-  return saveDocument(account.client, unlocked, target.id, target.revision, { title: source.content.title, content: { text: source.content.text, format: source.content.format } }, true);
+  return saveDocument(account.client, unlocked, target.id, target.revision, { title: source.content.title, content: { text: source.content.text, format: source.content.format } }, true, { ...source.identity, grantPresent: source.grantPresent, fingerprint: target.fingerprint });
 }

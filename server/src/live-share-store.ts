@@ -19,6 +19,7 @@ export interface LiveBase {
 export interface LiveRow {
   id: string;
   owner_id: string;
+  original_id: string;
   generation: string;
   revision: number;
   commit_id: string;
@@ -80,16 +81,17 @@ export class LiveShareStore {
     return { row: again, bytes };
   }
 
-  async create(id: string, owner: string, generation: string, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
+  async create(id: string, owner: string, generation: string, original: { id: string; revision: number; objectKey: string }, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
     const object = await this.upload(id, owner, revision.content, now());
     const at = now();
     const won = await this.db
-      .prepare(`INSERT INTO live_share_docs (id, owner_id, generation, revision, commit_id, epoch, token_hash, role, expires_at, wrapped_key, object_key, size, updated_at)
-        SELECT ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?
+      .prepare(`INSERT INTO live_share_docs (id, owner_id, original_id, generation, revision, commit_id, epoch, token_hash, role, expires_at, wrapped_key, object_key, size, updated_at)
+        SELECT ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?
         WHERE (SELECT COUNT(*) FROM live_share_docs WHERE owner_id = ?) < ? AND ${tokenFree} AND ${claimFree} AND ? > ?
+        AND EXISTS (SELECT 1 FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ? AND object_key = ?)
         ON CONFLICT(id) DO NOTHING RETURNING *`)
-      .bind(id, owner, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at,
-        owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, grant.expiresAt, at)
+      .bind(id, owner, original.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at,
+        owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, grant.expiresAt, at, owner, original.id, original.revision, original.objectKey)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }

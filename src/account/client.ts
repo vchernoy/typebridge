@@ -34,6 +34,7 @@ export interface DocSummary {
 
 export interface StoredDoc extends DocSummary {
   content: Sealed;
+  fingerprint?: string;
 }
 
 export interface DocList {
@@ -74,6 +75,17 @@ export class ConflictError extends AccountError {
   get keyId(): string | null {
     return typeof this.body.keyId === 'string' ? this.body.keyId : null;
   }
+}
+
+/** Only the disabled Live Share adapter supplies this additional CAS guard. */
+export interface LiveAccountGuard {
+  id: string;
+  generation: string;
+  revision: number;
+  commitId: string;
+  epoch: number;
+  grantPresent: boolean;
+  fingerprint: string;
 }
 
 export class AccountClient {
@@ -154,8 +166,8 @@ export class AccountClient {
    * account's key (say, the person switched accounts meanwhile). A deleted document is created
    * again from the revision it was deleted at, unless `keepDeleted` makes that a conflict too.
    */
-  async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }, keepDeleted = false): Promise<number> {
-    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, body)).revision;
+  async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }, keepDeleted = false, liveSaveBack?: LiveAccountGuard): Promise<number> {
+    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, { ...body, ...(liveSaveBack ? { liveSaveBack } : {}) })).revision;
   }
 
   /** Owner-only exact live working-copy read; the caller validates/decrypts the response. */
