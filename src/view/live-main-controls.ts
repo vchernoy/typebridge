@@ -20,7 +20,7 @@ export function createLiveMainControls(doc: Document, anchor: Element, mode: Liv
   panel.setAttribute('aria-label', 'Live Share');
   const label = doc.createElement('p');
   label.textContent = mode === 'edit'
-    ? 'Live Share · Edit. A separate local document stores your edits and history on this device. Saved local edits publish automatically when connected. Publishing updates the shared copy, not the original.'
+    ? 'Live Share · Edit. A separate local document stores your edits and history on this device. Saved local edits publish automatically when connected. Publish now is optional: use it to request immediate publishing. Publishing updates the shared copy, not the original.'
     : 'Live Share · View. The shared text stays in memory unless you explicitly keep a local copy.';
   const status = doc.createElement('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const result = doc.createElement('p'); result.setAttribute('role', 'status');

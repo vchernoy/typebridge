@@ -66,6 +66,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   if (!identity && page?.copies.length === 1) identity = parseLiveIdentity(page.copies[0]);
   if (deps.initialIdentity && !identity) return;
   let archived = page?.copies.some(copy => copy.id === identity?.id && copy.originalDeleted) === true;
+  // Presentation hint from the selected listing or an acknowledged owner action,
+  // not authorization. Launch still verifies the exact current head and role.
+  let roleHint = page?.copies.find(copy => copy.id === identity?.id)?.role ?? null;
   let link: OwnerGrant | undefined, detached = false, busy = false;
   const life = new AbortController(), confirm = deps.confirm ?? askConfirmChoice, history = deps.history ?? showOwnedLiveHistoryComparison;
   const clipboard = deps.clipboard ?? (value => navigator.clipboard.writeText(value));
@@ -137,7 +140,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (!head || !knownHead(head) || raw?.originalId !== deps.originalId ||
         typeof raw.grantPresent !== 'boolean' || (raw.role !== null && raw.role !== 'view' && raw.role !== 'edit') ||
         (!raw.grantPresent && raw.role !== null) || (Object.hasOwn(raw, 'originalDeleted') && raw.originalDeleted !== true) || (raw.originalDeleted === true && raw.grantPresent)) throw new Error('Invalid shared head');
-    archived = raw.originalDeleted === true;
+    archived = raw.originalDeleted === true; roleHint = raw.role;
     remember(head);
     if (link && (link.identity.generation !== head.generation || link.identity.epoch !== head.epoch || raw.role !== link.role || !raw.grantPresent)) link = undefined;
     return { reviewed: { identity: head, originalId: deps.originalId, keyId: deps.expectedKeyId, grantPresent: raw.grantPresent, ...(archived ? { originalDeleted: true as const } : {}) }, role: raw.role };
@@ -157,13 +160,14 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
         ...result.identity, originalId: deps.originalId, role: permission, grantPresent: true, expiresAt: now() + DAY_MS, updatedAt: now(), continuedFrom, continuedTo: null,
       }] };
       if (page && continuedFrom) page = { ...page, copies: page.copies.map(copy => copy.id === continuedFrom ? { ...copy, continuedTo: result.identity.id } : copy) };
-      archived = false; remember(result.identity); link = { identity: { ...result.identity }, href: result.href, role: permission };
-      tell(continuedFrom ? 'New working copy continuation created. The old closed copy and its retained history remain separate. Copy the fresh link explicitly; the original is unchanged.' : `${permission === 'edit' ? 'Edit' : 'View'} link created. Copy it only for recipients you trust. The original is unchanged.`);
+      archived = false; roleHint = permission; remember(result.identity); link = { identity: { ...result.identity }, href: result.href, role: permission };
+      const nextStep = permission === 'edit' && canOpenOwner ? ' To edit with guests, open the owner Edit window below.' : '';
+      tell((continuedFrom ? 'New working copy continuation created. The old closed copy and its retained history remain separate. Copy the fresh link explicitly; the original is unchanged.' : `${permission === 'edit' ? 'Edit' : 'View'} link created. Copy it only for recipients you trust. The original is unchanged.`) + nextStep);
     } else if (result.kind === 'unavailable') {
       // No capability is returned on ambiguous acceptance. Preserve only
       // non-secret attempted identity, for explicit owner read/reissue/revoke.
       if (result.attemptedIdentity && !identity) remember(result.attemptedIdentity);
-      link = undefined;
+      link = undefined; roleHint = null;
       tell(continuedFrom ? 'Continuation could not be confirmed. The old copy stays closed; a new copy may already exist. Refresh the working-copy list before another action.' : 'Link creation or change could not be confirmed. It may have committed; check the shared state before another action.');
     } else if (result.kind === 'owner-limit') tell('The account has reached its working-copy limit (16). No new copy was created. Keep the latest local copy or explicitly Save Back; existing history is retained.');
     else if (result.kind === 'revision-limit') tell('This copy reached its revision limit. Revoke its link then explicitly continue as a new working copy, or recover/Save Back.');
@@ -204,7 +208,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (!latest.reviewed.grantPresent) { link = undefined; tell('There is no link to revoke.'); return; }
     if (!await ask(opener, 'Revoke all access?', `Stop future access through the selected link (epoch ${latest.reviewed.identity.epoch}). Any edits accepted before revocation remain in the working copy and its history. People may retain content already downloaded. The original remains unchanged.`, 'Revoke access')) return;
     // Never offer an old capability after an unknown mutation.
-    link = undefined;
+    link = undefined; roleHint = null;
     const result = await revokeOwnedLiveShare(deps.account, latest.reviewed, life.signal, active); ensure();
     if (result.kind === 'revoked') { remember(result.identity); tell('Link revoked for everyone. The owner retains the shared copy and history.'); }
     else shareResult(result, selectedRole());
@@ -214,7 +218,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (latest.reviewed.originalDeleted) { tell('The original was deleted; this shared copy cannot be reissued. Recover a separate local copy.'); return; }
     if (latest.reviewed.identity.revision >= LIVE_REVISION_MAX) { tell('Revision limit reached. Revoke this link then explicitly continue as a new working copy.'); return; }
     if (!await ask(opener, 'Replace Live Share link?', `Replace the selected link (epoch ${latest.reviewed.identity.epoch}) with a fresh encryption key and ${permission === 'edit' ? 'Edit' : 'View'} link for 24 hours. An active link will first be revoked for everyone; the replacement uses the latest accepted closed revision. If issuing the new link fails, there may be no active link. The working copy and original binding are preserved.`, 'Reissue link')) return;
-    link = undefined;
+    link = undefined; roleHint = null;
     // The Worker deliberately permits reissue only after revoke/expiry. Do
     // not broaden that policy; these are two explicit reviewed CAS actions.
     let reviewed: ReviewedLiveRevision, revoked = false;
@@ -316,7 +320,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     ensure();
     // Switching copies releases the only copyable link; reissue if needed.
     link = undefined; page = next;
-    identity = next.copies.length === 1 ? parseLiveIdentity(next.copies[0]) : undefined;
+    const selected = next.copies.length === 1 ? next.copies[0] : undefined;
+    identity = selected && parseLiveIdentity(selected);
+    archived = selected?.originalDeleted === true; roleHint = selected?.role ?? null;
     refreshChoices();
     tell(next.copies.length ? 'Select a working copy to review its current state. Existing links are not recreated or revoked by discovery.' : 'No working copies on this page. Refresh or create a separate copy.');
   }
@@ -328,8 +334,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (copySelect.value && !selected) { refreshChoices(); return; }
     const next = selected && parseLiveIdentity(selected);
     if (identity?.id !== next?.id) link = undefined;
-    identity = next; archived = selected?.originalDeleted === true; refreshChoices(); refresh();
-    tell(identity ? 'Working copy selected. Check its current shared state before making changes.' : 'New separate working copy selected. Existing links remain unchanged.');
+    identity = next; roleHint = selected?.role ?? null; archived = selected?.originalDeleted === true; refreshChoices(); refresh();
+    tell(identity ? 'Working copy selected. Check its current shared state before making changes.' +
+      (roleHint === 'edit' && canOpenOwner && !archived && identity.revision < LIVE_REVISION_MAX ? ' To edit with guests, open the owner Edit window below.' : '') : 'New separate working copy selected. Existing links remain unchanged.');
   });
   async function launchOwner(mode: LiveMode) {
     const reserved = deps.prepareOwnerWindow?.({ enabled: active, signal: life.signal });
@@ -351,6 +358,14 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   const ownerView = button('Open owner View window', () => launchOwner('view'));
   const canOpenOwner = !!(deps.openOwner || deps.prepareOwnerWindow);
   ownerEdit.hidden = ownerView.hidden = !canOpenOwner;
+  const ownerWindows = doc.createElement('div'); ownerWindows.className = 'live-owner-windows';
+  ownerWindows.setAttribute('role', 'group'); ownerWindows.setAttribute('aria-label', 'Open the shared working copy');
+  const windowHeading = doc.createElement('h4');
+  const windowHelp = doc.createElement('p');
+  const unlockHelp = 'A new owner window may ask you to sign in again and requires its own unlock.';
+  const windowActions = doc.createElement('div'); windowActions.className = 'live-owner-window-actions';
+  windowActions.append(ownerEdit, ownerView);
+  ownerWindows.append(windowHeading, windowHelp, windowActions);
   const all = [create, check, copy, revoke, reissue, recoverLatest, continuation, historyButton, saveBack, ownerEdit, ownerView, firstPage, nextPage];
   function refresh() {
     const blocked = busy || !active();
@@ -364,6 +379,18 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (identity && page?.copies.find(copy => copy.id === identity?.id)?.continuedTo) continuation.disabled = true;
     historyButton.disabled ||= !identity; saveBack.disabled ||= !identity || archived;
     ownerEdit.disabled ||= !identity || !canOpenOwner || capped || archived; ownerView.disabled ||= !identity || !canOpenOwner || archived;
+    ownerWindows.hidden = !canOpenOwner || !identity;
+    const recommendEdit = !!identity && canOpenOwner && roleHint === 'edit' && !capped && !archived;
+    windowHeading.textContent = recommendEdit ? 'Next: edit the shared working copy' : 'Open the shared working copy';
+    windowHelp.textContent = archived
+      ? 'The original was deleted and this working copy is archived. Recover a separate local copy instead.'
+      : capped
+        ? 'The copy reached its revision limit. Owner Edit is unavailable; review the accepted copy in View if the link is active, or recover a local copy. ' + unlockHelp
+        : roleHint === null
+          ? 'An active link is required to open an owner window. Check shared state or reissue a closed link first. ' + unlockHelp
+          : 'To sync with guests, edit in the owner Edit window, not the private original editor. Apply shared edits to the original only through explicit Save Back. ' +
+            (roleHint === 'view' ? 'Guests with a View link can follow edits, but cannot edit. ' : '') + unlockHelp;
+    ownerEdit.className = recommendEdit ? 'live-owner-primary' : '';
     role.disabled = blocked; copySelect.disabled = blocked;
     firstPage.hidden = nextPage.hidden = copyLabel.hidden = pageNotice.hidden = !page;
     firstPage.disabled ||= !page; nextPage.disabled ||= !page?.next;
@@ -371,7 +398,8 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   }
   const close = doc.createElement('button'); close.type = 'button'; close.textContent = 'Close owner controls';
   close.addEventListener('click', () => { detach(); if (deps.returnFocus?.isConnected) deps.returnFocus.focus({ preventScroll: true }); });
-  panel.append(headline, explanation, roleLabel, copyLabel, pageNotice, status, ...all, close);
+  panel.append(headline, explanation, roleLabel, copyLabel, pageNotice, status,
+    create, copy, ownerWindows, check, revoke, reissue, recoverLatest, continuation, historyButton, saveBack, firstPage, nextPage, close);
   const detach = () => {
     if (detached) return;
     detached = true; link = undefined; identity = undefined; life.abort();

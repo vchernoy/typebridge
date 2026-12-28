@@ -35,7 +35,12 @@ an already installed browser. The synthetic owner has only the email
 values, generate the synthetic recovery code through the normal UI, and
 keep it just for this run. This is the test Clerk adapter, not real Clerk
 authentication. Independently opened owner windows still sign in and
-unlock afresh. The fixture uses the proposed guest head rate-limit binding
+unlock afresh. After creating or selecting an Edit working copy, the owner
+controls recommend **Open owner Edit window**. Use that window, not the private
+original editor, to sync with guests. The original only receives changes through
+explicit **Save Back**. Connected Edit windows publish saved local edits
+automatically; **Publish now** requests an immediate publication and is optional
+during normal sync. The fixture uses the proposed guest head rate-limit binding
 240/min, existing content/read 120/min and upload 10/min, and a freshly
 provisioned synthetic restore incarnation. No production binding is changed.
 
