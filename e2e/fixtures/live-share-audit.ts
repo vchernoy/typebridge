@@ -6,6 +6,7 @@ export type AuditRecipient = { grant: Pick<AuditCapability, 'id' | 'token'>; may
 export type AuditRequest = { url: string; method: string; body: string; headers: Record<string, string> };
 export type AuditPolicy = {
   origin: string;
+  apiOrigin?: string;
   capabilities: readonly AuditCapability[];
   recipient?: AuditRecipient;
   plaintextMarkers: readonly string[];
@@ -13,6 +14,8 @@ export type AuditPolicy = {
 
 export function inspectLiveRequest(request: AuditRequest, policy: AuditPolicy) {
   const url = new URL(request.url);
+  const apiOrigin = policy.apiOrigin ?? policy.origin;
+  const header = (name: string) => Object.entries(request.headers).find(([key]) => key.toLowerCase() === name)?.[1];
   const secrets = policy.capabilities.flatMap(capability => [capability.token, capability.key]);
   const violations = new Set<string>();
   const entries = Object.entries(request.headers);
@@ -30,8 +33,18 @@ export function inspectLiveRequest(request: AuditRequest, policy: AuditPolicy) {
   // recipient's exact Live token on its own request path, origin and method.
   // Every other Authorization value stays in the capability leak search.
   const usedGrant = !!recipient && expectedKnown && authorization === 'Live ' + recipient.grant.token &&
-    url.origin === policy.origin && expectedTarget;
-  if (url.origin !== policy.origin) violations.add('unexpected network origin');
+    url.origin === apiOrigin && expectedTarget;
+  const apiRequest = url.origin === apiOrigin && url.pathname.startsWith('/api/v1/');
+  if (url.origin !== policy.origin && !apiRequest) violations.add('unexpected network origin');
+  if (apiOrigin !== policy.origin && apiRequest && (header('origin') !== policy.origin || header('cookie')))
+    violations.add('API request has unexpected origin or cookies');
+  const preflightMethod = header('access-control-request-method');
+  const preflight = !!recipient && expectedKnown && apiRequest && request.method === 'OPTIONS' &&
+    !authorization && !header('cookie') && !header('referer') &&
+    header('origin') === policy.origin &&
+    ((preflightMethod === 'GET' && (url.pathname === expectedBase || url.pathname === expectedBase + '/content')) ||
+      (preflightMethod === 'PUT' && recipient.mayWrite && url.pathname === expectedBase)) &&
+    (header('access-control-request-headers') ?? '').split(',').every(h => ['authorization','content-type'].includes(h.trim().toLowerCase()));
   if (recipient && !expectedKnown) violations.add('unknown expected recipient grant');
   if (authorizations.length > 1) violations.add('multiple authorization headers');
   const scannedHeaders = usedGrant ? nonAuth : entries;
@@ -44,6 +57,6 @@ export function inspectLiveRequest(request: AuditRequest, policy: AuditPolicy) {
     if (!expectedTarget) violations.add('grant sent to an unrelated path or method');
     if (entries.some(([name, value]) => name.toLowerCase() === 'referer' && !!value)) violations.add('grant request includes a referrer');
   }
-  if (recipient && url.pathname.startsWith('/api/v1/') && !usedGrant) violations.add('recipient API request lacks the scoped grant');
+  if (recipient && url.pathname.startsWith('/api/v1/') && !usedGrant && !preflight) violations.add('recipient API request lacks the scoped grant');
   return { usedGrant, violations: [...violations] };
 }

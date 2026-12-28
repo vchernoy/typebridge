@@ -66,6 +66,9 @@ export function installAccountSettings(): void {
     // Share → Short link in this page and its editor windows: expiries the plan allows (#435).
     const shortLinks = { expiries: () => account.shortLinkExpiries(), token: () => account.sessionToken() };
     exposeHostPageApi({ __typebridgeAccountDocuments: () => documents, __typebridgeShortLinkAccount: () => shortLinks });
+    if (import.meta.env.VITE_LIVE_SHARE === '1') {
+      void import('./live-owner-production').then(({ installLiveOwnerPicker }) => installLiveOwnerPicker(account));
+    }
   }
 }
 

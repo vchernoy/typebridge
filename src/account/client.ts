@@ -47,6 +47,8 @@ export interface DocList {
   usedBytes: number;
   /** Null for accounts without a quota. */
   quotaBytes: number | null;
+  /** Positive server proof for this authenticated document listing. */
+  liveShareAvailable?: boolean;
 }
 
 /** What the server said when it refused a request. */

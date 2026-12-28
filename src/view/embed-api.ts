@@ -5,7 +5,7 @@
  * whole contract in one place. Property names are part of the contract (e2e tests use some),
  * so keep them stable.
  */
-import type { AccountDocumentsApi } from '../account/documents';
+import type { AccountDocumentContent, AccountDocumentsApi } from '../account/documents';
 import type { ShortExpiry } from '../editor/short-link';
 import type { FocusHandoffHooks } from './handoff';
 import type { PrefName } from './prefs-sync';
@@ -73,6 +73,12 @@ export type HostPageApi = {
   __typebridgeTryCloseSettings: () => boolean;
   /** The account's documents (#435), once Settings → Account is set up on this page. */
   __typebridgeAccountDocuments: () => AccountDocumentsApi | null;
+  /** Same-origin owning page performs the explicit live action; no account/key is handed to the editor. */
+  __typebridgeLiveShare: () => {
+    enabled(): boolean;
+    manage(selection: { id: string; keyId: string }, returnFocus: HTMLElement,
+      recover: (content: AccountDocumentContent, signal: AbortSignal) => Promise<boolean>): Promise<boolean>;
+  } | null;
   /** The account's short-link allowance (#435): expiries beyond the free ones, and a token to use them. */
   __typebridgeShortLinkAccount: () => ShortLinkAccountApi | null;
   /** Read-only probes of the window layout (used by e2e). */

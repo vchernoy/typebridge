@@ -1,12 +1,13 @@
 /** Real browser acceptance against the isolated loopback Worker. No route
  * mocks, remote accounts, production origin, replayed key, or fixture build. */
 import { expect, test, type BrowserContext, type CDPSession, type Page, type Request } from '@playwright/test';
-import { dialog, group, setUp } from './account-helpers';
+import { dialog, group, setUp, unlockWithCode } from './account-helpers';
 import { closeSettings, documentAction, openSettings } from './settings-helpers';
 import { readStoredDocs } from './storage-helpers';
 import { inspectLiveRequest, type AuditRecipient } from './fixtures/live-share-audit';
 
 const ORIGIN = 'http://127.0.0.1:4179';
+const API_ORIGIN = 'http://127.0.0.1:4180';
 const TITLE = 'Synthetic Live Share original';
 const content = (marker: string) => '# Synthetic Live Share\n\nInitial text from owner.\n\n## Shared marker\n\n' + marker + '\n';
 const INITIAL = content('VERSION-ONE');
@@ -210,21 +211,21 @@ async function storageContains(page: Page, secrets: string[]) {
 async function probeDenied(page: Page, grant: Capability, original: string) {
   // Deliberate adversarial browser-network probes, not a mock; the synthetic
   // View grant must not authorize a write, history, discovery or Save Back.
-  const result = await page.evaluate(async ({ id, token, original }) => {
+  const result = await page.evaluate(async ({ id, token, original, apiOrigin }) => {
     const got: number[] = [];
     for (const [method, path] of [
       ['PUT', '/live/' + id], ['GET', '/live/' + id + '/history'],
       ['POST', '/live/' + id + '/revoke'], ['POST', '/live/' + id + '/reissue'],
       ['GET', '/live/by-original/' + original], ['PUT', '/account/docs/' + original],
     ]) {
-      const res = await fetch('/api/v1' + path, {
+      const res = await fetch(apiOrigin + '/api/v1' + path, {
         method, headers: { Authorization: 'Live ' + token, ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {}) },
-        ...(method !== 'GET' ? { body: '{}' } : {}), cache: 'no-store', referrerPolicy: 'no-referrer',
+        ...(method !== 'GET' ? { body: '{}' } : {}), cache: 'no-store', referrerPolicy: 'no-referrer', credentials: 'omit', redirect: 'error', mode: 'cors',
       });
       got.push(res.status);
     }
     return got;
-  }, { id: grant.id, token: grant.token, original });
+  }, { id: grant.id, token: grant.token, original, apiOrigin: API_ORIGIN });
   expect(result.slice(0, 5)).toEqual([403, 404, 404, 404, 404]);
   expect([401, 403, 404]).toContain(result[5]);
 }
@@ -234,7 +235,7 @@ async function audit(items: Observation[], capabilities: Capability[], recipient
   const violations = new Set<string>();
   for (const item of items) {
     const result = inspectLiveRequest({ ...item, headers: await auditedHeaders(item) }, {
-      origin: ORIGIN, capabilities, recipient,
+      origin: ORIGIN, apiOrigin: API_ORIGIN, capabilities, recipient,
       plaintextMarkers: ['VERSION-ONE', 'VERSION-TWO', 'VERSION-THREE', 'PRIVATE-CONFLICT', TITLE],
     });
     usedGrant ||= result.usedGrant;
@@ -486,6 +487,30 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await owner.bringToFront();
     await controls(owner).getByRole('button', { name: 'Close owner controls', exact: true }).click();
     await openOriginal(owner, REMOTE);
+    // The normal site root hosts editor iframes. Authenticate a fresh page,
+    // select the account original in the child, and verify the real owner
+    // panel is in the Settings-owning parent (not a key-bearing child shim).
+    const hostContext = await fresh(), hostRequests = observe(hostContext);
+    const host = await hostContext.newPage();
+    await host.goto('/');
+    await openSettings(host);
+    await group(host).getByRole('button', { name: 'Sign in', exact: true }).click();
+    await finishSignIn(host);
+    await unlockWithCode(host, recovery);
+    await closeSettings(host);
+    const frame = host.frameLocator('iframe.host-editor').first();
+    await expect(frame.locator('#editor')).toBeEnabled();
+    await frame.locator('#doc-menu-open').click();
+    await frame.locator('#account-open').click();
+    await frame.getByRole('dialog', { name: 'Open from account' }).getByRole('button', { name: 'Manage Live Share for “' + TITLE + '”' }).click();
+    await expect(controls(host)).toBeVisible({ timeout: 20_000 });
+    await expect(frame.locator('section[aria-label="Owner Live Share"]')).toHaveCount(0);
+    await controls(host).getByRole('button', { name: 'Check shared state', exact: true }).click();
+    await expect(controls(host).getByRole('status')).toContainText('Shared revision');
+    await controls(host).getByRole('button', { name: 'Close owner controls', exact: true }).click();
+    await expect(controls(host)).toHaveCount(0);
+    await leaveAuditedOwnerWindow(host, hostRequests);
+    await audit(hostRequests, grants);
     // Only the explicit Save Back issued a second private-document PUT.
     expect(ownerRequests.filter(r => r.method === 'PUT' && new URL(r.url).pathname === '/api/v1/account/docs/' + original)).toHaveLength(2);
   } finally {

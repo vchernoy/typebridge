@@ -2,7 +2,7 @@
 
 ## Pinned production transport and invitation membership
 
-The existing GitHub Pages app and API are the only production pair:
+The existing Pages app and API are the only production pair:
 `https://typebridge.net` → `https://api.typebridge.net/api/v1`. No new domain,
 database, Worker or identity store is required. The endpoint must have this
 exact canonical spelling (optional trailing slash); an explicit same-host
@@ -32,9 +32,42 @@ traffic; re-adding a subject without this recorded revocation would make
 its unexpired old capability eligible again. No automatic account deletion,
 grants reactivation or plaintext removal is claimed by this checkpoint.
 
-The Worker gate and independent incarnation remain off in production.
-This first checkpoint addresses transport and guest admission only.
-The ordinary editor integration, real cross-origin browser acceptance,
-controlled restore/owner recovery/retention/deletion and global abuse
-budget, separate authorized migration/configuration and rollout remain
-requirements. See LIVE-SHARE-BOOT.md for detailed existing guardrails.
+## Real opt-in application entry
+
+The application defaults to the original disabled early gate; only an
+explicit build-time `VITE_LIVE_SHARE=1` includes the bundled recipient
+entry, and only the exact pinned configured HTTPS account API can be used.
+The first inline script scrubs the capability before any module starts.
+The bundled entry receives one captured descriptor via a closure, without
+a global URL-secret bridge. Independent owner windows start from an empty
+scrubbed location, validate the existing opener handoff, detach the opener,
+and authenticate separately. The ordinary saved-account document picker
+shows Live Share management only with an unlocked account, the enabled
+build, and a positive server readiness indication from the existing
+authenticated document-list request. For the embedded editor, the
+Settings-owning host keeps the account and key operations on its page.
+It accepts an explicit connected same-origin editor selection and recovery
+callback, not an account or keys passed from that frame.
+
+The synthetic acceptance fixture now runs the **actual application entry**
+at loopback port 4179 and the actual Workerd API behind a separate port
+4180. Only Clerk sign-in is synthetic. The fixture checks no network grant
+or key leakage, separate-origin CORS, no credentialed guest requests,
+ordinary editor recovery and the existing acceptance flows. The ordinary
+disabled build is separate. These changes have source/compiler checks;
+real browser and exact workflow acceptance must be rerun on the candidate.
+
+## Remaining rollout gates
+
+Production build and Worker configuration remain disabled. Before any
+enablement: independently review this follow-up, rerun dedicated browser
+acceptance and normal CI, confirm existing production origin and CSP
+(including authenticated owner popup and embedded Settings host), existing
+invitation policy, controlled restore/owner recovery/retention/deletion
+and global abuse/cost budgets. Provision the independent incarnation
+marker, apply the reviewed existing D1 migrations and confirm existing
+bindings and rate limits, deploy the reviewed Worker with its gate off
+then verify readiness without real content; activate only under the
+operator-approved rollout order. A guest token cannot bypass either
+gate. No new production resource is implied or authorized here.
+See LIVE-SHARE-BOOT.md and LIVE-SHARE-LOCAL-PREVIEW.md.

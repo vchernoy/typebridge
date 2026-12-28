@@ -264,13 +264,13 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
         if (notice) deps.announce(notice);
         return;
       }
-      const chosen = await chooseAccountDocument(docs, usage, opener, notice, focus, deps.liveShare?.enabled() === true);
+      const chosen = await chooseAccountDocument(docs, usage, opener, notice, focus, listed.liveShareAvailable === true && deps.liveShare?.enabled() === true);
       if (!chosen) return;
       const { doc, control } = chosen;
       if (control === 'live') {
         // Selection carries the key id from this exact account listing. The
         // injected owner panel rechecks it against the unlocked account.
-        if (!deps.liveShare?.enabled() || !api.ready() || doc.stale) return deps.announce(NEEDS_UNLOCK);
+        if (listed.liveShareAvailable !== true || !deps.liveShare?.enabled() || !api.ready() || doc.stale) return deps.announce(NEEDS_UNLOCK);
         if (!await deps.liveShare.manage({ id: doc.id, keyId: listed.keyId }, opener)) deps.announce('Live Share owner controls unavailable. Reopen the current account document list.');
         return;
       }

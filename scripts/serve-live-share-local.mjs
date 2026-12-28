@@ -8,15 +8,17 @@ import { resolve } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { URL, URLSearchParams } from 'node:url';
 import process from 'node:process';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'vite';
 import { rolldown } from 'rolldown';
 
 const prefix=process.argv[2], args=process.argv.slice(3);
-if(!prefix||args.some(a=>a!=='--check'&&!/^--port=\d+$/.test(a)))throw new Error('Usage: node scripts/serve-live-share-local.mjs MINIFLARE_PREFIX [--check] [--port=4179]');
+if(!prefix||args.some(a=>a!=='--check'&&!/^--(?:api-)?port=\d+$/.test(a)))throw new Error('Usage: node scripts/serve-live-share-local.mjs MINIFLARE_PREFIX [--check] [--port=4179] [--api-port=4180]');
 const port=Number(args.find(a=>a.startsWith('--port='))?.slice(7)??4179);
 if(!Number.isSafeInteger(port)||port<1024||port>65535)throw new Error('Choose a local unused port between 1024 and 65535');
-const host='127.0.0.1',address=host+':'+port,origin='http://'+address,root=await realpath(process.cwd());
-const fixtureModule='/e2e/fixtures/live-share-preview.ts';
+const apiPort=Number(args.find(a=>a.startsWith('--api-port='))?.slice(11)??port+1);
+if(!Number.isSafeInteger(apiPort)||apiPort<1024||apiPort>65535||apiPort===port)throw new Error('Choose a separate local unused API port');
+const host='127.0.0.1',address=host+':'+port,origin='http://'+address,apiAddress=host+':'+apiPort,apiOrigin='http://'+apiAddress,root=await realpath(process.cwd());
 const requireTool=createRequire(resolve(prefix,'package.json'));
 const {Miniflare,Response}=requireTool('miniflare');
 assert.equal(requireTool('miniflare/package.json').version,'4.20260730.0');
@@ -48,67 +50,51 @@ const mf=new Miniflare({
     throw new Error('Unexpected external network in isolated preview');
   },
 });
-let vite,closing;
-const close=()=>closing??=(async()=>{await vite?.close();await mf.dispose();})();
-const once=(source,needle,replacement)=>{
-  assert.equal(source.split(needle).length,2,'Local source injection no longer matches the reviewed seam');
-  return source.replace(needle,replacement);
-};
+let vite,apiServer,closing;
+const close=()=>closing??=(async()=>{await vite?.close();if(apiServer?.listening)await new Promise(resolve=>apiServer.close(resolve));await mf.dispose();})();
 const injection={
   name:'local-only-live-share-preview',enforce:'pre',
   transformIndexHtml:{order:'pre',handler(html,ctx){
-    if(ctx.path!=='/editor.html')return html;
-    // The existing verified scrub calls this closure before launching any
-    // imports. Wait for the ordinary disabled entry to finish first.
-    html=once(html,'const localRecipientLaunch = null;',`const localRecipientLaunch = (captured) => {
-      const launch = () => { void import(${JSON.stringify(fixtureModule)}).then(module => module.launchPreviewRecipient(captured)); };
-      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", launch, { once: true });
-      else launch();
-    };`);
-    // Synthetic existing Clerk-dialog adapter: no real credential accepted.
-    return once(html,'<script type="module" src="/src/editor-entry.ts"></script>',
-      '<script>window.__typebridgeTestClerk={email:"preview@example.invalid",code:"424242"};</script><script type="module" src="/src/editor-entry.ts"></script>');
+    if(ctx.path!=='/editor.html'&&ctx.path!=='/index.html'&&ctx.path!=='/')return html;
+    // The real enabled build entry handles every Live Share path. Only the
+    // synthetic Clerk-dialog adapter is inserted by this disposable harness.
+    const module=/<script type="module" src="[^"]+"><\/script>/;
+    assert(module.test(html),'Missing app entry script');
+    return html.replace(module,'<script>window.__typebridgeTestClerk={email:"preview@example.invalid",code:"424242"};</script>$&');
   }},
-  transform(source,id){
-    if(id===resolve(root,'src/editor-entry.ts'))return once(source,"  ordinary: () => import('./main'),\n});",`  ordinary: () => import('./main'),
-}).then(async state => {
-  if (state === 'missing' && window.opener) {
-    const { launchPreviewOwnerWindow } = await import(${JSON.stringify(fixtureModule)});
-    await launchPreviewOwnerWindow();
-  }
-});`);
-    if(id===resolve(root,'src/main.ts'))return once(source,"void import('./ui/account-documents').then(({ setupAccountDocuments }) => setupAccountDocuments({",`void Promise.all([import('./ui/account-documents'), import(${JSON.stringify(fixtureModule)})]).then(([{ setupAccountDocuments }, { previewOwnerPicker }]) => setupAccountDocuments({
-    liveShare: previewOwnerPicker(async (content, signal) => {
-      if (signal.aborted) return false;
-      const result = await createDocumentFrom(content);
-      return !signal.aborted && result.opened && !result.conflict;
-    }),`);
-  },
   configureServer(server){
-    server.middlewares.use(async(req,res,next)=>{
+    server.middlewares.use((req,res,next)=>{
       if(req.headers.host!==address){res.statusCode=403;res.end('Local preview host only');return;}
-      // Fixture containment, not a production CSP/telemetry acceptance claim.
-      res.setHeader('Content-Security-Policy',"default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'");
+      // Fixture containment: permit only this synthetic API and site.
+      res.setHeader('Content-Security-Policy',"default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' "+apiOrigin+"; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'");
       const path=new URL(req.url??'/',origin);
       if(path.origin!==origin){res.statusCode=403;res.end();return;}
       if(path.pathname==='/__live-preview/token'){
         if(req.method!=='POST'||req.headers.origin!==origin||path.search){res.statusCode=403;res.end();return;}
         res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({token:token()}));return;
       }
-      if(!path.pathname.startsWith('/api/v1/')){next();return;}
-      try{
-        const head=new globalThis.Headers();
-        for(const [key,value] of Object.entries(req.headers))if(value!==undefined&&!['host','connection','content-length','accept-encoding','transfer-encoding'].includes(key))head.set(key,Array.isArray(value)?value.join(', '):value);
-        const chunks=[];let size=0;
-        for await(const bytes of req){size+=bytes.length;if(size>6*1024*1024){res.statusCode=413;res.end();return;}chunks.push(bytes);}
-        const response=await mf.dispatchFetch(origin+path.pathname+path.search,{method:req.method,headers:Object.fromEntries(head),...(size?{body:Buffer.concat(chunks)}:{})});
-        res.statusCode=response.status;
-        for(const [key,value] of response.headers)if(!['content-length','content-encoding','transfer-encoding','connection'].includes(key))res.setHeader(key,value);
-        res.end(Buffer.from(await response.arrayBuffer()));
-      }catch{res.statusCode=503;res.end('Local preview request unavailable');}
+      if(path.pathname.startsWith('/api/v1/')){res.statusCode=404;res.end();return;}
+      next();
     });
   },
 };
+async function serveApi(req,res){
+  if(req.headers.host!==apiAddress){res.statusCode=403;res.end();return;}
+  const path=new URL(req.url??'/',apiOrigin);
+  if(path.origin!==apiOrigin||!path.pathname.startsWith('/api/v1/')){res.statusCode=404;res.end();return;}
+  try{
+    const head=new globalThis.Headers();
+    for(const [key,value] of Object.entries(req.headers))if(value!==undefined&&!['host','connection','content-length','accept-encoding','transfer-encoding'].includes(key))head.set(key,Array.isArray(value)?value.join(', '):value);
+    const chunks=[];let size=0;
+    for await(const bytes of req){size+=bytes.length;if(size>6*1024*1024){res.statusCode=413;res.end();return;}chunks.push(bytes);}
+    // Deliberately a separate local origin, passed through actual Workerd;
+    // neither the bridge nor the browser test synthesizes CORS responses.
+    const response=await mf.dispatchFetch(apiOrigin+path.pathname+path.search,{method:req.method,headers:Object.fromEntries(head),...(size?{body:Buffer.concat(chunks)}:{})});
+    res.statusCode=response.status;
+    for(const [key,value] of response.headers)if(!['content-length','content-encoding','transfer-encoding','connection'].includes(key))res.setHeader(key,value);
+    res.end(Buffer.from(await response.arrayBuffer()));
+  }catch{res.statusCode=503;res.end('Local preview request unavailable');}
+}
 // Dev Vite prepends its own client module by default. Move that fixture-only
 // script after the early verified scrub too; don't weaken the shipped ordering.
 const preserveEarlyScrub={
@@ -135,11 +121,14 @@ try{
     assert.equal(sql.length,0);
   }
   await db.prepare('INSERT INTO live_share_incarnation(singleton,incarnation) VALUES(1,?)').bind(marker).run();
+  apiServer=createHttpServer((req,res)=>void serveApi(req,res));
+  await new Promise((resolve,reject)=>{apiServer.once('error',reject);apiServer.listen(apiPort,host,resolve);});
+  process.env.VITE_LIVE_SHARE='1';
   vite=await createServer({root,envFile:false,envPrefix:'TYPEBRIDGE_LOCAL_PREVIEW_ONLY_',
     define:{
-      'import.meta.env.VITE_ACCOUNT_API':JSON.stringify(origin+'/api/v1'),
+      'import.meta.env.VITE_ACCOUNT_API':JSON.stringify(apiOrigin+'/api/v1'),
       'import.meta.env.VITE_ACCOUNT_SIGN_IN':JSON.stringify('test:'+origin+'/__live-preview/token'),
-      'import.meta.env.VITE_SHORT_LINK_API':JSON.stringify(origin+'/api/v1'),
+      'import.meta.env.VITE_SHORT_LINK_API':JSON.stringify(apiOrigin+'/api/v1'),
       'import.meta.env.VITE_SHORT_LINK_PREVIEW_BASE':JSON.stringify(origin),
     },
     server:{host,port,strictPort:true,hmr:false,open:false},plugins:[injection,preserveEarlyScrub],logLevel:'error',
@@ -151,18 +140,22 @@ try{
     assert(html.includes('const localRecipientLaunch = (captured) =>'));
     assert(html.includes('window.__typebridgeTestClerk='));
     assert(html.indexOf('root.dataset.liveBoot')<html.indexOf('type="module"'));
-    assert((await get('/src/editor-entry.ts')).includes('launchPreviewOwnerWindow'));
-    assert((await get('/src/main.ts')).includes('previewOwnerPicker'));
-    assert((await get(fixtureModule)).includes('createExistingRecipientLauncher'));
-    assert((await get('/src/account/client.ts')).includes(origin+'/api/v1'));
+    assert((await get('/src/editor-entry.ts')).includes('launchLiveOwnerWindow'));
+    assert((await get('/src/main.ts')).includes('__typebridgeLiveShare'));
+    assert((await get('/src/view/live-production-entry.ts')).includes('createExistingRecipientLauncher'));
+    assert((await get('/src/account/client.ts')).includes(apiOrigin+'/api/v1'));
     assert((await get('/src/account/sign-in.ts')).includes('test:'+origin+'/__live-preview/token'));
     const signed=await globalThis.fetch(origin+'/__live-preview/token',{method:'POST',headers:{Origin:origin}});
     assert.equal(signed.status,200);const {token:jwt}=await signed.json();
-    const me=await globalThis.fetch(origin+'/api/v1/me',{headers:{Origin:origin,Authorization:'Bearer '+jwt}});
+    const me=await globalThis.fetch(apiOrigin+'/api/v1/me',{headers:{Origin:origin,Authorization:'Bearer '+jwt}});
     assert.equal(me.status,200);assert.equal((await me.json()).userId,'local-preview-owner');
-    const absent=await globalThis.fetch(origin+'/api/v1/live/'+randomBytes(16).toString('hex'),{headers:{Origin:origin,Authorization:'Bearer '+jwt}});
+    const absent=await globalThis.fetch(apiOrigin+'/api/v1/live/'+randomBytes(16).toString('hex'),{headers:{Origin:origin,Authorization:'Bearer '+jwt}});
     assert.equal(absent.status,404);assert.equal((await absent.json()).error,'not_found');
-    // Verify the in-memory same-origin proxy can carry synthetic encrypted
+    const preflight=await globalThis.fetch(apiOrigin+'/api/v1/live/'+randomBytes(16).toString('hex'),{method:'OPTIONS',headers:{Origin:origin,'Access-Control-Request-Method':'PUT','Access-Control-Request-Headers':'authorization,content-type'}});
+    assert.equal(preflight.status,204);assert.equal(preflight.headers.get('Access-Control-Allow-Origin'),origin);assert.equal(preflight.headers.get('Access-Control-Allow-Credentials'),null);
+    const wrongOrigin=await globalThis.fetch(apiOrigin+'/api/v1/me',{headers:{Origin:'https://other.invalid',Authorization:'Bearer '+jwt}});
+    assert.equal(wrongOrigin.status,403);assert.equal(wrongOrigin.headers.get('Access-Control-Allow-Origin'),null);
+    // Verify the separate local API can carry synthetic encrypted
     // request bodies all the way through actual D1/R2, not only GETs.
     const id=()=>randomBytes(16).toString('hex'), master=randomBytes(32), keyId=id(), doc=id(), original=id(), generation=id(), commitId=id();
     const seal=(key,bytes,aad)=>{
@@ -170,7 +163,7 @@ try{
       return {v:1,iv:iv.toString('base64url'),ct:Buffer.concat([cipher.update(bytes),cipher.final(),cipher.getAuthTag()]).toString('base64url')};
     };
     const request=async(path,method,auth,data,want=200)=>{
-      const response=await globalThis.fetch(origin+'/api/v1'+path,{method,headers:{Origin:origin,Authorization:auth,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})});
+      const response=await globalThis.fetch(apiOrigin+'/api/v1'+path,{method,headers:{Origin:origin,Authorization:auth,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})});
       assert.equal(response.status,want,path);return response.json();
     };
     const owner='Bearer '+jwt, grant=randomBytes(32).toString('base64url'), liveKey=randomBytes(32), documentKey=randomBytes(32);
@@ -192,10 +185,10 @@ try{
     await request('/live/'+doc,'GET',guest,undefined,404);
     assert.equal((await globalThis.fetch(origin+'/__live-preview/token',{method:'POST',headers:{Origin:'https://other.invalid'}})).status,403);
     assert((await readFile('editor.html','utf8')).includes('const localRecipientLaunch = null;'));
-    process.stdout.write('Local preview preflight passed: transformed source seams, synthetic sign-in, same-origin actual Workerd and no shipped gate change. No browser executed.\n');
+    process.stdout.write('Local preview preflight passed: real application entry, synthetic sign-in, cross-origin actual Workerd and no shipped gate change. No browser executed.\n');
     await close();
   }else{
-    process.stdout.write(`Local-only synthetic preview: ${origin}/editor.html\nUse a fresh disposable browser profile; sign in as preview@example.invalid, code 424242. No real account/data. Ctrl-C stops and discards the in-memory backend.\n`);
+    process.stdout.write(`Local-only synthetic preview: ${origin}/editor.html (API ${apiOrigin})\nUse a fresh disposable browser profile; sign in as preview@example.invalid, code 424242. No real account/data. Ctrl-C stops and discards the in-memory backend.\n`);
     process.once('SIGINT',()=>void close().then(()=>{process.exitCode=0;}));
     process.once('SIGTERM',()=>void close().then(()=>{process.exitCode=0;}));
   }

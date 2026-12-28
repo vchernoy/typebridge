@@ -149,6 +149,7 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
         docs: docs.map((doc) => ({ ...doc, wrappedKey: JSON.parse(doc.wrappedKey) as unknown, sealedTitle: JSON.parse(doc.sealedTitle) as unknown })),
         usedBytes,
         quotaBytes: unlimited ? null : ctx.config.quotaBytes,
+        ...(ctx.liveShare && await ctx.liveShare.ready() ? { liveShareAvailable: true } : {}),
       });
     }
     if (!DOC_ID.test(item)) return ctx.reply(404, { error: 'not_found' });

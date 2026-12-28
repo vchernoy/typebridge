@@ -81,3 +81,17 @@ describe('synthetic Live Share browser network audit', () => {
     }
   });
 });
+
+describe('split-origin production transport', () => {
+  it('permits exact pinned API and safe preflight, rejects unrelated origin and cookies', () => {
+    const apiOrigin = 'http://127.0.0.1:4180';
+    const policy: AuditPolicy = { ...editor, apiOrigin };
+    const url = apiOrigin + '/api/v1/live/' + edit.id;
+    const headers = { origin, authorization: 'Live ' + edit.token };
+    expect(inspectLiveRequest(request('Live ' + edit.token, { url, headers }), policy)).toEqual({ usedGrant: true, violations: [] });
+    expect(inspectLiveRequest(request('', { url, method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'PUT', 'access-control-request-headers': 'authorization,content-type' } }), policy)).toEqual({ usedGrant: false, violations: [] });
+    expect(inspectLiveRequest(request('', { url, method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'PUT', 'access-control-request-headers': 'authorization,content-type' } }), { ...policy, recipient: { grant: edit, mayWrite: false } }).violations).not.toHaveLength(0);
+    for (const target of [origin, 'https://evil.invalid']) expect(inspectLiveRequest(request('Live ' + edit.token, { url: target + '/api/v1/live/' + edit.id, headers }), policy).violations).not.toHaveLength(0);
+    expect(inspectLiveRequest(request('Live ' + edit.token, { url, headers: { ...headers, cookie: 'synthetic=session' } }), policy).violations).not.toHaveLength(0);
+  });
+});
