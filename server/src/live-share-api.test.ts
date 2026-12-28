@@ -520,6 +520,60 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(seen).toEqual([['read', '192.0.2.1'], ['upload', '192.0.2.1'], ['account', 'user_a']]);
   });
 
+  test('cap continuation preserves final accepted head/history, requires revoked exact source, one fresh successor and no old grant reuse', async () => {
+    const f = await fixture(), a = await f.create();
+    f.d1.db.prepare('UPDATE live_share_docs SET revision = ? WHERE id = ?').run(LIVE_MAX_REVISION - 1, a.doc);
+    const near = { ...a.head, revision: LIVE_MAX_REVISION - 1 }, finalData = next();
+    const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(near), ...finalData });
+    expect(saved.status).toBe(200);
+    const cap = saved.body as Head;
+    expect(cap.revision).toBe(LIVE_MAX_REVISION);
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(cap), ...next() })).body.error).toBe('revision_limit');
+    const source = { ...fields(cap), id: a.doc, originalId: f.original.id };
+    const fresh = await f.grant('view'), fresh2 = await f.grant('edit');
+    const target = ID(), target2 = ID(), data = { generation: ID(), source, ...fresh.value, ...next() };
+    expect((await f.request('/live/' + target + '/continue', 'POST', a.auth, data)).status).toBe(404);
+    expect((await f.request('/live/' + target + '/continue', 'POST', f.other, data)).status).toBe(409);
+    expect((await f.request('/live/' + target + '/continue', 'POST', f.owner, data)).body.error).toBe('cannot_continue'); // still active
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, scope(cap, f.original.id))).status).toBe(200);
+    expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(cap), ...fresh.value, ...next() })).body.error).toBe('revision_limit');
+    expect((await f.request('/live/' + target + '/continue', 'POST', f.owner, { ...data, source: { ...source, commitId: ID() } })).status).toBe(409);
+    expect((await f.request('/live/' + target + '/continue', 'POST', f.owner, { ...data, source: { ...source, originalId: ID() } })).status).toBe(409);
+    expect((await f.request('/live/' + target + '/continue', 'POST', f.owner, { ...data, tokenHash: a.grant.value.tokenHash })).status).toBe(409);
+    const results = await Promise.all([
+      f.request('/live/' + target + '/continue', 'POST', f.owner, data),
+      f.request('/live/' + target2 + '/continue', 'POST', f.owner, { generation: ID(), source, ...fresh2.value, ...next() }),
+    ]);
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+    const successor = results.find(r => r.status === 201)!.body;
+    expect(successor).toMatchObject({ revision: 1, epoch: 1, originalId: f.original.id, continuedFrom: a.doc });
+    expect((await f.request(a.path + '/content?' + params(cap), 'GET', f.owner)).body.content).toEqual(finalData.content);
+    expect((await f.request(a.path + '/history', 'GET', f.owner)).body.versions).toMatchObject([{ revision: LIVE_MAX_REVISION - 1 }]);
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    const list = (await f.request('/live/by-original/' + f.original.id, 'GET', f.owner)).body.copies as { id: string; continuedFrom: string | null; continuedTo: string | null }[];
+    expect(list.find(c => c.id === a.doc)?.continuedTo).toBe(successor.id);
+    expect(list.find(c => c.id === successor.id)?.continuedFrom).toBe(a.doc);
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(2);
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_orphans').get()?.n).toBe(0);
+  });
+
+  test('two different cap continuations racing for the final account slot cannot exceed quota', async () => {
+    const f = await fixture(), sources = [await f.create(), await f.create()];
+    for (let i = 2; i < LIVE_MAX_DOCUMENTS - 1; i++) await f.create();
+    for (const a of sources) {
+      f.d1.db.prepare('UPDATE live_share_docs SET revision = ? WHERE id = ?').run(LIVE_MAX_REVISION, a.doc);
+      expect((await f.request(a.path + '/revoke', 'POST', f.owner, scope(a.head, f.original.id))).status).toBe(200);
+    }
+    const results = await Promise.all(sources.map(async a => f.request('/live/' + ID() + '/continue', 'POST', f.owner, {
+      generation: ID(), source: { ...fields(a.head), id: a.doc, originalId: f.original.id, revision: LIVE_MAX_REVISION }, ...(await f.grant()).value, ...next(),
+    })));
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(results.find(r => r.status === 409)?.body.error).toBe('owner_limit');
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(LIVE_MAX_DOCUMENTS);
+    for (const a of sources) expect((await f.request(a.path, 'GET', f.owner)).body).toMatchObject({ revision: LIVE_MAX_REVISION, role: null });
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_orphans').get()?.n).toBe(0);
+  });
+
   test('wrong key, malformed ciphertext, limits and caller-controlled fields fail safely', async () => {
     const f = await fixture();
     const data = { generation: ID(), original: f.original, ...(await f.grant()).value, ...next() };

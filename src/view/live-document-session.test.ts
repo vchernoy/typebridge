@@ -1144,3 +1144,35 @@ describe('owner independent child launcher: actual account and ordinary host', (
     wrong.life.abort(); divergent.life.abort(); stale.life.abort();
   });
 });
+
+
+describe('working-copy revision exhaustion keeps the ordinary local draft', () => {
+  it('last accepted local edit reaches cap, ordinary history remains and no further publish retries occur', async () => {
+    const near = future('nearly capped', 4095), f = setup('edit', near, 'cap-local', false, true);
+    f.type('final accepted change');
+    expect(await f.session.save()).toBe(true);
+    expect(f.session.base().identity.revision).toBe(4096);
+    expect(f.notify).toHaveBeenLastCalledWith('revision-limit');
+    expect(f.field.readOnly).toBe(true); expect(f.editor.canUndo).toBe(true);
+    expect(await f.session.save()).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.commit).toHaveBeenCalledOnce();
+    expect(await f.session.keepLocalCopy()).toBe(true);
+    expect(f.recovered[0]?.text).toBe('final accepted change');
+    f.session.close();
+  });
+  it('remote cap while guest has dirty edits preserves them and allows explicit recover/load final accepted content', async () => {
+    const near = future('nearly capped', 4095), f = setup('edit', near, 'cap-dirty', false, true);
+    f.type('unsent guest edit');
+    f.remote(future('last accepted by other participant', 4096));
+    await f.session.poll();
+    expect(f.notify).toHaveBeenLastCalledWith('revision-limit');
+    expect(f.field.readOnly).toBe(true); expect(f.field.value).toBe('unsent guest edit');
+    expect(f.session.pending()?.identity.revision).toBe(4096);
+    expect(await f.session.save()).toBe(false);
+    expect(await f.session.recoverAndAdopt()).toBe(true);
+    expect(f.recovered[0]?.text).toBe('unsent guest edit');
+    expect(f.field.value).toBe('last accepted by other participant'); expect(f.field.readOnly).toBe(true);
+    expect(f.commit).not.toHaveBeenCalled(); f.session.close();
+  });
+});

@@ -1,3 +1,4 @@
+import { sealLiveDocument } from '../account/keys';
 import { liveTestLocation } from '../account/live-share-test-location';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountTestServer, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
@@ -583,7 +584,7 @@ describe('owner discovery on exact original, authenticated pagination and accoun
     const foreignResponse = await f.server.fetch(path, { headers: { Authorization: 'Bearer ' + foreignToken } });
     const body = await foreignResponse.json() as { copies: { id: string }[] };
     expect(body.copies.map(copy => copy.id)).toEqual([foreign]);
-    expect(Object.keys(body.copies[0]!).sort()).toEqual(['id', 'originalId', 'generation', 'revision', 'commitId', 'epoch', 'role', 'expiresAt', 'updatedAt', 'grantPresent'].sort());
+    expect(Object.keys(body.copies[0]!).sort()).toEqual(['id', 'originalId', 'generation', 'revision', 'commitId', 'epoch', 'role', 'expiresAt', 'updatedAt', 'grantPresent', 'continuedFrom', 'continuedTo'].sort());
     const grantToken = new URL(made.href, TEST_ORIGIN).hash.split('.').at(-2)!;
     expect((await f.server.fetch(path, { headers: { Authorization: 'Live ' + grantToken } })).status).toBe(404);
     expect((await f.server.fetch(path)).status).toBe(401);
@@ -621,6 +622,55 @@ describe('owner discovery on exact original, authenticated pagination and accoun
     expect(await p.manage({ ...selection(f), id: other }, focus(f))).toBe(true);
     old.release.resolve(); expect(await delayed).toBe(false);
     expect(f.dom.container.all().filter(node => node.attributes.get('aria-label') === 'Owner Live Share')).toHaveLength(1);
+    f.life.abort();
+  });
+});
+
+
+describe('owner capped working-copy continuation and recovery', () => {
+  it('explicitly revokes capped link, preserves accepted encrypted head/history and original, then creates fresh independent successor', async () => {
+    const f = await fixture(), panel = f.mount()!;
+    f.dom.container.querySelector('select')!.value = 'edit';
+    await f.click('Create link', 'Edit link created'); await f.click('Copy Edit link', 'Link copied');
+    const href = f.clipboard[0]!, { location, history } = liveTestLocation(href);
+    const route = consumeLiveLink(location, history); if (route.kind !== 'live') throw new Error('Fixture link');
+    const row = f.server.d1.db.prepare('SELECT * FROM live_share_docs').get()!;
+    // Local fixture only: install a valid encrypted near-boundary snapshot
+    // at 4095 without creating thousands of irrelevant revisions.
+    const near = { ...route.capability.identity, revision: 4095, commitId: String(row.commit_id) };
+    const key = await route.capability.importKey();
+    const sealed = new TextEncoder().encode(JSON.stringify(await sealLiveDocument(key, near, initial)));
+    await f.server.r2.put(String(row.object_key), sealed);
+    f.server.d1.db.prepare('UPDATE live_share_docs SET revision=?,size=? WHERE id=?').run(4095, sealed.byteLength, near.id);
+    const guest = await f.guest(href), head = await guest.read(signal());
+    if (head.kind !== 'snapshot') throw new Error('Near-boundary read');
+    const last = await guest.commit(head.snapshot.identity, edited, signal());
+    if (last.kind !== 'saved') throw new Error('Last accepted save');
+    expect(last.identity.revision).toBe(4096);
+    expect(await guest.commit(last.identity, { ...edited, text: 'unsent' }, signal())).toEqual({ kind: 'revision-limit' });
+    await f.click('Check shared state', 'Revision limit reached');
+    expect(f.dom.button('Reissue / change permission').disabled).toBe(true);
+    await f.click('Keep latest shared revision as local copy', 'Latest accepted revision saved');
+    expect(f.recovered[0]).toMatchObject(edited);
+    await f.click('Continue as a new working copy…', 'Explicitly revoke');
+    expect(await guest.read(signal())).toMatchObject({ kind: 'snapshot' });
+    await f.click('Revoke access for everyone', 'Link revoked for everyone');
+    await f.click('Continue as a new working copy…', 'New working copy continuation created');
+    await f.click('Copy Edit link', 'Link copied');
+    const newGuest = await f.guest(f.clipboard[1]!);
+    expect(await newGuest.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { identity: { revision: 1, epoch: 1 }, content: edited } });
+    expect(await guest.read(signal())).toEqual({ kind: 'denied' });
+    expect(await f.original()).toMatchObject({ revision: 1, title: initial.title });
+    const list = await listOwnedLiveCopies(f.account, f.originalId);
+    const source = list.copies.find(c => c.id === near.id)!;
+    const successor = list.copies.find(c => c.continuedFrom === near.id)!;
+    expect(source).toMatchObject({ revision: 4096, role: null, continuedTo: successor.id });
+    expect(successor).toMatchObject({ revision: 1, continuedFrom: near.id });
+    panel.detach(); f.mount({ initialIdentity: last.identity });
+    await f.click('Save Back to original…', 'Original saved as revision 2');
+    expect(await f.original()).toMatchObject({ revision: 2, title: edited.title, content: { text: edited.text } });
+    const retained = await f.account.client.liveOwnerHistory(near.id) as { versions: { revision: number }[] };
+    expect(retained.versions.map(v => v.revision)).toEqual([4095]);
     f.life.abort();
   });
 });

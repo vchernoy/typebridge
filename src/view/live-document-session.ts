@@ -3,6 +3,7 @@
  * Remote persistence contains ONLY title/text/format; no new editor or draft store. */
 import type { AccountDocumentContent } from '../account/documents';
 import type { LiveIdentity } from '../account/live-share-document';
+import { LIVE_REVISION_MAX } from '../account/live-share-protocol';
 import { documentFields, type DocumentFieldsInput } from '../editor/document-fields';
 import type { Editor } from '../editor/editor';
 import type { StoredDraft } from '../editor/indexeddb';
@@ -14,7 +15,7 @@ export type LiveMode = 'view' | 'edit';
 export type LiveSnapshot = { identity: LiveIdentity; role: LiveMode; content: AccountDocumentContent };
 export type LiveRead = { kind: 'snapshot'; snapshot: LiveSnapshot } | { kind: 'denied' } | { kind: 'unavailable' };
 export type LiveWriteContext = 'manual' | 'auto';
-export type LiveCommit = { kind: 'saved'; identity: LiveIdentity } | { kind: 'conflict' } | { kind: 'denied' } | { kind: 'unavailable' };
+export type LiveCommit = { kind: 'saved'; identity: LiveIdentity } | { kind: 'conflict' } | { kind: 'revision-limit' } | { kind: 'denied' } | { kind: 'unavailable' };
 
 /** Transport must authenticate and validate ciphertext/AAD. No capability or key in this session. */
 export interface LiveDocumentStore {
@@ -80,7 +81,7 @@ export function createLiveEditorSurface(deps: {
 }
 
 type OrdinarySaver = { persist(): Promise<SaveResult>; inFlight(): Promise<SaveResult> | undefined };
-export type LiveSessionStatus = 'synced' | 'local-unsent' | 'remote-pending' | 'history-recovery' | 'conflict' | 'unavailable' | 'denied' | 'paused' | 'auto-paused';
+export type LiveSessionStatus = 'synced' | 'local-unsent' | 'remote-pending' | 'history-recovery' | 'conflict' | 'unavailable' | 'denied' | 'paused' | 'auto-paused' | 'revision-limit';
 export const LIVE_POLL_MS = 2_000;
 /** Extra coalescing after the ordinary Saver's local debounce. */
 export const LIVE_AUTOPUBLISH_MS = 400;
@@ -118,21 +119,22 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   // new writable ordinary host/mirror with ownership and its own Saver.
   const writableHost = deps.mode === 'edit';
   let base = snapshotCopy(deps.initial), mode = deps.mode, pending: LiveSnapshot | undefined;
-  let closed = false, denied = false, reconcileBeforeSave = false;
+  let closed = false, denied = false, reconcileBeforeSave = false, limitObserved = false;
   let pollController: AbortController | undefined, writeController: AbortController | undefined, recovering = false;
   let timer: ReturnType<typeof setTimeout> | undefined, polling = false;
   let autoTimer: ReturnType<typeof setTimeout> | undefined, autoPending = false;
   let autoIntent: AccountDocumentContent | undefined, autoFailures = 0, retryNotBefore = 0;
   const represented = () => !closed && workspace.documentId() === localId && workspace.sessionGeneration() === generation;
   const permitted = () => represented() && deps.allowed() && !deps.editor.snapshot().private && !denied;
-  const writable = () => permitted() && mode === 'edit' && base.role === 'edit' && deps.mayEditLocal() && deps.mayPublish();
+  const atCap = () => limitObserved || base.identity.revision >= LIVE_REVISION_MAX || (pending?.identity.revision ?? 0) >= LIVE_REVISION_MAX;
+  const writable = () => permitted() && !atCap() && mode === 'edit' && base.role === 'edit' && deps.mayEditLocal() && deps.mayPublish();
   const currentContent = () => liveContent(deps.editor.snapshot());
   const remoteDirty = () => !sameContent(currentContent(), base.content);
-  const tell = (status: LiveSessionStatus) => { if (represented()) deps.status(status); };
+  const tell = (status: LiveSessionStatus) => { if (represented()) deps.status(atCap() && status !== 'denied' && status !== 'paused' && status !== 'unavailable' ? 'revision-limit' : status); };
   const updateAccess = () => {
     if (!represented()) return;
     // Private mode only pauses remote traffic; ordinary host owns its local edit gate.
-    const readOnly = denied || mode === 'view' || base.role === 'view' || !deps.mayEditLocal();
+    const readOnly = denied || atCap() || mode === 'view' || base.role === 'view' || !deps.mayEditLocal();
     workspace.setPaneRole(readOnly ? 'readonly' : 'editable');
     deps.editor.setReadOnly(readOnly);
   };
@@ -156,7 +158,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   const localStatus = (): LiveSessionStatus => !remoteDirty() ? 'synced'
     : autoPending && autoFailures >= LIVE_AUTO_MAX_FAILURES ? 'auto-paused' : 'local-unsent';
   function scheduleAuto(): void {
-    if (!deps.autoPublish || !autoPending || !represented()) return;
+    if (!deps.autoPublish || !autoPending || !represented() || atCap()) { if (atCap()) clearAutoIntent(); return; }
     if (!remoteDirty()) { clearAutoIntent(); return; }
     if (autoFailures >= LIVE_AUTO_MAX_FAILURES) return;
     // A timer is never permission to publish unsaved local text, a stale or
@@ -177,7 +179,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
    * after its in-flight promise was cleared. Search/input-only changes are not
    * remote dirty; failures/conflict-copy saves cancel automatic publication. */
   function noteLocalSave(result: SaveResult): void {
-    if (!deps.autoPublish || !represented() || !writableHost) return;
+    if (!deps.autoPublish || !represented() || !writableHost || atCap()) { if (atCap()) clearAutoIntent(); return; }
     if (!result.saved || result.conflict || workspace.dirty()) { autoPending = false; cancelAuto(); return; }
     if (!remoteDirty()) { clearAutoIntent(); return; }
     const next = currentContent();
@@ -203,6 +205,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     if (pending && (snapshot.identity.revision < pending.identity.revision ||
         (snapshot.identity.revision === pending.identity.revision && !sameHead(snapshot.identity, pending.identity)))) { rejectAccess(); return; }
     pending = snapshotCopy(snapshot);
+    if (atCap()) clearAutoIntent();
     base.role = snapshot.role; updateAccess();
     if (!still(started) || busy()) { tell('remote-pending'); return; }
     if (sameContent(currentContent(), snapshot.content)) {
@@ -234,6 +237,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   /** Host calls AFTER normal save lifecycle settles (never within its own promise), or explicit Save. Local preservation always
    * precedes remote upload. Conflicts/unknown ACK require an authoritative poll first. */
   async function save(context: LiveWriteContext = 'manual'): Promise<boolean> {
+    if (atCap()) { if (permitted()) tell('revision-limit'); return false; }
     if (!writable() || !deps.visible() || writeController || recovering || deps.editor.composing()) return false;
     if (pending || reconcileBeforeSave) { tell('conflict'); return false; }
     if (!remoteDirty()) return true;
@@ -250,14 +254,16 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
       reconcileBeforeSave = true;
       attempted = frozen;
       const response = await deps.store.commit(expected, frozen, controller.signal, context);
-      if (context === 'auto' && response.kind !== 'saved' && response.kind !== 'denied') { autoFailed(frozen); attempted = undefined; }
+      if (context === 'auto' && response.kind !== 'saved' && response.kind !== 'denied' && response.kind !== 'revision-limit') { autoFailed(frozen); attempted = undefined; }
       if (!writable() || !deps.visible() || controller.signal.aborted || !samePane(started) || !sameHead(base.identity, expected)) return false;
       if (response.kind === 'denied') { rejectAccess(); return false; }
+      if (response.kind === 'revision-limit') { limitObserved = true; clearAutoIntent(); updateAccess(); tell('revision-limit'); return false; }
       if (response.kind === 'conflict') { tell('conflict'); return false; }
       if (response.kind === 'unavailable') { tell('unavailable'); return false; }
       const next = response.identity;
       if (!sameCopy(expected, next) || next.revision !== expected.revision + 1 || next.commitId === expected.commitId) { if (context === 'auto') autoFailed(frozen); tell('unavailable'); return false; }
       base = { identity: { ...next }, role: base.role, content: { ...frozen } }; reconcileBeforeSave = false;
+      if (atCap()) { clearAutoIntent(); updateAccess(); }
       if (autoIntent && sameContent(autoIntent, frozen)) clearAutoIntent();
       tell(localStatus()); return true;
     } catch { if (context === 'auto' && attempted) autoFailed(attempted); if (!controller.signal.aborted && permitted() && samePane(started)) tell('unavailable'); return false; }
@@ -305,6 +311,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     endAccess(): void { if (closed || denied) return; pollController?.abort(); writeController?.abort(); deps.store.dispose?.(); rejectAccess(); },
     base: () => snapshotCopy(base),
     pending: () => pending && snapshotCopy(pending),
+    revisionLimit: atCap,
     /** False means this session cannot switch; View-created hosts require a
      * separately constructed writable ordinary host. Never relabel their Saver. */
     setMode(next: LiveMode): boolean {

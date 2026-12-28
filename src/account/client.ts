@@ -237,6 +237,10 @@ export class AccountClient {
     return this.request('POST', `live/${encodeURIComponent(id)}`, body, { signal }, guard);
   }
 
+  async liveOwnerContinue(id: string, body: unknown, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
+    return this.request('POST', `live/${encodeURIComponent(id)}/continue`, body, { signal }, guard);
+  }
+
   async liveOwnerPut(id: string, body: unknown, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
     return this.request('PUT', `live/${encodeURIComponent(id)}`, body, { signal }, guard);
   }

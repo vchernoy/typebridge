@@ -17,7 +17,7 @@ import type { Unlocked } from './session';
 export type LiveOwnerResult =
   | { kind: 'shared'; identity: LiveIdentity; href: string }
   | { kind: 'revoked'; identity: LiveIdentity }
-  | { kind: 'conflict' | 'denied' }
+  | { kind: 'conflict' | 'denied' | 'revision-limit' | 'owner-limit' }
   | { kind: 'unavailable'; attemptedIdentity?: LiveIdentity };
 
 const contentEquals = (a: AccountDocumentContent, b: AccountDocumentContent) => a.title === b.title && a.text === b.text && a.format === b.format;
@@ -28,7 +28,7 @@ const active = (account: OwnerAccount, unlocked: Unlocked, signal?: AbortSignal,
 const deniedError = (e: unknown) => e instanceof AccountError && [401, 403, 404, 410].includes(e.status);
 const conflictError = (e: unknown) => e instanceof AccountError && e.status === 409;
 function failure(e: unknown): LiveOwnerResult {
-  return { kind: deniedError(e) ? 'denied' : conflictError(e) ? 'conflict' : 'unavailable' };
+  return { kind: deniedError(e) ? 'denied' : e instanceof AccountError && e.code === 'revision_limit' ? 'revision-limit' : e instanceof AccountError && e.code === 'owner_limit' ? 'owner-limit' : conflictError(e) ? 'conflict' : 'unavailable' };
 }
 function sameOriginal(a: ConfirmedOriginal, b: ConfirmedOriginal) {
   return a.id === b.id && a.keyId === b.keyId && a.revision === b.revision && a.fingerprint === b.fingerprint && contentEquals(a.content, b.content);
@@ -103,7 +103,8 @@ export async function reissueOwnedLiveShare(account: OwnerAccount, reviewed: Rev
   if (!unlocked) return { kind: 'denied' };
   try {
     const fresh = await readOwnedLiveRevision(account, reviewed.identity);
-    if (!sameReviewed(reviewed, fresh) || fresh.identity.revision >= LIVE_REVISION_MAX) return { kind: 'conflict' };
+    if (!sameReviewed(reviewed, fresh)) return { kind: 'conflict' };
+    if (fresh.identity.revision >= LIVE_REVISION_MAX) return { kind: 'revision-limit' };
     const identity = { ...fresh.identity, revision: fresh.identity.revision + 1, epoch: fresh.identity.epoch + 1, commitId: newLiveId() };
     const { href, grant } = await createGrant(unlocked, identity, fresh.originalId, fresh.content, role, expiresAt, editorPath);
     if (!active(account, unlocked, signal, guard)) return { kind: 'denied' };
@@ -111,6 +112,30 @@ export async function reissueOwnedLiveShare(account: OwnerAccount, reviewed: Rev
     if (!active(account, unlocked, signal, guard) || !acceptedShare(response, identity, fresh.originalId, role)) return { kind: 'unavailable' };
     return { kind: 'shared', identity, href };
   } catch (e) { return failure(e); }
+}
+
+/** Explicit independent continuation of a reviewed, revoked exhausted
+ * copy. The Worker binds it to the same original and one exact cap source;
+ * neither old snapshot/history nor private original is changed. */
+export async function continueOwnedLiveShare(account: OwnerAccount, reviewed: ReviewedLiveRevision, editorPath: string, role: LiveMode, expiresAt: number, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<LiveOwnerResult> {
+  if (signal?.aborted || (guard && !guard())) return { kind: 'denied' };
+  const unlocked = checkedAccount(account, reviewed.keyId);
+  if (!unlocked) return { kind: 'denied' };
+  if (reviewed.identity.revision !== LIVE_REVISION_MAX || reviewed.grantPresent) return { kind: 'conflict' };
+  let attemptedIdentity: LiveIdentity | undefined;
+  try {
+    const fresh = await readOwnedLiveRevision(account, reviewed.identity);
+    if (!sameReviewed(reviewed, fresh) || fresh.grantPresent) return { kind: 'conflict' };
+    const identity: LiveIdentity = { id: newLiveId(), generation: newLiveId(), revision: 1, commitId: newLiveId(), epoch: 1 };
+    const { href, grant } = await createGrant(unlocked, identity, fresh.originalId, fresh.content, role, expiresAt, editorPath);
+    if (!active(account, unlocked, signal, guard)) return { kind: 'denied' };
+    attemptedIdentity = identity;
+    const response = await account.client.liveOwnerContinue(identity.id, { ...grant, generation: identity.generation,
+      source: { ...fresh.identity, originalId: fresh.originalId } }, signal, () => active(account, unlocked, signal, guard));
+    if (!active(account, unlocked, signal, guard) || !acceptedShare(response, identity, fresh.originalId, role) ||
+        liveRecord(response)?.continuedFrom !== fresh.identity.id) return { kind: 'unavailable', attemptedIdentity };
+    return { kind: 'shared', identity, href };
+  } catch (e) { const result = failure(e); return result.kind === 'unavailable' && attemptedIdentity ? { ...result, attemptedIdentity } : result; }
 }
 
 /** Active owner editor store. Guest View role restricts guests, not the owner.
@@ -185,7 +210,8 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
     const priorIdentity = cached.identity, originalId = cached.originalId;
     try {
       const copy = parseLiveIdentity(base), content = parseLiveContent(value);
-      if (!copy || !content || !sameLiveCopy(pinned, copy) || !sameLiveIdentity(priorIdentity, copy) || copy.revision >= LIVE_REVISION_MAX) return { kind: 'conflict' };
+      if (!copy || !content || !sameLiveCopy(pinned, copy) || !sameLiveIdentity(priorIdentity, copy)  ) return { kind: 'conflict' };
+      if (copy.revision >= LIVE_REVISION_MAX) return { kind: 'revision-limit' };
       const next = { ...copy, revision: copy.revision + 1, commitId: newLiveId() };
       const envelope = await sealLiveDocument(cached.key, next, content);
       if (!currentRequest() || !parseLiveEnvelope(envelope) || !sameUnlock()) return { kind: 'unavailable' };
@@ -203,7 +229,7 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
       return { kind: 'saved', identity: next };
     } catch (e) {
       if (e instanceof AccountError && e.code === 'locked_before_dispatch') return { kind: 'denied' };
-      return !currentRequest() ? { kind: 'unavailable' } : deniedError(e) ? denied() : conflictError(e) ? { kind: 'conflict' } : { kind: 'unavailable' };
+      return !currentRequest() ? { kind: 'unavailable' } : deniedError(e) ? denied() : e instanceof AccountError && e.code === 'revision_limit' ? { kind: 'revision-limit' } : conflictError(e) ? { kind: 'conflict' } : { kind: 'unavailable' };
     }
   }
   return { read, commit, dispose: () => { disposed = true; cached = undefined; sequence++; unsubscribe(); } };

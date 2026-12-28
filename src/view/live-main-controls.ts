@@ -1,6 +1,7 @@
 import type { LiveMode, LiveSessionStatus, createLiveDocumentSession } from './live-document-session';
 
 const STATUS: Record<LiveSessionStatus, string> = {
+  'revision-limit': 'This working copy reached its saved-revision limit. Publishing is disabled. Keep any local edits as a separate copy; the owner can revoke this link and explicitly start a new working copy from the last accepted revision.',
   synced: 'Up to date with the shared copy.',
   'local-unsent': 'Local edits have not been published.',
   'remote-pending': 'A newer shared revision is waiting.',
@@ -48,7 +49,7 @@ export function createLiveMainControls(doc: Document, anchor: Element, mode: Liv
   const close = button('Close Live Share', () => run(() => finish!(), 'Live Share closed.', 'Could not safely close. Your text is kept.'));
   save.hidden = mode === 'view';
   function refresh() {
-    save.disabled = !attached || busy || mode === 'view' || current === 'denied' || current === 'paused' || current === 'unavailable' || current === 'conflict' || current === 'history-recovery' || current === 'remote-pending';
+    save.disabled = !attached || busy || mode === 'view' || current === 'denied' || current === 'paused' || current === 'unavailable' || current === 'conflict' || current === 'history-recovery' || current === 'remote-pending' || current === 'revision-limit' || session?.revisionLimit() === true;
     recover.disabled = !attached || busy || !session?.pending() || current === 'denied';
     keep.disabled = !attached || busy;
     close.disabled = !attached || busy;
@@ -58,7 +59,7 @@ export function createLiveMainControls(doc: Document, anchor: Element, mode: Liv
   return {
     status(next: LiveSessionStatus) { current = next; status.textContent = STATUS[next]; refresh(); },
     attach(next: ReturnType<typeof createLiveDocumentSession>, onClose: () => Promise<boolean>) {
-      session = next; finish = onClose; attached = true; current = 'synced'; status.textContent = STATUS.synced; refresh();
+      session = next; finish = onClose; attached = true; current = next.revisionLimit() ? 'revision-limit' : 'synced'; status.textContent = STATUS[current]; refresh();
     },
     detach() { attached = false; session = undefined; finish = undefined; refresh(); },
     disconnected() { status.textContent = 'Live session closed. Local text remains here. Copy it before leaving if it is not saved.'; },

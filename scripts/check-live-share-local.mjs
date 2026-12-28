@@ -39,7 +39,7 @@ const clientBundle = await rolldown({
     name: 'client-entry',
     resolveId(id) { if (id === 'live-client-test-entry') return '\0live-client-test-entry'; },
     load(id) {
-      if (id === '\0live-client-test-entry') return `export { createRecipientLiveStore } from ${JSON.stringify(resolve('src/account/live-share-transport.ts'))}; export { liveShareHref, consumeLiveLink } from ${JSON.stringify(resolve('src/account/live-share-link.ts'))}; export { createOwnerLiveStore } from ${JSON.stringify(resolve('src/account/live-share-owner.ts'))}; export { AccountClient } from ${JSON.stringify(resolve('src/account/client.ts'))};`;
+      if (id === '\0live-client-test-entry') return `export { createRecipientLiveStore } from ${JSON.stringify(resolve('src/account/live-share-transport.ts'))}; export { liveShareHref, consumeLiveLink } from ${JSON.stringify(resolve('src/account/live-share-link.ts'))}; export { createOwnerLiveStore, continueOwnedLiveShare } from ${JSON.stringify(resolve('src/account/live-share-owner.ts'))}; export { AccountClient } from ${JSON.stringify(resolve('src/account/client.ts'))}; export { readOwnedLiveRevision } from ${JSON.stringify(resolve('src/account/live-share-document.ts'))};`;
     },
   }],
 });
@@ -48,7 +48,7 @@ await clientBundle.close();
 assert.equal(clientOutput.length, 1);
 // Vite normally supplies import.meta.env; this Node-only bundle uses the
 // unconfigured empty environment and explicit AccountClient construction.
-const { createRecipientLiveStore, liveShareHref, consumeLiveLink, createOwnerLiveStore, AccountClient } = await import('data:text/javascript;base64,' + Buffer.from('import.meta.env = {};\n' + clientOutput[0].code).toString('base64'));
+const { createRecipientLiveStore, liveShareHref, consumeLiveLink, createOwnerLiveStore, continueOwnedLiveShare, AccountClient, readOwnedLiveRevision } = await import('data:text/javascript;base64,' + Buffer.from('import.meta.env = {};\n' + clientOutput[0].code).toString('base64'));
 
 const issuer = 'https://typebridge.test';
 const origin = 'https://editor.typebridge.test';
@@ -309,7 +309,7 @@ try {
   eq(beforeDiscovery.copies.map(c=>c.id).sort(),[doc,clientDoc].sort());
   eq(beforeDiscovery.next,null);
   for (const c of beforeDiscovery.copies) {
-    eq(Object.keys(c).sort(),['id','originalId','generation','revision','commitId','epoch','role','expiresAt','updatedAt','grantPresent'].sort());
+    eq(Object.keys(c).sort(),['id','originalId','generation','revision','commitId','epoch','role','expiresAt','updatedAt','grantPresent','continuedFrom','continuedTo'].sort());
     eq(c.originalId,originalId); eq(c.role,c.id===doc?'view':null); eq(c.grantPresent,c.id===doc);
   }
   await dispatch(discover,'GET',newGuest,undefined,404);
@@ -317,6 +317,40 @@ try {
   eq((await dispatch(discover,'GET',other)).copies,[]);
   await dispatch(discover+'?after=bad','GET',owner,undefined,400);
   await dispatch(discover+'?after='+doc+'&after='+clientDoc,'GET',owner,undefined,400);
+  // Actual encrypted cap recovery: originally authorized source stays
+  // closed with exact accepted content/history; new identity and key are fresh.
+  const capDoc=id(), capGrant=link(), capFirst={id:capDoc,generation:id(),revision:1,commitId:id(),epoch:1};
+  await dispatch('/live/'+capDoc,'POST',owner,{generation:capFirst.generation,original:privateCurrent,
+    ...grant(capDoc,capFirst.generation,1,originalId,capGrant,'edit'),
+    ...payload(capDoc,capFirst,capGrant,JSON.stringify(clientInitial))},201);
+  const capRow=await db.prepare('SELECT * FROM live_share_docs WHERE id = ?').bind(capDoc).first();
+  const near={...capFirst,revision:4095}, nearBytes=JSON.stringify(payload(capDoc,near,capGrant,JSON.stringify(clientInitial)).content);
+  await r2.put(capRow.object_key,nearBytes);
+  await db.prepare('UPDATE live_share_docs SET revision = ?, size = ? WHERE id = ?').bind(4095,Buffer.byteLength(nearBytes),capDoc).run();
+  const cap={...near,revision:4096,commitId:id()}, capContent={...clientInitial,text:'last accepted at the cap'};
+  const capGuest='Live '+capGrant.token;
+  await dispatch('/live/'+capDoc,'PUT',capGuest,{...head(near),...payload(capDoc,cap,capGrant,JSON.stringify(capContent))});
+  eq((await dispatch('/live/'+capDoc,'PUT',capGuest,{...head(cap),...payload(capDoc,{...cap,revision:4097,commitId:id()},capGrant,'blocked')},409)).error,'revision_limit');
+  await dispatch('/live/'+capDoc+'/revoke','POST',owner,revokeScope(capFirst,originalId));
+  const reviewedCap=await readOwnedLiveRevision(account,cap);
+  eq(reviewedCap.content,capContent); eq(reviewedCap.grantPresent,false);
+  const continued=await continueOwnedLiveShare(account,reviewedCap,'/editor.html','view',Date.now()+120000);
+  eq(continued.kind,'shared'); eq(continued.identity.revision,1); eq(continued.identity.epoch,1);
+  const continuationPath='/live/'+continued.identity.id;
+  const continuedHead=await dispatch(continuationPath,'GET',owner);
+  eq(continuedHead.originalId,originalId);eq(continuedHead.continuedFrom,capDoc);
+  const continuedContent=await dispatch(continuationPath+'/content?'+params(continued.identity),'GET',owner);
+  assert.throws(()=>open(capGrant.key,continuedContent.content,aad(continued.identity.id,continued.identity)));checks++;
+  const continuedKey=Buffer.from(new URL(continued.href,origin).hash.split('.').at(-1),'base64url');
+  eq(JSON.parse(open(continuedKey,continuedContent.content,aad(continued.identity.id,continued.identity)).toString()),capContent);
+  eq((await dispatch('/live/'+capDoc+'/history','GET',owner)).versions.map(v=>v.revision),[4095]);
+  eq(await readOwnedLiveRevision(account,cap),reviewedCap);
+  await dispatch('/live/'+capDoc,'GET',capGuest,undefined,404);
+  eq((await dispatch('/account/docs/'+originalId,'GET',owner)).revision,savedOriginal.revision);
+  eq((await continueOwnedLiveShare(account,reviewedCap,'/editor.html','view',Date.now()+120000)).kind,'conflict');
+  const capList=await dispatch(discover,'GET',owner);
+  eq(capList.copies.find(c=>c.id===capDoc).continuedTo,continued.identity.id);
+  eq(capList.copies.find(c=>c.id===continued.identity.id).continuedFrom,capDoc);
   const source=await db.prepare('SELECT * FROM live_share_docs WHERE id = ?').bind(clientDoc).first();
   async function restored(ownerId, original) {
     const restoredId=id(), values={...source,id:restoredId,owner_id:ownerId,original_id:original,commit_id:id(),
@@ -325,7 +359,7 @@ try {
     await db.prepare(`INSERT INTO live_share_docs (${fields.join(',')}) VALUES (${fields.map(()=>'?').join(',')})`).bind(...fields.map(k=>values[k])).run();
     return restoredId;
   }
-  const expected=[doc,clientDoc];
+  const expected=[doc,clientDoc,capDoc,continued.identity.id];
   for(let i=0;i<17;i++) expected.push(await restored('owner',originalId));
   expected.sort();
   const unrelatedOriginal=id(), unrelated=await restored('owner',unrelatedOriginal), foreign=await restored('other',originalId);

@@ -334,3 +334,32 @@ never claims rollback or automatically issues a new link. A full identical
 external D1/R2 restore can still resurrect old epochs and remains a separate
 production gate. Local actual Worker/D1/R2 and owner-confirmation regressions
 exercise fast writers, delayed upload, reissue race and original isolation.
+
+### Revision-cap recovery (disabled)
+
+The 4,096 accepted-revision cap bounds a working copy's immutable commit
+ledger. Reaching it is an explicit read-only state, not a generic conflict:
+no more remote publishing or automatic retries occur, local unsent text
+and Undo/Redo remain available for the ordinary Keep local copy and
+recover/load-latest flow. The final accepted revision and retained server
+history remain readable to the owner; explicit revoke, Keep latest as
+local copy, history recovery and Save Back remain available even at cap.
+
+In-place revision/epoch reset is intentionally not supported: history's
+(doc_id,revision) primary key and monotonic identities must not be reused.
+The explicit owner continuation requires first revoking the old cap link,
+then reviewing that exact closed source. It creates a separate new
+working copy (new ID/generation, revision 1, epoch 1), same original binding,
+fresh independent encryption key/token and explicitly chosen View/Edit
+permission. It does not transfer unsent guest drafts, overwrite the old
+copy/history, write the private original, or reuse prior identities. A
+unique immutable continuation source in the *not deployed* additive
+Live Share schema prevents duplicate successors after a lost response or
+concurrent attempts. Discovery labels old and new histories separately.
+The exact source, closed grant, original existence, new token and account
+slot are fenced in the atomic D1 INSERT after R2 upload. At the existing
+16-copy account limit, creation is refused (also when contenders race for
+the last slot); owner can still recover locally or explicitly Save Back.
+No hidden deletion/archive quota change is implied. A future production
+policy may provide explicit deletion/archive slots or a redesigned
+generation-aware same-copy history; neither is implemented here.

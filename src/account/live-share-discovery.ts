@@ -4,7 +4,7 @@ import { unlockStamp } from './unlock-identity';
 import { AccountLockedError } from './account';
 import type { AccountDispatchGuard } from './client';
 import { LiveSaveBackError, type OwnerAccount } from './live-share-document';
-import { liveRecord, parseLiveIdentity, type LiveIdentity } from './live-share-protocol';
+import { isLiveId, liveRecord, parseLiveIdentity, type LiveIdentity } from './live-share-protocol';
 
 export const LIVE_DISCOVERY_MAX = 16;
 export interface OwnedLiveCopy extends LiveIdentity {
@@ -13,6 +13,8 @@ export interface OwnedLiveCopy extends LiveIdentity {
   expiresAt: number | null;
   updatedAt: number;
   grantPresent: boolean;
+  continuedFrom: string | null;
+  continuedTo: string | null;
 }
 export interface OwnedLiveCopyPage { copies: OwnedLiveCopy[]; next: string | null }
 const validDate = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
@@ -29,13 +31,14 @@ export async function listOwnedLiveCopies(account: OwnerAccount, originalId: str
   let previous = after ?? '';
   const copies: OwnedLiveCopy[] = reply.copies.map(value => {
     const row = liveRecord(value), identity = parseLiveIdentity(row);
-    if (!row || Object.keys(row).length !== 10 || !identity || identity.id <= previous || row.originalId !== originalId ||
+    if (!row || Object.keys(row).length !== 12 || !identity || identity.id <= previous || row.originalId !== originalId ||
         (row.role !== null && row.role !== 'view' && row.role !== 'edit') ||
         (row.expiresAt !== null && !validDate(row.expiresAt)) || !validDate(row.updatedAt) ||
         typeof row.grantPresent !== 'boolean' || (row.grantPresent !== (row.expiresAt !== null)) ||
-        (!row.grantPresent && row.role !== null)) throw new LiveSaveBackError('invalid_source');
+        (!row.grantPresent && row.role !== null) || (row.continuedFrom !== null && (!isLiveId(row.continuedFrom) || row.continuedFrom === identity.id)) ||
+        (row.continuedTo !== null && (!isLiveId(row.continuedTo) || row.continuedTo === identity.id))) throw new LiveSaveBackError('invalid_source');
     previous = identity.id;
-    return { ...identity, originalId, role: row.role, expiresAt: row.expiresAt, updatedAt: row.updatedAt, grantPresent: row.grantPresent };
+    return { ...identity, originalId, role: row.role, expiresAt: row.expiresAt, updatedAt: row.updatedAt, grantPresent: row.grantPresent, continuedFrom: row.continuedFrom, continuedTo: row.continuedTo };
   });
   if (reply.next !== null && (copies.length !== LIVE_DISCOVERY_MAX || reply.next !== copies.at(-1)?.id)) throw new LiveSaveBackError('invalid_source');
   return { copies, next: reply.next as string | null };

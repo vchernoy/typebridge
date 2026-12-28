@@ -18,11 +18,13 @@ export interface LiveBase {
   epoch: number;
 }
 /** Authorization scope deliberately excludes content revision. */
+export interface LiveContinuationSource extends LiveBase { id: string; originalId: string; objectKey: string }
 export interface LiveGrantScope { generation: string; epoch: number; originalId: string }
 export interface LiveRow {
   id: string;
   owner_id: string;
   original_id: string;
+  continued_from: string | null;
   generation: string;
   revision: number;
   commit_id: string;
@@ -36,7 +38,7 @@ export interface LiveRow {
   updated_at: number;
   saved_at: number;
 }
-export type LiveOwnerListRow = Pick<LiveRow, 'id' | 'original_id' | 'generation' | 'revision' | 'commit_id' | 'epoch' | 'role' | 'expires_at' | 'updated_at'> & { grant_present: number };
+export type LiveOwnerListRow = Pick<LiveRow, 'id' | 'original_id' | 'generation' | 'revision' | 'commit_id' | 'epoch' | 'role' | 'expires_at' | 'updated_at'> & { grant_present: number; continued_from: string | null; continued_to: string | null };
 export interface LiveVersionInfo {
   doc_id: string;
   generation: string;
@@ -99,10 +101,12 @@ export class LiveShareStore {
    * Existing atomic owner cap normally bounds it to 16; a cursor also handles
    * restored over-cap records without silently hiding active links. */
   async byOriginal(owner: string, originalId: string, after: string): Promise<LiveOwnerListRow[]> {
-    const { results } = await this.db.prepare(`SELECT id, original_id, generation, revision, commit_id, epoch, role, expires_at, updated_at,
-      CASE WHEN token_hash IS NULL THEN 0 ELSE 1 END AS grant_present
-      FROM live_share_docs WHERE owner_id = ? AND original_id = ? AND id > ?
-      ORDER BY id ASC LIMIT ?`).bind(owner, originalId, after, LIVE_MAX_DOCUMENTS + 1).all<LiveOwnerListRow>();
+    const { results } = await this.db.prepare(`SELECT d.id, d.original_id, d.generation, d.revision, d.commit_id, d.epoch, d.role, d.expires_at, d.updated_at,
+      CASE WHEN d.token_hash IS NULL THEN 0 ELSE 1 END AS grant_present,
+      (SELECT p.id FROM live_share_docs p WHERE p.id = d.continued_from AND p.owner_id = d.owner_id AND p.original_id = d.original_id) AS continued_from,
+      (SELECT n.id FROM live_share_docs n WHERE n.continued_from = d.id AND n.owner_id = d.owner_id AND n.original_id = d.original_id) AS continued_to
+      FROM live_share_docs d WHERE d.owner_id = ? AND d.original_id = ? AND d.id > ?
+      ORDER BY d.id ASC LIMIT ?`).bind(owner, originalId, after, LIVE_MAX_DOCUMENTS + 1).all<LiveOwnerListRow>();
     return results;
   }
 
@@ -165,9 +169,35 @@ export class LiveShareStore {
     return this.finish(object, won, at);
   }
 
+  async ownerCount(owner: string): Promise<number> {
+    const row = await this.db.prepare('SELECT COUNT(*) AS count FROM live_share_docs WHERE owner_id = ?').bind(owner).first<{ count: number }>();
+    return row?.count ?? LIVE_MAX_DOCUMENTS;
+  }
+
+  /** One explicit new copy from the exact revoked cap head. Neither the old
+   * content/history nor the private original is written. Unique lineage and
+   * account slots are checked atomically with the accepted upload claim. */
+  async continueFromCap(id: string, owner: string, generation: string, source: LiveContinuationSource, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
+    const object = await this.upload(id, owner, revision.content, now()), at = now();
+    const won = await this.db.prepare(`INSERT INTO live_share_docs (id, owner_id, original_id, continued_from, generation, revision, commit_id, epoch,
+        token_hash, role, expires_at, wrapped_key, object_key, size, updated_at, saved_at)
+      SELECT ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE (SELECT COUNT(*) FROM live_share_docs WHERE owner_id = ?) < ? AND ${tokenFree} AND ${claimFree} AND ? > ?
+      AND EXISTS (SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ? AND ${baseSql}
+        AND revision = ? AND token_hash IS NULL AND role IS NULL AND object_key = ? AND wrapped_key <> ?)
+      AND EXISTS (SELECT 1 FROM account_docs WHERE owner_id = ? AND id = ?)
+      ON CONFLICT DO NOTHING RETURNING *`)
+      .bind(id, owner, source.originalId, source.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt,
+        grant.wrappedKey, object, revision.content.byteLength, at, at,
+        owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, grant.expiresAt, at,
+        source.id, owner, source.originalId, ...baseParams(source), LIVE_MAX_REVISION, source.objectKey, grant.wrappedKey, owner, source.originalId)
+      .first<LiveRow>();
+    return this.finish(object, won, at);
+  }
+
   async save(id: string, authority: LiveAuthority, base: LiveBase, revision: LiveRevision, now: () => number): Promise<LiveRow | null> {
     const candidate = await this.head(id, authority, now(), true);
-    if (!candidate || !matches(candidate, base)) return null;
+    if (!candidate || !matches(candidate, base) || candidate.revision >= LIVE_MAX_REVISION) return null;
     const object = await this.upload(id, candidate.owner_id, revision.content, now());
     const at = now();
     const auth = authoritySql(authority, true, at);

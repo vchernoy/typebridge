@@ -88,7 +88,8 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       const copy = parseLiveIdentity(base), content = parseLiveContent(value);
       if (!copy || !content || !sameLiveCopy(linkIdentity, copy)) return { kind: 'conflict' };
       if (!head || head.role !== 'edit') return { kind: 'denied' };
-      if (!sameLiveIdentity(copy, head.identity) || copy.revision >= LIVE_REVISION_MAX) return { kind: 'conflict' };
+      if (!sameLiveIdentity(copy, head.identity)) return { kind: 'conflict' };
+      if (copy.revision >= LIVE_REVISION_MAX) return { kind: 'revision-limit' };
       if (signal.aborted) return { kind: 'unavailable' };
       const identity = { ...copy, revision: copy.revision + 1, commitId: newLiveId() };
       if (!key) return { kind: 'unavailable' };
@@ -98,7 +99,11 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       const r = await fetchLive('PUT', '', signal, { generation, revision, commitId, epoch, nextCommitId: identity.commitId, content: envelope });
       if (!currentRequest()) return { kind: 'unavailable' };
       if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 410) return denied();
-      if (r.status === 409) return { kind: 'conflict' };
+      if (r.status === 409) {
+        const error = liveRecord(await readLiveJson(r));
+        if (!currentRequest()) return { kind: 'unavailable' };
+        return error?.error === 'revision_limit' ? { kind: 'revision-limit' } : { kind: 'conflict' };
+      }
       if (!r.ok || signal.aborted) return { kind: 'unavailable' };
       const ack = parseActiveLiveHead(await readLiveJson(r));
       if (!currentRequest()) return { kind: 'unavailable' };
