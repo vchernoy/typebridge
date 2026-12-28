@@ -212,6 +212,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     const info = infoByRevision.get(version.revision);
     if (!info || version.documentId !== info.id) throw new Error('History selection changed');
     const verified: StoredVersion = await readOwnedLiveHistoryVersion(deps.account, info); ensure();
+    if (verified.title !== version.title || verified.text !== version.text || verified.format !== version.format || verified.savedAt !== version.savedAt) {
+      tell('Selected history changed while it was being reviewed. No recovery copy was created.'); return;
+    }
     tell(await deps.recover(recoveryVersionContent(verified), life.signal) ? 'Version saved as a separate recovery document.' : 'Could not confirm the recovery copy. Shared copy and original are unchanged.');
   });
   const saveBack = button('Save Back to original…', async opener => {

@@ -134,6 +134,7 @@ describe('disabled owner UI controls with actual Account and Worker/D1/R2', () =
     expect(firstSecrets[0]).not.toBe(secondSecrets[0]); expect(firstSecrets[1]).not.toBe(secondSecrets[1]);
     for (const secret of [...firstSecrets, ...secondSecrets]) {
       expect(f.dom.body.textContent).not.toContain(secret);
+      expect(f.dom.body.all().some(node => node.value.includes(secret) || [...node.attributes.values()].some(value => value.includes(secret)))).toBe(false);
       expect(f.requests.map(r => r.url).join(' ')).not.toContain(secret);
     }
     const guest = await f.guest(second), current = await guest.read(signal());
@@ -284,6 +285,23 @@ describe('disabled owner UI controls with actual Account and Worker/D1/R2', () =
     await f.click('Check shared state', 'No active link');
     await f.click('Reissue / change permission', 'View link created');
     expect(f.requests.filter(r => r.url.endsWith('/reissue'))).toHaveLength(1);
+    f.life.abort();
+  });
+
+  it('recovery refuses a selected comparison changed before exact historical reread', async () => {
+    const f = await fixture();
+    f.mount({ history: async (_shown, versions, read) => {
+      const version = await read(versions[0]!.revision);
+      if (!version) throw new Error('Fixture missing history');
+      return { ...version, text: 'different from displayed server version' };
+    } });
+    f.dom.container.querySelector('select')!.value = 'edit';
+    await f.click('Create link', 'Edit link created'); await f.click('Copy Edit link', 'Link copied');
+    const guest = await f.guest(f.clipboard[0]!); const read = await guest.read(signal());
+    if (read.kind !== 'snapshot') throw new Error('Fixture read failed');
+    expect(await guest.commit(read.snapshot.identity, edited, signal())).toMatchObject({ kind: 'saved' });
+    await f.click('Shared history…', 'Selected history changed');
+    expect(f.recovered).toEqual([]);
     f.life.abort();
   });
 
