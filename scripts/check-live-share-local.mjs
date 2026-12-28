@@ -8,7 +8,7 @@ import { randomBytes, createHash, generateKeyPairSync, sign, createCipheriv, cre
 import { Buffer } from 'node:buffer';
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { URLSearchParams } from 'node:url';
+import { URL, URLSearchParams } from 'node:url';
 import { createRequire } from 'node:module';
 import process from 'node:process';
 import { rolldown } from 'rolldown';
@@ -224,7 +224,7 @@ try {
   await dispatch('/live/'+clientDoc,'POST',owner,{generation:clientHead.generation,original:privateCurrent,
     ...grant(clientDoc,clientHead.generation,1,originalId,clientGrant,'edit'),
     ...payload(clientDoc,clientHead,clientGrant,JSON.stringify(clientInitial))},201);
-  const clientKey=await crypto.subtle.importKey('raw',clientGrant.key,{name:'AES-GCM',length:256},true,['encrypt','decrypt']);
+  const clientKey=await globalThis.crypto.subtle.importKey('raw',clientGrant.key,{name:'AES-GCM',length:256},true,['encrypt','decrypt']);
   const href=await liveShareHref('/editor.html',clientHead,clientGrant.token,clientKey);
   const openClient=async()=>{
     let scrubbed=false;
@@ -232,7 +232,7 @@ try {
     eq(route.kind,'live');
     return createRecipientLiveStore(origin,route.capability,async(input,init)=>{
       eq(scrubbed,true);
-      const request=new Request(input,init);
+      const request=new globalThis.Request(input,init);
       eq(new URL(request.url).origin,origin);
       eq(request.headers.get('Authorization'),'Live '+clientGrant.token);
       eq(request.referrerPolicy,'no-referrer');
@@ -242,7 +242,7 @@ try {
     });
   };
   const clientA=await openClient(),clientB=await openClient();
-  const clientSignal=()=>new AbortController().signal;
+  const clientSignal=()=>new globalThis.AbortController().signal;
   eq((await clientA.read(clientSignal())).snapshot.content,clientInitial);
   eq((await clientB.read(clientSignal())).snapshot.content,clientInitial);
   const clientEdited={...clientInitial,text:'client persisted via actual transport'};
