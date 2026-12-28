@@ -164,7 +164,8 @@ requires a closed or expired epoch for reissue; the active-link replacement
 flow therefore revokes first and only after confirmed revocation reissues a
 fresh token/key. A lost revocation response stops the flow, while a failed
 second step clearly says the previous link was revoked and no new link was
-confirmed. Both operations rely on the existing atomic full-head CAS. Every owner
+confirmed. Revocation is an authorization-scope CAS; reissue still relies on
+the exact closed content head CAS. Every owner
 mutation additionally checks the originating UI's enabled/lifetime/account
 gate **after** awaited token acquisition and immediately before dispatch.
 A disabled panel cannot dispatch a stale confirmed operation; a request
@@ -311,3 +312,25 @@ response. Delayed valid, 401, not-invited 403, different-key or empty-key
 responses from a cancelled old flow cannot expire or lock a later fresh
 unlock; the same responses for the still-current stamp continue to apply
 the authoritative account state. Ordinary unguarded refresh is unchanged.
+
+### Revocation fairness hardening (disabled)
+
+Revocation is now an atomic authorization CAS on owner, selected share ID,
+immutable original ID, generation and authorization epoch, NOT on content
+revision. The owner confirmation targets that link epoch; normal content
+PUT and reissue still require exact full-head CAS. Fast editing participants
+cannot starve this security action by advancing revisions. Every PUT that
+committed before the revoke statement remains accepted, with normal retained
+history; any later competing PUT, including an upload already in progress,
+fails the existing authorization/head CAS and is cleaned up. The response
+identifies the actual final closed revision. A stale confirmation for an old
+epoch cannot revoke a fresh reissue, and no different owner/original can
+change the grant. The owner metadata-only revoke inspection does not depend
+on downloading or decrypting a changing content snapshot. Reissue of an
+active link first closes that selected epoch, loads the exact final accepted
+closed head, and then uses the existing strict reissue CAS with fresh token
+and encrypted key. Unknown revocation acknowledgement stops the workflow,
+never claims rollback or automatically issues a new link. A full identical
+external D1/R2 restore can still resurrect old epochs and remains a separate
+production gate. Local actual Worker/D1/R2 and owner-confirmation regressions
+exercise fast writers, delayed upload, reissue race and original isolation.

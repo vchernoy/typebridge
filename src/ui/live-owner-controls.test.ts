@@ -239,6 +239,39 @@ describe('disabled owner UI controls with actual Account and Worker/D1/R2', () =
     f.life.abort();
   });
 
+  it.each(['revoke', 'reissue'] as const)('owner %s confirmation is not starved by guest content writes; preserves latest working copy', async action => {
+    const f = await fixture(); f.mount();
+    f.dom.container.querySelector('select')!.value = 'edit';
+    await f.click('Create link', 'Edit link created'); await f.click('Copy Edit link', 'Link copied');
+    const guest = await f.guest(f.clipboard[0]!);
+    const first = await guest.read(signal()); if (first.kind !== 'snapshot') throw new Error('Fixture read failed');
+    const entered = deferred<ConfirmChoiceOptions>(), approve = deferred<boolean>();
+    f.confirm.mockImplementationOnce(options => { entered.resolve(options); return approve.promise; });
+    const countContents = () => f.requests.filter(r => r.url.includes('/content?') && r.method === 'GET').length;
+    const before = countContents();
+    f.dom.button(action === 'revoke' ? 'Revoke access for everyone' : 'Reissue / change permission').click();
+    const confirmation = await entered.promise;
+    expect(String(confirmation.message)).toContain('epoch 1');
+    expect(countContents()).toBe(before); // no exact content fetch to authorize revoke
+    let head = first.snapshot.identity;
+    let latest: { title: string; text: string; format: 'markdown' } = edited;
+    for (let i = 0; i < 4; i++) {
+      latest = { ...edited, text: 'accepted in confirmation ' + i };
+      const saved = await guest.commit(head, latest, signal());
+      if (saved.kind !== 'saved') throw new Error('Guest write failed');
+      head = saved.identity;
+    }
+    approve.resolve(true);
+    await vi.waitFor(() => expect(f.dom.status()).toContain(action === 'revoke' ? 'Link revoked for everyone' : 'Edit link created'));
+    expect(await guest.read(signal())).toEqual({ kind: 'denied' });
+    expect(await f.original()).toMatchObject({ revision: 1, title: initial.title });
+    if (action === 'reissue') {
+      await f.click('Copy Edit link', 'Link copied');
+      expect(await (await f.guest(f.clipboard[1]!)).read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { content: latest, identity: { revision: head.revision + 1, epoch: 2 } } });
+    } else expect(f.server.d1.db.prepare('SELECT revision, role FROM live_share_docs').get()).toMatchObject({ revision: head.revision, role: null });
+    f.life.abort();
+  });
+
   it('reserves child synchronously before owner inspect; hands off only nonsecret selected descriptor, or cancels on lock', async () => {
     const f = await fixture();
     const handoff = vi.fn(async () => true), cancel = vi.fn();

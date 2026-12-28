@@ -79,6 +79,7 @@ function open(key, box, aad) {
 const aad = (doc, h) => JSON.stringify(['live-share-v1', doc, h.generation, h.revision, h.commitId, h.epoch]);
 const wrappedAAD = (doc, gen, epoch, originalId) => JSON.stringify(['live-share-key-v1', doc, gen, epoch, originalId]);
 const head = ({generation, revision, commitId, epoch}) => ({generation, revision, commitId, epoch});
+const revokeScope = ({generation,epoch},originalId) => ({generation,epoch,originalId});
 const grant = (doc, gen, epoch, originalId, l, role, expiry = Date.now()+120000) => ({
   keyId, tokenHash: createHash('sha256').update(l.token).digest('hex'), role, expiresAt: expiry,
   wrappedKey: seal(master, l.key, wrappedAAD(doc, gen, epoch, originalId)),
@@ -173,7 +174,8 @@ try {
   const read=await dispatch(path+'/content?'+params(winner),'GET',guest);
   eq(open(l.key,read.content,aad(doc,winner)).toString(),'new '+winnerIndex);
   await dispatch(path,'PUT',guest,{...winner,...payload(doc,{...winner,revision:3,commitId:h1.commitId},l,'reuse')},409);
-  await dispatch(path+'/revoke','POST',owner,winner);
+  const closed=await dispatch(path+'/revoke','POST',owner,revokeScope(h1,originalId));
+  eq(head(closed),winner);
   await dispatch(path,'GET',guest,undefined,404);
   await dispatch(path+'/content?'+params(winner),'GET',guest,undefined,404);
   const old=await dispatch(path+'/content?'+params(winner),'GET',owner);
@@ -182,6 +184,9 @@ try {
   await dispatch(path+'/reissue','POST',owner,{...winner,...grant(doc,h1.generation,2,originalId,fresh,'view'),...payload(doc,h3,fresh,'retained view')});
   await dispatch(path,'GET',guest,undefined,404);
   const newGuest='Live '+fresh.token;
+  await dispatch(path+'/revoke','POST',owner,revokeScope(h1,originalId),409);
+  await dispatch(path+'/revoke','POST',other,revokeScope(h3,originalId),404);
+  await dispatch(path+'/revoke','POST',owner,revokeScope(h3,id()),409);
   const got=await dispatch(path+'/content?'+params(h3),'GET',newGuest);
   eq(open(fresh.key,got.content,aad(doc,h3)).toString(),'retained view');
   const inspected=await dispatch(path+'/content?'+params(h3),'GET',owner);
@@ -279,7 +284,19 @@ try {
   eq(ownerSaved.kind,'saved');
   eq((await clientB.read(clientSignal())).snapshot.content,ownerEdited);
   eq((await dispatch('/account/docs/'+originalId,'GET',owner)).revision,savedOriginal.revision);
-  await dispatch('/live/'+clientDoc+'/revoke','POST',owner,head(ownerSaved.identity));
+  // Actual local Workerd race: one continuing guest write vs an owner
+  // revocation scoped to the first epoch (several content commits old).
+  const racing={...ownerSaved.identity,revision:ownerSaved.identity.revision+1,commitId:id()};
+  const racingContent={...ownerEdited,text:'last concurrent guest edit'};
+  const closing=dispatch('/live/'+clientDoc+'/revoke','POST',owner,revokeScope(clientHead,originalId));
+  const racingSave=mf.dispatchFetch(api+'/live/'+clientDoc,{method:'PUT',headers:{Origin:origin,Authorization:'Live '+clientGrant.token,'Content-Type':'application/json'},
+    body:JSON.stringify({...head(ownerSaved.identity),...payload(clientDoc,racing,clientGrant,JSON.stringify(racingContent))})});
+  const [closedClient,racingReply]=await Promise.all([closing,racingSave]);
+  eq([200,404].includes(racingReply.status),true);
+  const expectedFinal=racingReply.status===200?racing:ownerSaved.identity;
+  eq(head(closedClient),head(expectedFinal));
+  const preserved=await dispatch('/live/'+clientDoc+'/content?'+params(expectedFinal),'GET',owner);
+  eq(JSON.parse(open(clientGrant.key,preserved.content,aad(clientDoc,expectedFinal)).toString()),racingReply.status===200?racingContent:ownerEdited);
   eq((await boundView.read(clientSignal())).kind,'denied');
   boundView.dispose(); boundEdit.dispose();
   eq((await clientA.read(clientSignal())).kind,'denied');

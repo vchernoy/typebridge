@@ -49,7 +49,7 @@ async function fixture() {
     h = next;
   };
   const revoke = async () => {
-    const result = await server.fetch(TEST_API + '/live/' + h.id + '/revoke', { method: 'POST', headers, body: JSON.stringify(h) });
+    const result = await server.fetch(TEST_API + '/live/' + h.id + '/revoke', { method: 'POST', headers, body: JSON.stringify({ generation: h.generation, epoch: h.epoch, originalId: targetId }) });
     expect(result.status).toBe(200);
   };
   const reissue = async () => {

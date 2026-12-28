@@ -1,7 +1,7 @@
 /** Live Share API (#692), available only in a separately opted-in local Worker. */
 import {
   LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_EXPIRY_MS, LIVE_MAX_REVISION, matches,
-  type LiveAuthority, type LiveBase, type LiveGrant, type LiveRevision, type LiveRow, type LiveVersionInfo, type LiveShareStore,
+  type LiveAuthority, type LiveBase, type LiveGrant, type LiveGrantScope, type LiveRevision, type LiveRow, type LiveVersionInfo, type LiveShareStore,
 } from './live-share-store';
 
 export interface LiveContext {
@@ -58,6 +58,12 @@ function baseQuery(url: URL): LiveBase | undefined {
     generation: url.searchParams.get('generation'), commitId: url.searchParams.get('commitId'),
     revision: queryNumber(url.searchParams.get('revision')), epoch: queryNumber(url.searchParams.get('epoch')),
   });
+}
+
+function revokeScope(body: Record<string, unknown>): LiveGrantScope | undefined {
+  if (Object.keys(body).length !== 3 || !id(body.generation) || !int(body.epoch) || body.epoch < 1 || body.epoch > LIVE_MAX_REVISION ||
+      typeof body.originalId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.originalId)) return undefined;
+  return { generation: body.generation, epoch: body.epoch, originalId: body.originalId };
 }
 
 function revision(body: Record<string, unknown>): LiveRevision | undefined {
@@ -170,14 +176,16 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
   if (body === 'too-large') return fail(413, 'too_large');
   if (!body) return fail(400, 'bad_document');
 
+  if (revoking && owner !== null) {
+    const scope = revokeScope(body);
+    if (!scope) return fail(400, 'bad_grant_scope');
+    const row = await ctx.store.revoke(doc, owner, scope, ctx.now());
+    return row ? replyHead(200, row) : conflict();
+  }
   if (!creating && Object.hasOwn(body, 'original')) return fail(400, 'bad_original');
   const expected = creating ? undefined : base(body);
   if (!creating && !expected) return fail(400, 'bad_revision');
   if (expected && current && !matches(current, expected)) return conflict();
-  if (revoking && owner !== null && expected) {
-    const row = await ctx.store.revoke(doc, owner, expected, ctx.now());
-    return row ? replyHead(200, row) : conflict();
-  }
 
   const next = revision(body);
   if (!next) return fail(400, 'bad_ciphertext');

@@ -122,7 +122,7 @@ describe('actual same-origin recipient transport via Worker/SQLite/R2', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     const wrong = consume(f.href.replace(f.key, newLiveToken()));
     expect(await (await createRecipientLiveStore(TEST_ORIGIN, wrong.capability, f.server.fetch)).read(signal())).toEqual({ kind: 'unavailable' });
-    const revoke = await f.server.fetch(TEST_API + '/live/' + f.identity.id + '/revoke', { method: 'POST', headers: { Authorization: 'Bearer ' + f.auth, 'Content-Type': 'application/json' }, body: JSON.stringify(f.identity) });
+    const revoke = await f.server.fetch(TEST_API + '/live/' + f.identity.id + '/revoke', { method: 'POST', headers: { Authorization: 'Bearer ' + f.auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ generation: f.identity.generation, epoch: f.identity.epoch, originalId: f.originalId }) });
     expect(revoke.status).toBe(200);
     expect(await one.read(signal())).toEqual({ kind: 'denied' });
     const two = await createRecipientLiveStore(TEST_ORIGIN, consume(f.href).capability, f.server.fetch);

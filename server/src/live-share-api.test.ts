@@ -11,6 +11,7 @@ const KEY_ID = ID();
 const INITIAL = 1_700_000_000_000;
 type Head = { generation: string; revision: number; commitId: string; epoch: number };
 const fields = ({ generation, revision, commitId, epoch }: Head) => ({ generation, revision, commitId, epoch });
+const scope = ({ generation, epoch }: Head, originalId: string) => ({ generation, epoch, originalId });
 const params = (h: Head) => new URLSearchParams({ generation: h.generation, revision: String(h.revision), commitId: h.commitId, epoch: String(h.epoch) }).toString();
 const wrap = () => ({ v: 1, iv: randomBytes(12).toString('base64url'), ct: randomBytes(48).toString('base64url') });
 const cipher = () => ({ v: 1, iv: randomBytes(12).toString('base64url'), ct: randomBytes(50).toString('base64url') });
@@ -68,10 +69,10 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect((await f.request(a.path, 'GET', 'Live ' + TOKEN())).status).toBe(404);
     expect((await f.request(b.path, 'GET', a.auth)).status).toBe(404);
     expect((await f.request('/account/docs/' + privateDoc, 'GET', a.auth)).status).toBe(401);
-    expect((await f.request(a.path + '/revoke', 'POST', a.auth, fields(a.head))).status).toBe(404);
+    expect((await f.request(a.path + '/revoke', 'POST', a.auth, scope(a.head, f.original.id))).status).toBe(404);
     expect((await f.request(a.path + '/reissue', 'POST', a.auth, {})).status).toBe(404);
     expect((await f.request(a.path, 'POST', a.auth, {})).status).toBe(404);
-    expect((await f.request(a.path + '/revoke', 'POST', f.other, fields(a.head))).status).toBe(404);
+    expect((await f.request(a.path + '/revoke', 'POST', f.other, scope(a.head, f.original.id))).status).toBe(404);
     expect((await f.request(a.path + '?secret=not-a-token', 'GET', a.auth)).status).toBe(400);
     const owner = await f.request(a.path, 'GET', f.owner);
     expect(owner.body.wrappedKey).toEqual(a.grant.value.wrappedKey);
@@ -109,7 +110,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
 
     const a = await f.create();
     expect(() => f.d1.db.prepare('UPDATE live_share_docs SET original_id = ? WHERE id = ?').run(otherId, a.doc)).toThrow('immutable original');
-    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(200);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, scope(a.head, f.original.id))).status).toBe(200);
     expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(a.head), ...(await f.grant()).value, ...next(), original: f.original })).status).toBe(400);
     expect((await f.request(a.path, 'GET', f.owner)).body.originalId).toBe(f.original.id);
 
@@ -134,8 +135,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(saved.status).toBe(200);
     const h = saved.body as Head;
     expect(h.revision).toBe(2);
-    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(409);
-    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(h))).status).toBe(200);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, scope(a.head, f.original.id)))).toMatchObject({ status: 200, body: { revision: h.revision, commitId: h.commitId, role: null } });
     expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
     expect((await f.request(a.path + '/content?' + params(h), 'GET', a.auth)).status).toBe(404);
     expect((await f.request(a.path + '/content?' + params(h), 'GET', f.owner)).status).toBe(200);
@@ -152,6 +152,8 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     const updated = issued.body as Head;
     expect(updated).toMatchObject({ generation: h.generation, revision: 3, epoch: 2 });
     expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(a.path, 'GET', 'Live ' + fresh.token)).status).toBe(200);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, scope(a.head, f.original.id))).status).toBe(409);
     expect((await f.request(a.path, 'GET', 'Live ' + fresh.token)).status).toBe(200);
     expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(updated), ...(await f.grant()).value, ...next() })).status).toBe(409);
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_tokens').get()?.count).toBe(2);
@@ -173,6 +175,51 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(0);
   });
 
+  test('owner authorization CAS cannot starve behind fast writers and keeps every accepted revision', async () => {
+    const f = await fixture(), a = await f.create(), store = f.deps.liveShare!;
+    const expected = scope(a.head, f.original.id);
+    expect((await f.request(a.path + '/revoke', 'POST', f.other, expected)).status).toBe(404);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, { ...expected, originalId: ID() })).status).toBe(409);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, { ...expected, generation: ID() })).status).toBe(409);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(400);
+    const revoke = store.revoke.bind(store), entered = deferred(), release = deferred();
+    store.revoke = async (...args) => { entered.resolve(); await release.promise; return revoke(...args); };
+    const closing = f.request(a.path + '/revoke', 'POST', f.owner, expected);
+    await entered.promise;
+    let latest = a.head, finalContent = a.encrypted.content;
+    for (let i = 0; i < 5; i++) {
+      const data = next(), save = await f.request(a.path, 'PUT', a.auth, { ...fields(latest), ...data });
+      expect(save.status).toBe(200); latest = save.body as Head; finalContent = data.content;
+    }
+    // A sixth writer already started R2 upload; it must never commit after revoke.
+    const originalPut = f.r2.put.bind(f.r2), arrived = deferred(), finish = deferred();
+    f.r2.put = async (key, value) => { arrived.resolve(); await finish.promise; await originalPut(key, value); };
+    const late = f.request(a.path, 'PUT', a.auth, { ...fields(latest), ...next() });
+    await arrived.promise; release.resolve();
+    expect(await closing).toMatchObject({ status: 200, body: { ...fields(latest), role: null, grantPresent: false } });
+    finish.resolve(); expect((await late).status).toBe(404);
+    expect((await f.request(a.path + '/content?' + params(latest), 'GET', f.owner)).body.content).toEqual(finalContent);
+    const history = await f.request(a.path + '/history', 'GET', f.owner);
+    expect((history.body.versions as Head[]).map(v => v.revision)).toEqual([5, 4, 3, 2, 1]);
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+    expect(f.liveObjects()).toBe(6);
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(0);
+  });
+
+  test('delayed old epoch revocation loses to a concurrent reissue and does not revoke new grant', async () => {
+    const f = await fixture(), a = await f.create('edit', undefined, f.now() + 10), store = f.deps.liveShare!;
+    const revoke = store.revoke.bind(store), entered = deferred(), release = deferred();
+    store.revoke = async (...args) => { entered.resolve(); await release.promise; return revoke(...args); };
+    const stale = f.request(a.path + '/revoke', 'POST', f.owner, scope(a.head, f.original.id));
+    await entered.promise; f.advance(10);
+    const fresh = await f.grant();
+    const issued = await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(a.head), ...fresh.value, ...next() });
+    expect(issued.status).toBe(200);
+    release.resolve(); expect((await stale).status).toBe(409);
+    expect((await f.request(a.path, 'GET', 'Live ' + fresh.token)).body).toMatchObject({ epoch: 2, role: 'edit' });
+    expect((await f.request(a.path, 'GET', a.auth)).status).toBe(404);
+  });
+
   test('revocation fences an upload already in progress; expiry is checked again at commit time', async () => {
     const f = await fixture(), a = await f.create();
     const originalPut = f.r2.put.bind(f.r2);
@@ -184,7 +231,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     };
     const pending = f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
     await arrived.promise;
-    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(200);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, scope(a.head, f.original.id))).status).toBe(200);
     release.resolve();
     expect((await pending).status).toBe(404);
     expect(f.liveObjects()).toBe(1);
@@ -212,7 +259,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     };
     const pending = f.request(a.path + '/content?' + params(a.head), 'GET', a.auth);
     await arrived.promise;
-    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(200);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, scope(a.head, f.original.id))).status).toBe(200);
     release.resolve();
     expect((await pending).status).toBe(404);
   });

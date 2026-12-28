@@ -74,17 +74,24 @@ export async function createOwnedLiveShare(account: OwnerAccount, original: Conf
   } catch (e) { const result = failure(e); return result.kind === 'unavailable' && attemptedIdentity ? { ...result, attemptedIdentity } : result; }
 }
 
-/** Explicit owner action, current full-head CAS; conflict requires review/retry. */
-export async function revokeOwnedLiveShare(account: OwnerAccount, reviewed: ReviewedLiveRevision, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<LiveOwnerResult> {
+export type ReviewedLiveGrant = Pick<ReviewedLiveRevision, 'identity' | 'originalId' | 'keyId' | 'grantPresent'>;
+
+/** Explicit revocation is an authorization CAS, not a content write. The
+ * reviewed epoch remains the target even if guests advance the revision.
+ * No decrypt/re-read of an exact content snapshot is needed to end access. */
+export async function revokeOwnedLiveShare(account: OwnerAccount, reviewed: ReviewedLiveGrant, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<LiveOwnerResult> {
   if (signal?.aborted || (guard && !guard())) return { kind: 'denied' };
-  const unlocked = checkedAccount(account, reviewed.keyId);
-  if (!unlocked) return { kind: 'denied' };
+  const unlocked = unlockStamp(account.use()), expected = parseLiveIdentity(reviewed.identity);
+  if (!unlocked || unlocked.keyId !== reviewed.keyId) return { kind: 'denied' };
+  if (!expected || !reviewed.grantPresent || !/^[A-Za-z0-9_-]{1,64}$/.test(reviewed.originalId)) return { kind: 'conflict' };
+  const current = () => unlockStamp(account.unlocked) === unlocked && !signal?.aborted && (guard?.() ?? true);
   try {
-    const fresh = await readOwnedLiveRevision(account, reviewed.identity);
-    if (!sameReviewed(reviewed, fresh) || !fresh.grantPresent) return { kind: 'conflict' };
-    if (!active(account, unlocked, signal, guard)) return { kind: 'denied' };
-    const response = liveRecord(await account.client.liveOwnerRevoke(fresh.identity.id, fresh.identity, signal, () => active(account, unlocked, signal, guard))), identity = parseLiveIdentity(response);
-    if (!active(account, unlocked, signal, guard) || !identity || !sameLiveIdentity(identity, fresh.identity) || response?.grantPresent !== false || response.role !== null || response.originalId !== fresh.originalId) return { kind: 'unavailable' };
+    const scope = { generation: expected.generation, epoch: expected.epoch, originalId: reviewed.originalId };
+    const response = liveRecord(await account.client.liveOwnerRevoke(expected.id, scope, signal, current)), identity = parseLiveIdentity(response);
+    if (!current() || !identity || !sameLiveCopy(expected, identity) || identity.revision < expected.revision ||
+        (identity.revision === expected.revision && !sameLiveIdentity(identity, expected)) ||
+        (identity.revision > expected.revision && identity.commitId === expected.commitId) ||
+        response?.grantPresent !== false || response.role !== null || response.expiresAt !== null || response.originalId !== reviewed.originalId) return { kind: 'unavailable' };
     return { kind: 'revoked', identity };
   } catch (e) { return failure(e); }
 }

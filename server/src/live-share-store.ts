@@ -17,6 +17,8 @@ export interface LiveBase {
   commitId: string;
   epoch: number;
 }
+/** Authorization scope deliberately excludes content revision. */
+export interface LiveGrantScope { generation: string; epoch: number; originalId: string }
 export interface LiveRow {
   id: string;
   owner_id: string;
@@ -181,12 +183,14 @@ export class LiveShareStore {
     return this.finish(object, won, at);
   }
 
-  async revoke(id: string, owner: string, base: LiveBase, now: number): Promise<LiveRow | null> {
-    // The single compare-and-set statement fences every in-flight anonymous mutation immediately.
-    // Keeping the closed revision unchanged lets the owner still recover its ciphertext.
+  async revoke(id: string, owner: string, scope: LiveGrantScope, now: number): Promise<LiveRow | null> {
+    // Authorization CAS is independent of content progress. Whichever guest
+    // PUT commits before this statement stays accepted; subsequent PUTs fail
+    // their unchanged full-head+grant CAS. Reissue advances epoch, so an old
+    // confirmation can never revoke a newly issued link.
     return this.db.prepare(`UPDATE live_share_docs SET token_hash = NULL, role = NULL, expires_at = NULL, updated_at = ?
-      WHERE id = ? AND owner_id = ? AND ${baseSql} AND role IS NOT NULL RETURNING *`)
-      .bind(now, id, owner, ...baseParams(base)).first<LiveRow>();
+      WHERE id = ? AND owner_id = ? AND original_id = ? AND generation = ? AND epoch = ? AND role IS NOT NULL RETURNING *`)
+      .bind(now, id, owner, scope.originalId, scope.generation, scope.epoch).first<LiveRow>();
   }
 
   async reissue(id: string, owner: string, base: LiveBase, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {

@@ -7,7 +7,7 @@ import { unlockStamp } from '../account/unlock-identity';
 import { AccountError, LiveSaveBackAcknowledgementError } from '../account/client';
 import { listOwnedLiveCopies, type OwnedLiveCopyPage } from '../account/live-share-discovery';
 import { trustedLiveOrigin } from '../account/live-share-transport';
-import { createOwnedLiveShare, reissueOwnedLiveShare, revokeOwnedLiveShare, type LiveOwnerAccount, type LiveOwnerResult } from '../account/live-share-owner';
+import { createOwnedLiveShare, reissueOwnedLiveShare, revokeOwnedLiveShare, type LiveOwnerAccount, type LiveOwnerResult, type ReviewedLiveGrant } from '../account/live-share-owner';
 import { listOwnedLiveHistory, readOwnedLiveHistoryVersion, readConfirmedOriginal, readOwnedLiveRevision, saveReviewedLiveRevisionBack, LiveSaveBackError, type ReviewedLiveRevision } from '../account/live-share-document';
 import { liveRecord, parseLiveIdentity, sameLiveIdentity, type LiveIdentity } from '../account/live-share-protocol';
 import { recoveryVersionContent } from '../editor/version-policy';
@@ -20,6 +20,7 @@ import type { AccountDocumentsDeps } from './account-documents';
 
 type OwnerGrant = { identity: LiveIdentity; href: string; role: LiveMode };
 type Inspected = { reviewed: ReviewedLiveRevision; role: LiveMode | null };
+type InspectedGrant = { reviewed: ReviewedLiveGrant; role: LiveMode | null };
 type RecoveryContent = ReturnType<typeof recoveryVersionContent>;
 
 export interface LiveOwnerControlsDeps {
@@ -123,9 +124,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     return !identity || (next.id === identity.id && next.generation === identity.generation &&
       next.revision >= identity.revision && next.epoch >= identity.epoch && (next.revision !== identity.revision || sameLiveIdentity(next, identity)));
   }
-  /** Explicit owner request. Latest head must still belong to the chosen
-   * original; never follow an arbitrary returned id, rollback or generation. */
-  async function inspect(): Promise<Inspected> {
+  /** Explicit owner metadata inspection. This cannot be starved by a
+   * concurrent content writer changing the exact content revision. */
+  async function inspectGrant(): Promise<InspectedGrant> {
     ensure();
     if (!identity) throw new Error('Missing shared identity');
     const expected = { ...identity };
@@ -135,12 +136,17 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (!head || !knownHead(head) || raw?.originalId !== deps.originalId ||
         typeof raw.grantPresent !== 'boolean' || (raw.role !== null && raw.role !== 'view' && raw.role !== 'edit') ||
         (!raw.grantPresent && raw.role !== null)) throw new Error('Invalid shared head');
-    const reviewed = await readOwnedLiveRevision(deps.account, head);
-    ensure();
-    if (reviewed.originalId !== deps.originalId || reviewed.grantPresent !== raw.grantPresent || !sameLiveIdentity(reviewed.identity, head)) throw new Error('Changed shared head');
     remember(head);
-    if (link && (link.identity.generation !== head.generation || link.identity.epoch !== head.epoch || raw.role !== link.role || !reviewed.grantPresent)) link = undefined;
-    return { reviewed, role: raw.role };
+    if (link && (link.identity.generation !== head.generation || link.identity.epoch !== head.epoch || raw.role !== link.role || !raw.grantPresent)) link = undefined;
+    return { reviewed: { identity: head, originalId: deps.originalId, keyId: deps.expectedKeyId, grantPresent: raw.grantPresent }, role: raw.role };
+  }
+  /** Operations involving content still need the exact authenticated snapshot. */
+  async function inspect(): Promise<Inspected> {
+    const grant = await inspectGrant();
+    const reviewed = await readOwnedLiveRevision(deps.account, grant.reviewed.identity);
+    ensure();
+    if (reviewed.originalId !== deps.originalId || reviewed.grantPresent !== grant.reviewed.grantPresent || !sameLiveIdentity(reviewed.identity, grant.reviewed.identity)) throw new Error('Changed shared head');
+    return { reviewed, role: grant.role };
   }
   function shareResult(result: LiveOwnerResult, permission: LiveMode) {
     ensure();
@@ -187,9 +193,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     tell('Link copied. Anyone holding it has the selected access until expiry or revoke.');
   });
   const revoke = button('Revoke access for everyone', async opener => {
-    const latest = await inspect();
+    const latest = await inspectGrant();
     if (!latest.reviewed.grantPresent) { link = undefined; tell('There is no link to revoke.'); return; }
-    if (!await ask(opener, 'Revoke all access?', `Stop future access through the current link at shared revision ${latest.reviewed.identity.revision}. People may retain any content already downloaded. The original remains unchanged.`, 'Revoke access')) return;
+    if (!await ask(opener, 'Revoke all access?', `Stop future access through the selected link (epoch ${latest.reviewed.identity.epoch}). Any edits accepted before revocation remain in the working copy and its history. People may retain content already downloaded. The original remains unchanged.`, 'Revoke access')) return;
     // Never offer an old capability after an unknown mutation.
     link = undefined;
     const result = await revokeOwnedLiveShare(deps.account, latest.reviewed, life.signal, active); ensure();
@@ -197,14 +203,14 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     else shareResult(result, selectedRole());
   });
   const reissue = button('Reissue / change permission', async opener => {
-    const latest = await inspect(), permission = selectedRole();
-    if (!await ask(opener, 'Replace Live Share link?', `Reissue revision ${latest.reviewed.identity.revision} with a fresh encryption key and ${permission === 'edit' ? 'Edit' : 'View'} link for 24 hours. An active link will first be revoked for everyone. If issuing the new link fails, there may be no active link. The copied content and original binding are preserved.`, 'Reissue link')) return;
+    const latest = await inspectGrant(), permission = selectedRole();
+    if (!await ask(opener, 'Replace Live Share link?', `Replace the selected link (epoch ${latest.reviewed.identity.epoch}) with a fresh encryption key and ${permission === 'edit' ? 'Edit' : 'View'} link for 24 hours. An active link will first be revoked for everyone; the replacement uses the latest accepted closed revision. If issuing the new link fails, there may be no active link. The working copy and original binding are preserved.`, 'Reissue link')) return;
     link = undefined;
     // The Worker deliberately permits reissue only after revoke/expiry. Do
     // not broaden that policy; these are two explicit reviewed CAS actions.
-    let reviewed = latest.reviewed, revoked = false;
+    let reviewed: ReviewedLiveRevision, revoked = false;
     if (latest.role !== null) {
-      const result = await revokeOwnedLiveShare(deps.account, reviewed, life.signal, active); ensure();
+      const result = await revokeOwnedLiveShare(deps.account, latest.reviewed, life.signal, active); ensure();
       if (result.kind !== 'revoked') {
         tell('Could not confirm revocation. No new link was issued; check the shared state first.'); return;
       }
@@ -214,6 +220,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
       if (reviewed.grantPresent || reviewed.originalId !== deps.originalId) {
         tell('Old link revoked. The shared state changed; review it before reissuing.'); return;
       }
+    } else {
+      reviewed = await readOwnedLiveRevision(deps.account, latest.reviewed.identity); ensure();
+      if (reviewed.originalId !== deps.originalId) throw new Error('Changed original binding');
     }
     const result = await reissueOwnedLiveShare(deps.account, reviewed, '/editor.html', permission, now() + DAY_MS, life.signal, active); ensure();
     if (revoked && result.kind !== 'shared') { tell('Old link revoked. New link not confirmed; check the shared state before trying again.'); return; }
