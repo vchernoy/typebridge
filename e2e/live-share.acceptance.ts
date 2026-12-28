@@ -21,17 +21,46 @@ const boot = (page: Page) => page.locator('#live-boot-message');
 const welcomeStorage = { cookies: [], origins: [{ origin: ORIGIN, localStorage: [{ name: 'typebridge.welcomeSeen.v1', value: '1' }] }] };
 
 type Capability = { href: string; id: string; epoch: string; token: string; key: string };
-type Observation = { url: string; method: string; body: string; headers: Promise<Record<string, string>> };
+type HeaderRead = { ok: true; value: Record<string, string> } | { ok: false };
+type Observation = { url: string; method: string; body: string; headers: Promise<HeaderRead> };
 function observe(context: BrowserContext) {
   const requests: Observation[] = [];
   context.on('request', (req: Request) => {
     // Keep only in this test process, never print, attach a HAR, or upload a trace.
-    requests.push({ url: req.url(), method: req.method(), body: req.postData() ?? '', headers: req.allHeaders() });
-    // The test awaits this promise before closing the context. Avoid an unhandled
-    // rejection in a failed/aborted test while Playwright is closing a context.
-    void requests.at(-1)!.headers.catch(() => undefined);
+    // Start the complete-header read immediately. Retain any failure as a
+    // distinct result rather than treating missing headers as an empty object
+    // or letting an unhandled rejection expose the raw Playwright call log.
+    const headers: Promise<HeaderRead> = req.allHeaders().then(value => ({ ok: true, value }), () => ({ ok: false }));
+    requests.push({ url: req.url(), method: req.method(), body: req.postData() ?? '', headers });
   });
   return requests;
+}
+async function auditedHeaders(item: Observation): Promise<Record<string, string>> {
+  const result = await item.headers;
+  if (!result.ok) throw new Error('Cannot complete network containment audit: observed request headers unavailable.');
+  return result.value;
+}
+async function drainHeaders(items: Observation[]): Promise<void> {
+  // The list may grow while pending requests settle. Account for every item
+  // observed during the drain, not only a snapshot of the initial array.
+  let done = 0;
+  while (done < items.length) {
+    const batch = items.slice(done);
+    await Promise.all(batch.map(auditedHeaders));
+    done += batch.length;
+  }
+}
+async function leaveAuditedOwnerWindow(page: Page, items: Observation[]): Promise<void> {
+  // End the live document's real page lifetime first, while keeping the
+  // Playwright Page/Request channels alive. about:blank is a local navigation,
+  // not an ordinary account/editor boot or a request to another origin.
+  await page.goto('about:blank', { waitUntil: 'load' });
+  // Chromium's raw-header read races page closure. A final polling request
+  // observed as the document was leaving must settle *before* closing the tab.
+  // This fails closed if any complete-header read failed, and the final audit
+  // still uses the same retained observations.
+  await drainHeaders(items);
+  await page.close();
 }
 function heads(items: Observation[], id: string) {
   return items.filter(r => r.method === 'GET' && new URL(r.url).pathname === '/api/v1/live/' + id).length;
@@ -201,20 +230,25 @@ async function probeDenied(page: Page, grant: Capability, original: string) {
 
 async function audit(items: Observation[], capabilities: Capability[], recipient = false) {
   const secrets = capabilities.flatMap(c => [c.token, c.key]);
-  let usedGrant = false, ok = true;
+  let usedGrant = false;
+  const violations = new Set<string>();
   for (const item of items) {
     const url = new URL(item.url);
-    const header = await item.headers;
-    if (url.origin !== ORIGIN) ok = false;
+    const header = await auditedHeaders(item);
+    if (url.origin !== ORIGIN) violations.add('unexpected network origin');
     const nonAuth = Object.entries(header).filter(([name]) => name.toLowerCase() !== 'authorization');
-    if (secrets.some(secret => (url.pathname + url.search + item.body + JSON.stringify(nonAuth)).includes(secret))) ok = false;
-    if (['VERSION-ONE', 'VERSION-TWO', 'VERSION-THREE', 'PRIVATE-CONFLICT', TITLE].some(marker => item.body.includes(marker))) ok = false;
+    if (secrets.some(secret => (url.pathname + url.search + item.body + JSON.stringify(nonAuth)).includes(secret))) violations.add('capability outside its authorization header');
+    if (['VERSION-ONE', 'VERSION-TWO', 'VERSION-THREE', 'PRIVATE-CONFLICT', TITLE].some(marker => item.body.includes(marker))) violations.add('document plaintext in network body');
     if (header.authorization?.startsWith('Live ')) {
       usedGrant = true;
-      if (!url.pathname.startsWith('/api/v1/live/') || !capabilities.some(c => header.authorization === 'Live ' + c.token) || header.referer) ok = false;
-    } else if (recipient && url.pathname.startsWith('/api/v1/')) ok = false;
+      if (!url.pathname.startsWith('/api/v1/live/')) violations.add('grant sent to an unrelated path');
+      if (!capabilities.some(c => header.authorization === 'Live ' + c.token)) violations.add('unknown grant authorization');
+      if (header.referer) violations.add('grant request includes a referrer');
+    } else if (recipient && url.pathname.startsWith('/api/v1/')) violations.add('recipient API request lacks the scoped grant');
   }
-  expect(ok, 'all observed network URLs, headers and bodies contained no unexpected origin, plaintext or capability').toBe(true);
+  // Print only the invariant categories on failure, never observed URLs,
+  // headers, plaintext or capability values.
+  expect([...violations], 'network containment violations').toEqual([]);
   if (recipient) expect(usedGrant, 'actual recipient requests used the grant authorization header').toBe(true);
 }
 
@@ -379,7 +413,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
       };
     }), LOCAL);
     expect(recoveryHasHistory, 'ordinary recovery copy retains the local Undo history').toBe(true);
-    await working.close();
+    await leaveAuditedOwnerWindow(working, ownerRequests);
     await visibleWindows(owner, edit, view);
 
     // Private original stayed independent. Read it through its account UI,

@@ -103,7 +103,11 @@ recovery before adopting the latest revision, original isolation, retained
 history, explicit Save Back, revocation in existing windows, old-link denial,
 fresh View-only reissue, malicious View writes/owner-route probes and
 scrubbed-link reload. It observes actual browser requests and disposable
-storage, not intercepted test API responses. The quality job also asserts
+storage, not intercepted test API responses. The owner working document
+leaves through a real page navigation; complete request headers are drained
+before closing its popup so Playwright cannot dispose a still-pending
+header read. Missing headers fail the audit; diagnostics contain only
+invariant categories, no capability values. The quality job also asserts
 the real production-build gate is still literal null and that no preview
 fixture token route/fixture email was emitted into its JavaScript assets.
 
