@@ -13,9 +13,9 @@ import type { Workspace } from './workspace';
 
 export type LiveMode = 'view' | 'edit';
 export type LiveSnapshot = { identity: LiveIdentity; role: LiveMode; content: AccountDocumentContent };
-export type LiveRead = { kind: 'snapshot'; snapshot: LiveSnapshot } | { kind: 'denied' } | { kind: 'unavailable' };
+export type LiveRead = { kind: 'snapshot'; snapshot: LiveSnapshot } | { kind: 'denied' } | { kind: 'unavailable'; retryAfterMs?: number };
 export type LiveWriteContext = 'manual' | 'auto';
-export type LiveCommit = { kind: 'saved'; identity: LiveIdentity } | { kind: 'conflict' } | { kind: 'revision-limit' } | { kind: 'denied' } | { kind: 'unavailable' };
+export type LiveCommit = { kind: 'saved'; identity: LiveIdentity } | { kind: 'conflict' } | { kind: 'revision-limit' } | { kind: 'denied' } | { kind: 'unavailable'; retryAfterMs?: number };
 
 /** Transport must authenticate and validate ciphertext/AAD. No capability or key in this session. */
 export interface LiveDocumentStore {
@@ -83,6 +83,7 @@ export function createLiveEditorSurface(deps: {
 type OrdinarySaver = { persist(): Promise<SaveResult>; inFlight(): Promise<SaveResult> | undefined };
 export type LiveSessionStatus = 'synced' | 'local-unsent' | 'remote-pending' | 'history-recovery' | 'conflict' | 'unavailable' | 'denied' | 'paused' | 'auto-paused' | 'revision-limit';
 export const LIVE_POLL_MS = 2_000;
+export const LIVE_RATE_BACKOFF_MS = 60_000;
 /** Extra coalescing after the ordinary Saver's local debounce. */
 export const LIVE_AUTOPUBLISH_MS = 400;
 export const LIVE_AUTO_MAX_FAILURES = 4;
@@ -122,8 +123,9 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   let closed = false, denied = false, reconcileBeforeSave = false, limitObserved = false;
   let pollController: AbortController | undefined, writeController: AbortController | undefined, recovering = false;
   let timer: ReturnType<typeof setTimeout> | undefined, polling = false;
+  let pollFailures = 0, pollNotBefore = 0;
   let autoTimer: ReturnType<typeof setTimeout> | undefined, autoPending = false;
-  let autoIntent: AccountDocumentContent | undefined, autoFailures = 0, retryNotBefore = 0;
+  let autoIntent: AccountDocumentContent | undefined, autoFailures = 0, retryNotBefore = 0, rateWriteNotBefore = 0;
   const represented = () => !closed && workspace.documentId() === localId && workspace.sessionGeneration() === generation;
   const permitted = () => represented() && deps.allowed() && !deps.editor.snapshot().private && !denied;
   const atCap = () => limitObserved || base.identity.revision >= LIVE_REVISION_MAX || (pending?.identity.revision ?? 0) >= LIVE_REVISION_MAX;
@@ -148,12 +150,12 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
 
   function cancelAuto(): void { clearTimeout(autoTimer); autoTimer = undefined; }
   function clearAutoIntent(): void { autoPending = false; autoIntent = undefined; autoFailures = 0; retryNotBefore = 0; cancelAuto(); }
-  function autoFailed(intent: AccountDocumentContent): void {
+  function autoFailed(intent: AccountDocumentContent, retryAfterMs = 0): void {
     // An older in-flight automatic attempt must not burn the budget for a
     // distinct newly persisted edit. It still requires authoritative reread.
     if (!autoIntent || !sameContent(autoIntent, intent)) return;
     autoFailures++;
-    retryNotBefore = Date.now() + LIVE_AUTO_BACKOFF_MS * 2 ** Math.min(autoFailures - 1, LIVE_AUTO_MAX_FAILURES - 1);
+    retryNotBefore = Date.now() + Math.max(retryAfterMs, LIVE_AUTO_BACKOFF_MS * 2 ** Math.min(autoFailures - 1, LIVE_AUTO_MAX_FAILURES - 1));
   }
   const localStatus = (): LiveSessionStatus => !remoteDirty() ? 'synced'
     : autoPending && autoFailures >= LIVE_AUTO_MAX_FAILURES ? 'auto-paused' : 'local-unsent';
@@ -172,7 +174,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
       // Only the normal save path can issue CAS. No separate writer and no
       // retry loop around an ambiguous or conflicting network response.
       void save('auto');
-    }, Math.max(LIVE_AUTOPUBLISH_MS, retryNotBefore - Date.now()));
+    }, Math.max(LIVE_AUTOPUBLISH_MS, Math.max(retryNotBefore, rateWriteNotBefore) - Date.now()));
   }
 
   /** Invoked by the ordinary Saver only after a successful local commit and
@@ -220,23 +222,31 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     base = snapshotCopy(snapshot); pending = undefined; reconcileBeforeSave = false; clearAutoIntent(); updateAccess(); tell('synced');
   }
 
-  async function poll(): Promise<void> {
-    if (!permitted() || !deps.visible() || pollController || writeController || recovering || busy()) return;
+  function pollFailed(retryAfterMs = 0): void {
+    pollFailures = Math.min(pollFailures + 1, 5);
+    // 4, 8, 16, 32, 60 seconds after repeated 429/5xx/network errors.
+    // Avoid synchronized retry spikes; no jitter needed on the healthy path.
+    pollNotBefore = Date.now() + Math.max(retryAfterMs, Math.min(60_000, LIVE_POLL_MS * 2 ** pollFailures)) + Math.floor(Math.random() * 500);
+  }
+  async function poll(respectBackoff = false): Promise<void> {
+    if ((respectBackoff && Date.now() < pollNotBefore) || !permitted() || !deps.visible() || pollController || writeController || recovering || busy()) return;
     const controller = new AbortController(); pollController = controller;
     const started = command();
     try {
       const result = await deps.store.read(controller.signal);
       if (controller.signal.aborted || !permitted() || !deps.visible() || !samePane(started)) return;
       if (result.kind === 'denied') { rejectAccess(); return; }
-      if (result.kind === 'unavailable') { tell('unavailable'); return; }
+      if (result.kind === 'unavailable') { pollFailed(result.retryAfterMs); tell('unavailable'); return; }
+      pollFailures = 0; pollNotBefore = 0;
       consider(result.snapshot, started);
-    } catch { if (!controller.signal.aborted && permitted() && samePane(started)) tell('unavailable'); }
+    } catch { if (!controller.signal.aborted && permitted() && samePane(started)) { pollFailed(); tell('unavailable'); } }
     finally { if (pollController === controller) pollController = undefined; scheduleAuto(); }
   }
 
   /** Host calls AFTER normal save lifecycle settles (never within its own promise), or explicit Save. Local preservation always
    * precedes remote upload. Conflicts/unknown ACK require an authoritative poll first. */
   async function save(context: LiveWriteContext = 'manual'): Promise<boolean> {
+    if (context === 'auto' && Date.now() < rateWriteNotBefore) return false;
     if (atCap()) { if (permitted()) tell('revision-limit'); return false; }
     if (!writable() || !deps.visible() || writeController || recovering || deps.editor.composing()) return false;
     if (pending || reconcileBeforeSave) { tell('conflict'); return false; }
@@ -254,7 +264,8 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
       reconcileBeforeSave = true;
       attempted = frozen;
       const response = await deps.store.commit(expected, frozen, controller.signal, context);
-      if (context === 'auto' && response.kind !== 'saved' && response.kind !== 'denied' && response.kind !== 'revision-limit') { autoFailed(frozen); attempted = undefined; }
+      if (response.kind === 'unavailable' && response.retryAfterMs) rateWriteNotBefore = Date.now() + response.retryAfterMs;
+      if (context === 'auto' && response.kind !== 'saved' && response.kind !== 'denied' && response.kind !== 'revision-limit') { autoFailed(frozen, response.kind === 'unavailable' ? response.retryAfterMs : undefined); attempted = undefined; }
       if (!writable() || !deps.visible() || controller.signal.aborted || !samePane(started) || !sameHead(base.identity, expected)) return false;
       if (response.kind === 'denied') { rejectAccess(); return false; }
       if (response.kind === 'revision-limit') { limitObserved = true; clearAutoIntent(); updateAccess(); tell('revision-limit'); return false; }
@@ -303,7 +314,10 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
 
   function tick() {
     if (!polling || !represented()) return;
-    void poll().finally(() => { if (polling && represented()) timer = setTimeout(tick, LIVE_POLL_MS); });
+    if (Date.now() < pollNotBefore) {
+      timer = setTimeout(tick, pollNotBefore - Date.now()); return;
+    }
+    void poll(true).finally(() => { if (polling && represented()) timer = setTimeout(tick, Math.max(LIVE_POLL_MS, pollNotBefore - Date.now())); });
   }
   updateAccess();
   return {
@@ -318,7 +332,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
       if (!represented() || (next === 'edit' && !writableHost)) return false;
       if (mode === next) return true;
       mode = next; cancelAuto(); pollController?.abort(); writeController?.abort(); updateAccess();
-      if (mode === 'edit' && permitted() && deps.visible()) void poll();
+      if (mode === 'edit' && permitted() && deps.visible()) void poll(true);
       return true;
     },
     visibilityChanged(): void {
@@ -326,7 +340,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
       if (!writable() || !deps.visible()) { cancelAuto(); writeController?.abort(); }
       if (!permitted()) tell('paused');
       updateAccess();
-      if (permitted() && deps.visible()) void poll();
+      if (permitted() && deps.visible()) void poll(true);
     },
     start(): void { if (!polling && represented()) { polling = true; tick(); } },
     close(): void { if (closed) return; closed = true; polling = false; clearTimeout(timer); clearAutoIntent(); pollController?.abort(); writeController?.abort(); deps.store.dispose?.(); },

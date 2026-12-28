@@ -152,7 +152,7 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
     const result = await ctx.store.content(doc, ctx.authority, expected, ctx.now);
     return result ? ctx.reply(200, { head: publicHead(result.row, owner !== null, ctx.now()), content: JSON.parse(decoder.decode(result.bytes)) as unknown }) : conflict();
   }
-  if (url.search !== '') return fail(400, 'bad_query'); // no credentials, ciphertext or grants in URLs
+  if (url.search !== '' && !(owner !== null && operation === undefined && method === 'GET' && url.search === '?poll=1')) return fail(400, 'bad_query'); // no credentials, ciphertext or grants in URLs
   if (operation === undefined && method === 'GET') {
     const row = await head();
     return row ? replyHead(200, row) : hidden();

@@ -16,6 +16,9 @@ export interface Env {
   BLOBS: R2Like;
   UPLOAD_LIMITER?: RateLimitBinding;
   READ_LIMITER?: RateLimitBinding;
+  /** Disabled local/proposed lightweight guest head lane: intended 240 per
+   * 60 seconds. Not present in deployed wrangler.toml; fallback is 120 reads. */
+  LIVE_HEAD_LIMITER?: RateLimitBinding;
   /** Account requests per signed-in user (#448); without it they are not limited. */
   ACCOUNT_LIMITER?: RateLimitBinding;
   ALLOWED_ORIGIN?: string;
@@ -57,7 +60,7 @@ const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(le
 function limiter(env: Env): Limiter {
   return {
     async allow(kind, key) {
-      const binding = { upload: env.UPLOAD_LIMITER, read: env.READ_LIMITER, account: env.ACCOUNT_LIMITER }[kind];
+      const binding = { upload: env.UPLOAD_LIMITER, read: env.READ_LIMITER, account: env.ACCOUNT_LIMITER, 'live-head': env.LIVE_HEAD_LIMITER ?? env.READ_LIMITER }[kind];
       return binding ? (await binding.limit({ key })).success : true;
     },
   };

@@ -9,7 +9,7 @@ import { readConfirmedOriginal, readOwnedLiveRevision, type ConfirmedOriginal, t
 import { LIVE_REVISION_MAX, liveRecord, parseLiveContent, parseLiveEnvelope, parseLiveIdentity, sameLiveCopy, sameLiveIdentity, type LiveIdentity } from './live-share-protocol';
 import { parseActiveLiveHead } from './live-share-transport';
 import type { AccountDocumentContent } from './documents';
-import type { LiveDocumentStore, LiveCommit, LiveMode, LiveRead, LiveWriteContext } from '../view/live-document-session';
+import { LIVE_RATE_BACKOFF_MS, type LiveDocumentStore, type LiveCommit, type LiveMode, type LiveRead, type LiveWriteContext, type LiveSnapshot } from '../view/live-document-session';
 import { unlockStamp } from './unlock-identity';
 import type { OwnerLaunchDescriptor } from '../view/live-owner-descriptor';
 import type { Unlocked } from './session';
@@ -147,7 +147,7 @@ export type LiveOwnerAccount = OwnerAccount & Pick<Account, 'onChange'>;
 export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIdentity, binding?: OwnerLaunchDescriptor, guard: AccountDispatchGuard = () => true): LiveDocumentStore {
   const pinned = { ...pin }, openingUnlock = binding ? unlockStamp(account.unlocked) : undefined;
   const selected = binding && { ...binding, identity: { ...binding.identity } };
-  let cached: { identity: LiveIdentity; key: CryptoKey; stamp: NonNullable<ReturnType<typeof unlockStamp>>; originalId: string } | undefined, sequence = 0, disposed = false, bindingEnded = false;
+  let cached: { identity: LiveIdentity; key: CryptoKey; stamp: NonNullable<ReturnType<typeof unlockStamp>>; originalId: string; snapshot?: LiveSnapshot; wrapped?: string; grantRole?: LiveMode; expiresAt?: unknown; size?: unknown } | undefined, sequence = 0, disposed = false, bindingEnded = false;
   const bindingActive = () => {
     const valid = !disposed && !bindingEnded && guard() && (!selected || (!!openingUnlock && unlockStamp(account.unlocked) === openingUnlock &&
       openingUnlock.keyId === selected.keyId && sameLiveCopy(pinned, selected.identity)));
@@ -174,13 +174,20 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
     const sameUnlock = () => unlockStamp(account.unlocked) === stamp;
     try {
       if (signal.aborted) return { kind: 'unavailable' };
-      const inspected = await account.client.liveOwnerHead(pinned.id, signal, () => currentRequest() && sameUnlock()), latest = parseActiveLiveHead(inspected);
+      const inspected = await account.client.liveOwnerHead(pinned.id, signal, () => currentRequest() && sameUnlock(), true), latest = parseActiveLiveHead(inspected);
       if (!currentRequest()) return { kind: 'unavailable' };
       if (!latest || !sameLiveCopy(pinned, latest.identity) || !atLeast(latest.identity) ||
           (selected && liveRecord(inspected)?.originalId !== selected.originalId)) return denied();
       if (cached && (latest.identity.revision < cached.identity.revision ||
           (latest.identity.revision === cached.identity.revision && !sameLiveIdentity(latest.identity, cached.identity)))) return denied();
       if (!sameUnlock()) return denied();
+      const inspectedWrap = parseLiveEnvelope(liveRecord(inspected)?.wrappedKey);
+      const inspectedOriginal = liveRecord(inspected)?.originalId;
+      if (cached?.snapshot && cached.stamp === stamp && sameLiveIdentity(latest.identity, cached.snapshot.identity) &&
+          inspectedOriginal === cached.originalId && inspectedWrap && JSON.stringify(inspectedWrap) === cached.wrapped &&
+          latest.role === cached.grantRole && liveRecord(inspected)?.expiresAt === cached.expiresAt && liveRecord(inspected)?.size === cached.size)
+        return { kind: 'snapshot', snapshot: { ...cached.snapshot, identity: { ...cached.snapshot.identity }, content: { ...cached.snapshot.content } } };
+      if (cached) cached.snapshot = undefined;
       const reply = liveRecord(await account.client.liveOwnerContent(pinned.id, latest.identity, signal, () => currentRequest() && sameUnlock()));
       const current = parseActiveLiveHead(reply?.head), metadata = liveRecord(reply?.head), envelope = parseLiveEnvelope(reply?.content);
       const wrapped = parseLiveEnvelope(metadata?.wrappedKey);
@@ -195,9 +202,10 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
       const content = parseLiveContent(await openLiveDocument(key, current.identity, envelope));
       if (!currentRequest()) return { kind: 'unavailable' };
       if (!content || !sameUnlock()) return denied();
-      cached = { identity: current.identity, key, stamp, originalId: metadata.originalId };
-      return { kind: 'snapshot', snapshot: { identity: current.identity, role: 'edit', content } };
-    } catch (e) { return currentRequest() && deniedError(e) ? denied() : { kind: 'unavailable' }; }
+      const snapshot: LiveSnapshot = { identity: current.identity, role: 'edit', content };
+      cached = { identity: current.identity, key, stamp, originalId: metadata.originalId, snapshot, wrapped: JSON.stringify(wrapped), grantRole: current.role, expiresAt: metadata.expiresAt, size: metadata.size };
+      return { kind: 'snapshot', snapshot: { ...snapshot, identity: { ...snapshot.identity }, content: { ...snapshot.content } } };
+    } catch (e) { return currentRequest() && deniedError(e) ? denied() : { kind: 'unavailable', ...(e instanceof AccountError && e.status === 429 ? { retryAfterMs: LIVE_RATE_BACKOFF_MS } : {}) }; }
   }
   async function commit(base: LiveIdentity, value: AccountDocumentContent, signal: AbortSignal, context: LiveWriteContext = 'manual'): Promise<LiveCommit> {
     const seq = ++sequence, currentRequest = () => !disposed && seq === sequence && !signal.aborted && bindingActive();
@@ -215,6 +223,7 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
       const next = { ...copy, revision: copy.revision + 1, commitId: newLiveId() };
       const envelope = await sealLiveDocument(cached.key, next, content);
       if (!currentRequest() || !parseLiveEnvelope(envelope) || !sameUnlock()) return { kind: 'unavailable' };
+      cached.snapshot = undefined; // reconcile a possibly committed write via exact content
       const response = await account.client.liveOwnerPut(pinned.id, { ...copy, nextCommitId: next.commitId, content: envelope }, signal, () => currentRequest() && sameUnlock());
       const ack = parseActiveLiveHead(response), metadata = liveRecord(response);
       if (!currentRequest()) return { kind: 'unavailable' };
@@ -229,7 +238,7 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
       return { kind: 'saved', identity: next };
     } catch (e) {
       if (e instanceof AccountError && e.code === 'locked_before_dispatch') return { kind: 'denied' };
-      return !currentRequest() ? { kind: 'unavailable' } : deniedError(e) ? denied() : e instanceof AccountError && e.code === 'revision_limit' ? { kind: 'revision-limit' } : conflictError(e) ? { kind: 'conflict' } : { kind: 'unavailable' };
+      return !currentRequest() ? { kind: 'unavailable' } : deniedError(e) ? denied() : e instanceof AccountError && e.code === 'revision_limit' ? { kind: 'revision-limit' } : conflictError(e) ? { kind: 'conflict' } : { kind: 'unavailable', ...(e instanceof AccountError && e.status === 429 ? { retryAfterMs: LIVE_RATE_BACKOFF_MS } : {}) };
     }
   }
   return { read, commit, dispose: () => { disposed = true; cached = undefined; sequence++; unsubscribe(); } };

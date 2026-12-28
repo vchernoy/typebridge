@@ -371,3 +371,106 @@ existing writable window keeps its ordinary local recovery copy and
 read-only final state. The owner does not advertise copying/reissuing an
 Edit link at cap; an ambiguous continuation directs them to refresh
 discovery rather than retrying blind.
+
+### Polling and request budget (disabled)
+
+Prior polls fetched fresh head metadata, followed by exact ciphertext from R2
+with D1 head checks before and after. At the healthy two-second target, one
+unchanged visible window therefore made 60 requests, 90 D1 head reads and
+30 object reads/minute, regardless of document size. Six windows would make
+360/540/180 respectively (up to 720 MiB of sealed object bytes/minute at the
+4 MiB object cap, plus JSON overhead). This prototype now reuses only a
+previously decrypted in-memory snapshot when a fresh authenticated,
+no-store metadata GET identifies the same revision, generation, commit
+and epoch, grant role, expiry and size (owner additionally checks original
+binding, wrapped key and current unlock stamp). A first read, new head,
+changed metadata, or write with potentially ambiguous acknowledgement
+requires exact ciphertext retrieval/decryption. Revocation/expiry still
+requires a successful authenticated head and is never inferred from cached
+data. Cache references are discarded on denial, owner lock, disable or
+dispose; ordinary edit/recovery content already downloaded remains local.
+This relies on immutable committed object identities; it cannot detect
+out-of-band same-identity object corruption on every unchanged poll.
+External identical restore fencing and periodic integrity/operational checks
+remain separate gates.
+
+Local actual Worker handler + SQLite D1 + R2 instrumentation exercised eight
+independent stores (two authenticated owner, six guest, same grant), 30
+unchanged checks each: **240 requests / 240 D1 head reads / zero R2 gets**,
+less than 168,000 total response-body bytes for the synthetic minute. One
+initial or changed-head burst for all eight: 16 requests / 24 D1 head reads /
+8 R2 reads (up to 32 MiB sealed ciphertext). The pinned actual
+Workerd/Miniflare harness also checks that all eight stores issue 240 metadata
+GETs and zero content GETs after warmup. These are operation counts, not
+production edge throughput or browser rendering latency. Continuous six
+window usage for an hour implies 10,800 healthy metadata requests and head
+reads, before mutations and changed documents; a whole day implies 259,200.
+The 2-second interval is a healthy-network target, not a service guarantee.
+It is a polling cadence, not a remote publication promise: ordinary local
+autosave waits 300ms after edits, then live autopublish coalesces a further
+400ms. Continuous keystrokes can defer publication until a typing pause;
+separated edits every second can attempt about 60 PUTs/minute per window.
+The existing guest upload cap is 10/minute across one grant and IP (owner
+publish independently 10/minute across one account), so even one such
+editor can hit the cap and six concurrent guest editors must share it.
+After a 429, automatic publishing pauses at least 60s; normal local
+persistence and Undo/Redo keep subsequent edits, and the resumed attempt
+publishes the latest eligible coalesced state only after reconciliation.
+The status explicitly reports rate limiting and unsent local edits; no
+one gets a promise of instantaneous or 2-second outbound visibility.
+
+No deployed binding, paid infrastructure, deployment or configuration changes.
+The optional source-only `LIVE_HEAD_LIMITER` is intended to be configured at
+240 lightweight guest metadata requests per 60 seconds in a separate local/
+pre-release environment. If absent, it falls back to the existing 120/minute
+READ_LIMITER. It is intentionally omitted from production wrangler.toml; a
+reviewed configuration is required before a six-guest rollout. Existing
+configured rate limit bindings (120 reads, 10 uploads, 60 account
+operations per 60-second period) use distinct live-only keys:
+- Guest lightweight metadata (intended 240/minute) and ciphertext read
+  (120/minute) lanes, each bounded per IP and per SHA-256 capability hash (one unique active token per share epoch). Other
+  guest requests use their own bounded read/upload lane. No raw token is a
+  rate key, and invalid arbitrary tokens cannot exhaust a known valid
+  grant's rate lane simply by knowing its document ID.
+- Owner passive metadata and ciphertext read lanes per authenticated
+  account; publish separate (10/minute), metadata-only explicit inspection,
+  controls and revoke each separate (60/minute). Poll or publish saturation
+  cannot exhaust the owner's revoke lane or its metadata-only confirmation.
+  Ordinary account/short-link keys are unchanged.
+- A synthetic minute-limiter test uses the proposed 240 head budget and
+  existing other limits: two owner and six guest windows on one grant/IP
+  perform 30 head checks each; eight changed-head fetches use separate
+  content lanes. Six guests consume 180 of 240, leaving 60 requests of
+  margin. Eight guest windows exactly exhaust the proposed head lane; the
+  241st request is rejected even from another IP. Without the dedicated
+  binding, the fallback 120 limit supports only four guest head windows
+  at this target. Ciphertext reads and uploads deliberately retain smaller
+  budgets. Six guests continuously fetching a changed head every 2 seconds
+  would request 180 ciphertext reads/minute; only 120 fit, so high churn
+  backs off. This is explicit, not a production fanout promise. Rate limits are edge-local/approximate with
+  these bindings, not globally atomic; distributed invalid-token traffic,
+  request cardinality and account-wide aggregate costs need an operational
+  design before enabling. No live rate enforcement is guaranteed if bindings
+  are absent in a local test environment.
+
+429 includes Retry-After: 60; automatic client polling waits at least a
+minute before retry (other unavailable failures 4/8/16/32/60 seconds plus
+small jitter), and automatic publication honors the same minute cooldown
+even when subsequent local edits arrive. Recovery and explicit user
+actions remain conservative, preserving unsent content; a failed or
+unknown write never becomes silently acknowledged, and access is never
+assumed from an unavailable head. Successful authenticated reads restore
+normal polling. Disabled release decision options are to keep this cap
+and dynamically slow larger groups, provision separately scoped read
+capacity with a global abuse/budget fence, or evaluate shared connection/
+push mechanisms before claiming arbitrary visible-window support. No
+production service-wide quota, edge-wide fairness or cost promise is made.
+
+Existing orphan-claim sweep runs opportunistically after upload/replacement;
+the deployed scheduled Worker currently sweeps only ordinary short links,
+preview images and account objects, not live objects. Before enabling,
+bound a dedicated live sweep against the scheduled invocation query
+budget and address durable abandoned fences (do not drop unsettled fences
+until writer quiescence is proven), plus an explicit user-approved
+archive/deletion and storage-quota policy. No cleanup scheduling or
+production data retention behavior changes in this rate-budget slice.

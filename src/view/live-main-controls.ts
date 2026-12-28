@@ -7,7 +7,7 @@ const STATUS: Record<LiveSessionStatus, string> = {
   'remote-pending': 'A newer shared revision is waiting.',
   'history-recovery': 'New revision available. Keep a local copy to preserve Undo/Redo before loading it.',
   conflict: 'A newer shared revision exists or a prior write needs reconciliation. Your text is kept.',
-  unavailable: 'Shared service unavailable or write acknowledgement unknown. Your text is kept; wait for reconciliation before retrying.',
+  unavailable: 'Shared service unavailable, rate limited, or write acknowledgement unknown. Your text is kept; automatic sync backs off and reconciles before retrying.',
   denied: 'Shared access ended. Your downloaded text is kept; publishing is disabled. Previously sent edits may already have been saved.',
   paused: 'Shared sync paused. Your text is kept.',
   'auto-paused': 'Automatic publishing paused after repeated failures. Your local text is kept. Use Publish now to retry.',

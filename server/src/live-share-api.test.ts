@@ -517,7 +517,52 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect((await f.request(a.path, 'GET', a.auth, undefined, { 'CF-Connecting-IP': '192.0.2.1' })).status).toBe(429);
     expect((await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() }, { 'CF-Connecting-IP': '192.0.2.1' })).status).toBe(429);
     expect((await f.request(a.path, 'GET', f.owner)).status).toBe(429);
-    expect(seen).toEqual([['read', '192.0.2.1'], ['upload', '192.0.2.1'], ['account', 'user_a']]);
+    expect(seen).toEqual([['live-head', 'live-guest-ip:head:192.0.2.1'], ['upload', 'live-guest-ip:other:192.0.2.1'], ['account', 'live-owner:inspect:user_a']]);
+  });
+
+  test('per-minute live lanes isolate owner inspection/revoke and bound one grant across IPs', async () => {
+    const f = await fixture(), a = await f.create('edit', undefined, INITIAL + 600_000);
+    const counters = new Map<string, number>(), limits = { read: 120, upload: 10, account: 60, 'live-head': 240 };
+    f.deps.limiter = { allow: async (kind, key) => {
+      const bucket = kind + ':' + key;
+      const n = (counters.get(bucket) ?? 0) + 1; counters.set(bucket, n);
+      expect(key).not.toContain(a.token);
+      return n <= limits[kind];
+    } };
+    // Two owner and six guest windows sharing the same IP and capability,
+    // sixty seconds at thirty head checks/window. Head and content lanes
+    // remain separate even for a simultaneous changed-head burst.
+    const ip = { 'CF-Connecting-IP': '192.0.2.1' };
+    for (let tick = 0; tick < 30; tick++) {
+      const heads = await Promise.all([
+        ...Array.from({ length: 2 }, () => f.request(a.path + '?poll=1', 'GET', f.owner)),
+        ...Array.from({ length: 6 }, () => f.request(a.path, 'GET', a.auth, undefined, ip)),
+      ]);
+      expect(heads.every(r => r.status === 200)).toBe(true);
+    }
+    const changed = await Promise.all([
+      ...Array.from({ length: 2 }, () => f.request(a.path + '/content?' + params(a.head), 'GET', f.owner)),
+      ...Array.from({ length: 6 }, () => f.request(a.path + '/content?' + params(a.head), 'GET', a.auth, undefined, ip)),
+    ]);
+    expect(changed.every(r => r.status === 200)).toBe(true);
+    // Six at 2s leaves sixty extra requests. Two more full windows fit,
+    // the 241st grant request is denied even across a different IP.
+    for (let i = 0; i < 60; i++) expect((await f.request(a.path, 'GET', a.auth, undefined, ip)).status).toBe(200);
+    expect((await f.request(a.path, 'GET', a.auth, undefined, { 'CF-Connecting-IP': '192.0.2.2' })).status).toBe(429);
+    expect((await f.request(a.path, 'GET', a.auth, undefined, ip)).status).toBe(429);
+    // A different IP/token cannot consume this grant's lane; an invalid token
+    // is answered as not found, not privileged metadata.
+    expect((await f.request(a.path, 'GET', 'Live ' + TOKEN(), undefined, { 'CF-Connecting-IP': '192.0.2.3' })).status).toBe(404);
+    for (let i = 0; i < 60; i++) expect((await f.request(a.path + '?poll=1', 'GET', f.owner)).status).toBe(200);
+    expect((await f.request(a.path + '?poll=1', 'GET', f.owner)).status).toBe(429);
+    expect((await f.request(a.path, 'GET', f.owner)).status).toBe(200);
+    for (let i = 0; i < 10; i++) expect((await f.request(a.path, 'PUT', f.owner, {})).status).toBe(400);
+    expect((await f.request(a.path, 'PUT', f.owner, {})).status).toBe(429);
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, scope(a.head, f.original.id))).status).toBe(200);
+    // Reset the simulated minute: reauthorization still denies the old grant.
+    counters.clear();
+    expect((await f.request(a.path, 'GET', a.auth, undefined, ip)).status).toBe(404);
+    expect((await f.request(a.path + '?poll=1', 'GET', a.auth, undefined, ip)).status).toBe(400);
   });
 
   test('cap continuation preserves final accepted head/history, requires revoked exact source, one fresh successor and no old grant reuse', async () => {

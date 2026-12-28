@@ -21,7 +21,7 @@ import { initializeLiveMirror } from './live-mirror-boot';
 import { createMainLiveSurface, editorHostTitle } from './live-main-surface';
 import { createOwnedLiveShare, revokeOwnedLiveShare } from '../account/live-share-owner';
 import { readConfirmedOriginal, readOwnedLiveRevision } from '../account/live-share-document';
-import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, LIVE_AUTOPUBLISH_MS, LIVE_AUTO_MAX_FAILURES, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
+import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, LIVE_RATE_BACKOFF_MS, LIVE_AUTOPUBLISH_MS, LIVE_AUTO_MAX_FAILURES, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
 
 vi.mock('../editor/indexeddb', async importOriginal => {
   const actual = await importOriginal<typeof import('../editor/indexeddb')>();
@@ -417,6 +417,24 @@ describe('ordinary live editor session seam (synthetic fields, actual Editor/Wor
     f.session.close();
   });
 
+  it('rate-limited automatic polling backs off a full minute, visibility events do not bypass the cooldown', async () => {
+    const f = setup('view');
+    f.read.mockResolvedValueOnce({ kind: 'unavailable', retryAfterMs: LIVE_RATE_BACKOFF_MS });
+    f.session.start(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.read).toHaveBeenCalledTimes(1);
+    expect(f.notify).toHaveBeenLastCalledWith('unavailable');
+    await vi.advanceTimersByTimeAsync(30_000);
+    f.local.visible = false; f.session.visibilityChanged();
+    f.local.visible = true; f.session.visibilityChanged();
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(f.read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(f.read).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
+    expect(f.read).toHaveBeenCalledTimes(3);
+    f.session.close();
+  });
+
   it('does not override ordinary ownership/read-only gate or a remote role downgrade', async () => {
     const f = setup();
     f.local.mayEdit = false;
@@ -624,6 +642,22 @@ describe('coalesced publication after ordinary Saver completion', () => {
     await vi.advanceTimersByTimeAsync(300 + LIVE_AUTOPUBLISH_MS);
     expect(f.commit).toHaveBeenCalledTimes(4);
     expect(f.commit.mock.calls.at(-1)?.[1].text).toBe('new deliberate edit');
+    f.session.close();
+  });
+
+  it('rate-limited auto writes retain the cooldown even if new local edits are persisted', async () => {
+    const f = setup('edit', initial, 'ordinary-local-draft', false, true);
+    f.commit.mockResolvedValueOnce({ kind: 'unavailable', retryAfterMs: LIVE_RATE_BACKOFF_MS });
+    f.type('first saved edit'); await vi.advanceTimersByTimeAsync(300 + LIVE_AUTOPUBLISH_MS);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    await f.session.poll();
+    f.type('second saved edit'); await vi.advanceTimersByTimeAsync(300 + LIVE_AUTOPUBLISH_MS);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIVE_RATE_BACKOFF_MS - 701);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.commit).toHaveBeenCalledTimes(2);
+    expect(f.commit.mock.calls.at(-1)?.[1].text).toBe('second saved edit');
     f.session.close();
   });
 

@@ -234,6 +234,8 @@ try {
   const clientKey=await globalThis.crypto.subtle.importKey('raw',clientGrant.key,{name:'AES-GCM',length:256},true,['encrypt','decrypt']);
   const href=await liveShareHref('/editor.html',clientHead,clientGrant.token,clientKey);
   eq(consumeLiveLink(new URL(href,origin),{replaceState(){}}).kind,'scrub_failed');
+  const pollingCounts={head:0,content:0};
+  const countPoll=request=>{if(request.method==='GET'){const path=new URL(request.url).pathname;if(path.endsWith('/content'))pollingCounts.content++;else if(path.endsWith('/'+clientDoc))pollingCounts.head++;}};
   const openClient=async()=>{
     let scrubbed=false;
     const location=new URL(href,origin);
@@ -248,6 +250,7 @@ try {
       eq(request.referrerPolicy,'no-referrer');
       eq(request.redirect,'error');
       eq(request.credentials,'omit');
+      countPoll(request);
       return mf.dispatchFetch(request.url,{...init,headers:{...Object.fromEntries(request.headers),Origin:origin}});
     });
   };
@@ -266,6 +269,7 @@ try {
   const unlocked={masterKey,keyId};
   const accountClient=new AccountClient(api,async()=>owner.slice(7),async(input,init)=>{
     const request=new globalThis.Request(input,init);
+    countPoll(request);
     return mf.dispatchFetch(request.url,{...init,headers:{...Object.fromEntries(request.headers),Origin:origin}});
   });
   const account={client:accountClient,unlocked,use:()=>unlocked,onChange:()=>()=>{}};
@@ -284,6 +288,16 @@ try {
   eq(ownerSaved.kind,'saved');
   eq((await clientB.read(clientSignal())).snapshot.content,ownerEdited);
   eq((await dispatch('/account/docs/'+originalId,'GET',owner)).revision,savedOriginal.revision);
+  const clientC=await openClient(),clientD=await openClient(),clientE=await openClient(),clientF=await openClient();
+  const pollStores=[clientA,clientB,clientC,clientD,clientE,clientF,boundView,boundEdit];
+  for(const store of pollStores)eq((await store.read(clientSignal())).snapshot.content,ownerEdited);
+  pollingCounts.head=0;pollingCounts.content=0;
+  for(let tick=0;tick<30;tick++){
+    const synced=await Promise.all(pollStores.map(store=>store.read(clientSignal())));
+    eq(synced.every(answer=>answer.kind==='snapshot'&&answer.snapshot.content.text===ownerEdited.text),true);
+  }
+  eq(pollingCounts,{head:240,content:0});
+  clientC.dispose();clientD.dispose();clientE.dispose();clientF.dispose();
   // Actual local Workerd race: one continuing guest write vs an owner
   // revocation scoped to the first epoch (several content commits old).
   const racing={...ownerSaved.identity,revision:ownerSaved.identity.revision+1,commitId:id()};

@@ -53,7 +53,7 @@ export interface Config {
 
 export interface Limiter {
   /** Resolves true when the request may proceed. */
-  allow(kind: 'upload' | 'read' | 'account', key: string): Promise<boolean>;
+  allow(kind: 'upload' | 'read' | 'account' | 'live-head', key: string): Promise<boolean>;
 }
 
 export interface Deps {
@@ -321,15 +321,36 @@ async function liveShare(deps: Deps, request: Request, url: URL, path: string[])
   const header = request.headers.get('Authorization') ?? '';
   // Canonical unpadded base64url for 32 bytes; trailing padding bits must be zero.
   const token = /^Live ([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$/.exec(header)?.[1];
+  // Isolate disabled live traffic from ordinary short-link/account limits.
+  // Metadata polling and expensive ciphertext fetches have distinct bounded
+  // lanes. Revocation is not charged to the automatically active poll/write lanes.
+  const headRead = request.method === 'GET' && path.length === 1;
+  const contentRead = request.method === 'GET' && path.length === 2 && path[1] === 'content';
+  const limited = () => {
+    const response = fail(config, request, 429, 'rate_limited');
+    response.headers.set('Retry-After', '60');
+    return response;
+  };
   if (token) {
-    if (deps.limiter && !(await deps.limiter.allow(request.method === 'GET' ? 'read' : 'upload', clientKey(request)))) return fail(config, request, 429, 'rate_limited');
+    const kind = headRead ? 'live-head' : request.method === 'GET' ? 'read' : 'upload';
+    const lane = headRead ? 'head' : contentRead ? 'content' : 'other';
+    if (deps.limiter && !(await deps.limiter.allow(kind, 'live-guest-ip:' + lane + ':' + clientKey(request)))) return limited();
     authority = { tokenHash: await sha256Hex(token) };
+    // Never send the raw capability into the limiter. The active token
+    // hash is unique per share grant; this scopes the budget across IPs.
+    // Do not charge invalid arbitrary tokens to a known share id: that
+    // would let an unauthorized caller exhaust a legitimate grant's lane.
+    if (deps.limiter && !(await deps.limiter.allow(kind, 'live-guest-grant:' + lane + ':' + authority.tokenHash))) return limited();
   } else {
     if (header.startsWith('Live ')) return fail(config, request, 404, 'not_found');
     const user = await signedIn(deps, request);
     if (user instanceof Response) return user;
-    // The prototype has finite caps even for owner-plan accounts.
-    if (deps.limiter && !(await deps.limiter.allow('account', user.userId))) return fail(config, request, 429, 'rate_limited');
+    const publish = request.method === 'PUT' && path.length === 1;
+    const revoke = request.method === 'POST' && path.length === 2 && path[1] === 'revoke';
+    const pollingHead = headRead && url.search === '?poll=1';
+    const kind = pollingHead || contentRead ? 'read' : publish ? 'upload' : 'account';
+    const lane = pollingHead ? 'head': headRead ? 'inspect' : contentRead ? 'content' : publish ? 'publish' : revoke ? 'revoke' : 'control';
+    if (deps.limiter && !(await deps.limiter.allow(kind, 'live-owner:' + lane + ':' + user.userId))) return limited();
     authority = { owner: user.userId };
   }
   try {

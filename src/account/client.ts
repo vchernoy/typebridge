@@ -229,8 +229,8 @@ export class AccountClient {
     return this.request('GET', `live/${encodeURIComponent(id)}/history${query}`, undefined, { signal }, guard);
   }
 
-  async liveOwnerHead(id: string, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
-    return this.request('GET', `live/${encodeURIComponent(id)}`, undefined, { signal }, guard);
+  async liveOwnerHead(id: string, signal?: AbortSignal, guard?: AccountDispatchGuard, polling = false): Promise<unknown> {
+    return this.request('GET', `live/${encodeURIComponent(id)}${polling ? '?poll=1' : ''}`, undefined, { signal }, guard);
   }
 
   async liveOwnerCreate(id: string, body: unknown, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {

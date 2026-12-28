@@ -113,6 +113,53 @@ describe('actual same-origin recipient transport via Worker/SQLite/R2', () => {
     expect(await openStoredDocument(f.client, f.unlocked, f.originalId)).toEqual({ revision: 1, title: initial.title, content: { text: initial.text, format: initial.format } });
   });
 
+  it('six guests and two independent owner stores reauthorize unchanged heads without repeated ciphertext reads', async () => {
+    const f = await fixture();
+    // A synthetic minute represents 30 checks/window. Count actual Worker SQL
+    // statements, R2 object reads and response body bytes, not estimates.
+    const calls = { count: 0, sql: 0, r2: 0, bytes: 0 };
+    const prepare = f.server.d1.prepare.bind(f.server.d1);
+    vi.spyOn(f.server.d1, 'prepare').mockImplementation(sql => { if (sql.includes('SELECT * FROM live_share_docs')) calls.sql++; return prepare(sql); });
+    const get = f.server.r2.get.bind(f.server.r2);
+    vi.spyOn(f.server.r2, 'get').mockImplementation(key => { if (key.startsWith('live/')) calls.r2++; return get(key); });
+    const fetcher: typeof fetch = async (url, init) => {
+      calls.count++;
+      const response = await f.server.fetch(url, init);
+      calls.bytes += (await response.clone().arrayBuffer()).byteLength;
+      return response;
+    };
+    const client = new AccountClient(TEST_API, async () => f.auth, fetcher);
+    const account = { client, unlocked: f.unlocked, use: () => f.unlocked, onChange: () => () => {} };
+    const owners = Array.from({ length: 2 }, () => createOwnerLiveStore(account, f.identity));
+    const guests = await Promise.all(Array.from({ length: 6 }, () => createRecipientLiveStore(TEST_ORIGIN, consume(f.href).capability, fetcher)));
+    const stores = [...owners, ...guests];
+    const readAll = async () => {
+      const answers = await Promise.all(stores.map(store => store.read(signal())));
+      expect(answers).toHaveLength(8);
+      expect(answers.every(r => r.kind === 'snapshot')).toBe(true);
+      return answers;
+    };
+    await readAll();
+    expect(calls).toMatchObject({ count: 16, sql: 24, r2: 8 });
+    Object.assign(calls, { count: 0, sql: 0, r2: 0, bytes: 0 });
+    for (let tick = 0; tick < 30; tick++) await readAll();
+    expect(calls).toMatchObject({ count: 240, sql: 240, r2: 0 });
+    expect(calls.bytes).toBeLessThan(240 * 700);
+    expect(await guests[0].commit(f.identity, edited, signal())).toMatchObject({ kind: 'saved' });
+    Object.assign(calls, { count: 0, sql: 0, r2: 0, bytes: 0 });
+    const latest = await readAll();
+    expect(latest.every(r => r.kind === 'snapshot' && r.snapshot.content.text === edited.text)).toBe(true);
+    expect(calls).toMatchObject({ count: 16, sql: 24, r2: 8 });
+    const current = latest[0];
+    if (current.kind !== 'snapshot') throw new Error('Missing latest snapshot');
+    const original = await readOwnedLiveRevision(account, current.snapshot.identity);
+    expect(await revokeOwnedLiveShare(account, original)).toMatchObject({ kind: 'revoked' });
+    for (const store of stores) {
+      expect(await store.read(signal())).toEqual({ kind: 'denied' });
+      store.dispose?.();
+    }
+  });
+
   it('View cannot PUT, wrong key cannot decrypt, and revoke denies both existing windows', async () => {
     const f = await fixture('view'), consumed = consume(f.href);
     const fetcher = vi.fn(f.server.fetch);

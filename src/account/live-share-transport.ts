@@ -1,7 +1,7 @@
 /** Disabled #692 recipient transport. The endpoint is fixed at the trusted page
  * origin; the link cannot select a host/path. A production deployment/proxy is
  * a separate approval. No storage, logging, credentials/cookies or redirects. */
-import type { LiveDocumentStore, LiveRead, LiveCommit, LiveMode } from '../view/live-document-session';
+import { LIVE_RATE_BACKOFF_MS, type LiveDocumentStore, type LiveRead, type LiveCommit, type LiveMode, type LiveSnapshot } from '../view/live-document-session';
 import { type LiveLinkCapability, newLiveId } from './live-share-link';
 import { openLiveDocument, sealLiveDocument } from './keys';
 import { LIVE_SEALED_MAX, LIVE_REVISION_MAX, liveRecord, liveBaseQuery, parseLiveIdentity,
@@ -47,29 +47,35 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
   let key: CryptoKey | undefined = await capability.importKey();
   let grant: LiveLinkCapability | undefined = capability;
   const linkIdentity = capability.identity;
-  let head: Head | undefined, sequence = 0;
+  let head: Head | undefined, snapshot: LiveSnapshot | undefined, snapshotMetadata: string | undefined, sequence = 0;
   const fetchLive = async (method: 'GET' | 'PUT', path: string, signal: AbortSignal, body?: unknown) => {
     if (signal.aborted || !grant) throw new Error('Live request cancelled');
     return fetchImpl(endpoint + path, { method, signal, headers: { Authorization: grant.authorization(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body), mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' });
   };
-  const denied = () => { head = undefined; return { kind: 'denied' as const }; };
+  const denied = () => { head = undefined; snapshot = undefined; snapshotMetadata = undefined; return { kind: 'denied' as const }; };
   async function read(signal: AbortSignal): Promise<LiveRead> {
     const seq = ++sequence, currentRequest = () => !!grant && seq === sequence && !signal.aborted;
     try {
       const r = await fetchLive('GET', '', signal);
       if (!currentRequest()) return { kind: 'unavailable' };
       if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 410) return denied();
-      if (!r.ok || signal.aborted) return { kind: 'unavailable' };
-      const latest = parseActiveLiveHead(await readLiveJson(r));
+      if (!r.ok || signal.aborted) return { kind: 'unavailable', ...(r.status === 429 ? { retryAfterMs: LIVE_RATE_BACKOFF_MS } : {}) };
+      const metadata = liveRecord(await readLiveJson(r)), latest = parseActiveLiveHead(metadata);
       if (!currentRequest()) return { kind: 'unavailable' };
       if (!latest || !sameLiveCopy(linkIdentity, latest.identity)) return denied();
       if (head && (latest.identity.revision < head.identity.revision ||
           (latest.identity.revision === head.identity.revision && !sameLiveIdentity(latest.identity, head.identity)))) return denied();
+      // A fresh authorized metadata read is the linearization point. Reuse
+      // only previously authenticated immutable content, never an HTTP cache.
+      const metadataStamp = JSON.stringify([metadata?.size, metadata?.expiresAt]);
+      if (snapshot && sameLiveIdentity(latest.identity, snapshot.identity) && latest.role === snapshot.role && metadataStamp === snapshotMetadata)
+        return { kind: 'snapshot', snapshot: { ...snapshot, identity: { ...snapshot.identity }, content: { ...snapshot.content } } };
+      snapshot = undefined;
       const exact = await fetchLive('GET', '/content?' + liveBaseQuery(latest.identity), signal);
       if (!currentRequest()) return { kind: 'unavailable' };
       if (exact.status === 401 || exact.status === 403 || exact.status === 404 || exact.status === 410) return denied();
-      if (!exact.ok || signal.aborted) return { kind: 'unavailable' }; // including 409: poll again later
+      if (!exact.ok || signal.aborted) return { kind: 'unavailable', ...(exact.status === 429 ? { retryAfterMs: LIVE_RATE_BACKOFF_MS } : {}) }; // including 409: poll again later
       const payload = liveRecord(await readLiveJson(exact)), current = parseActiveLiveHead(payload?.head), envelope = parseLiveEnvelope(payload?.content);
       if (!currentRequest()) return { kind: 'unavailable' };
       if (!current || !sameLiveIdentity(latest.identity, current.identity) || current.role !== latest.role || !envelope) return denied();
@@ -79,7 +85,10 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       if (!content) return denied();
       if (signal.aborted) return { kind: 'unavailable' };
       head = current;
-      return { kind: 'snapshot', snapshot: { ...current, content } };
+      snapshot = { ...current, content };
+      const actualMetadata = liveRecord(payload?.head);
+      snapshotMetadata = JSON.stringify([actualMetadata?.size, actualMetadata?.expiresAt]);
+      return { kind: 'snapshot', snapshot: { ...snapshot, identity: { ...snapshot.identity }, content: { ...snapshot.content } } };
     } catch { return { kind: 'unavailable' }; }
   }
   async function commit(base: LiveIdentity, value: unknown, signal: AbortSignal): Promise<LiveCommit> {
@@ -96,6 +105,7 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       const envelope = await sealLiveDocument(key, identity, content);
       if (!currentRequest() || !parseLiveEnvelope(envelope)) return { kind: 'unavailable' };
       const { generation, revision, commitId, epoch } = copy;
+      snapshot = undefined; // even an unknown acknowledgement requires a fresh exact read
       const r = await fetchLive('PUT', '', signal, { generation, revision, commitId, epoch, nextCommitId: identity.commitId, content: envelope });
       if (!currentRequest()) return { kind: 'unavailable' };
       if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 410) return denied();
@@ -104,7 +114,7 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
         if (!currentRequest()) return { kind: 'unavailable' };
         return error?.error === 'revision_limit' ? { kind: 'revision-limit' } : { kind: 'conflict' };
       }
-      if (!r.ok || signal.aborted) return { kind: 'unavailable' };
+      if (!r.ok || signal.aborted) return { kind: 'unavailable', ...(r.status === 429 ? { retryAfterMs: LIVE_RATE_BACKOFF_MS } : {}) };
       const ack = parseActiveLiveHead(await readLiveJson(r));
       if (!currentRequest()) return { kind: 'unavailable' };
       // The Worker may have committed before a malformed or misrouted ACK.
@@ -115,5 +125,5 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       return { kind: 'saved', identity };
     } catch { return { kind: 'unavailable' }; }
   }
-  return { read, commit, dispose() { ++sequence; head = undefined; grant = undefined; key = undefined; } };
+  return { read, commit, dispose() { ++sequence; head = undefined; snapshot = undefined; snapshotMetadata = undefined; grant = undefined; key = undefined; } };
 }
