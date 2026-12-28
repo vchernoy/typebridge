@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { unlockStamp } from './unlock-identity';
 import { Account, IDLE_LOCK_MS } from './account';
 import type { SignInProvider } from './sign-in';
-import { accountTestServer, TEST_LIVE_INCARNATION, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
+import { accountTestServer, TEST_LIVE_INCARNATION, TEST_API, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
 import { LiveShareStore } from '../../server/src/live-share-store';
 import { newLiveId, consumeLiveLink } from './live-share-link';
 import { createOwnedLiveShare, createOwnerLiveStore, revokeOwnedLiveShare, reissueOwnedLiveShare } from './live-share-owner';
@@ -42,7 +42,7 @@ async function fixture() {
     signedIn: () => auth !== null,
   };
   const requests: Request[] = [];
-  const account = new Account(provider, TEST_ORIGIN + '/api/v1', async (url, init) => {
+  const account = new Account(provider, TEST_API, async (url, init) => {
     const r = new Request(url, init); requests.push(r.clone());
     // Synthetic unavailable response on write; unchanged authoritative GETs
     // continue reaching the real Worker, so idle/autoretry behavior is testable.

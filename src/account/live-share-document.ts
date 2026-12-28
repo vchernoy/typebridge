@@ -161,7 +161,8 @@ export async function saveReviewedLiveRevisionBack(account: OwnerAccount, review
   if (!unlocked || unlocked.keyId !== source.keyId || unlocked.keyId !== target.keyId) throw new LiveSaveBackError('wrong_account');
   if (target.id !== source.originalId || !/^[a-f0-9]{64}$/.test(target.fingerprint) || !Number.isSafeInteger(target.revision) || target.revision < 1 || target.id === source.identity.id) throw new LiveSaveBackError('original_changed');
   const fresh = await readOwnedLiveRevision(account, source.identity);
-  if (fresh.originalDeleted || fresh.originalId !== target.id || fresh.originalId !== source.originalId || fresh.grantPresent !== source.grantPresent || !sameContent(fresh.content, source.content)) throw new LiveSaveBackError('source_changed');
+  if (fresh.originalDeleted) throw new LiveSaveBackError('original_changed');
+  if (fresh.originalId !== target.id || fresh.originalId !== source.originalId || fresh.grantPresent !== source.grantPresent || !sameContent(fresh.content, source.content)) throw new LiveSaveBackError('source_changed');
   const stored = await readConfirmedOriginal(account, target.id);
   if (stored.revision !== target.revision || stored.fingerprint !== target.fingerprint || !sameContent(stored.content, target.content)) {
     throw new LiveSaveBackError('original_changed');

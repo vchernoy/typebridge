@@ -905,7 +905,7 @@ describe('live ingress and original lifecycle', () => {
     expect((await deleteAt(1)).status).toBe(204);
     f.deps.liveShare = store;
     release.resolve();
-    expect((await stalled).status).toBe(409);
+    expect((await stalled).status).toBe(404); // The revoked guest is no longer authorized to see a conflict.
     f.r2.put = originalPut;
     for (const copy of [a,b]) {
       expect((await f.request(copy.path, 'GET', copy.auth)).status).toBe(404);

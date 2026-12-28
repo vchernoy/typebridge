@@ -52,8 +52,10 @@ assert.equal(clientOutput.length, 1);
 const { createRecipientLiveStore, liveShareHref, consumeLiveLink, createOwnerLiveStore, continueOwnedLiveShare, AccountClient, readOwnedLiveRevision } = await import('data:text/javascript;base64,' + Buffer.from('import.meta.env = {};\n' + clientOutput[0].code).toString('base64'));
 
 const issuer = 'https://typebridge.test';
-const origin = 'https://editor.typebridge.test';
-const api = 'https://worker.typebridge.test/api/v1';
+// Canonical production route names in this isolated Workerd dispatcher only.
+// All HTTP is mf.dispatchFetch; no production connection or real data.
+const origin = 'https://typebridge.net';
+const api = 'https://api.typebridge.net/api/v1';
 const keyId = randomBytes(16).toString('hex');
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwks = { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'synthetic', alg: 'RS256' }] };
@@ -260,14 +262,15 @@ try {
       eq(scrubbed,true);
       eq(location.hash,'');
       const request=new globalThis.Request(input,init);
-      eq(new URL(request.url).origin,origin);
+      eq(new URL(request.url).origin,new URL(api).origin);
+      eq(request.mode,'cors');
       eq(request.headers.get('Authorization'),'Live '+clientGrant.token);
       eq(request.referrerPolicy,'no-referrer');
       eq(request.redirect,'error');
       eq(request.credentials,'omit');
       countPoll(request);
       return mf.dispatchFetch(request.url,{...init,headers:{...Object.fromEntries(request.headers),Origin:origin}});
-    });
+    }, api);
   };
   const clientA=await openClient(),clientB=await openClient();
   const clientSignal=()=>new globalThis.AbortController().signal;
@@ -455,7 +458,7 @@ try {
   const retained=(await cleanupDb.prepare('SELECT object_key FROM live_share_docs UNION SELECT object_key FROM live_share_versions UNION SELECT object_key FROM account_docs').all()).results.map(row=>row.object_key);
   for(const key of retained)await claim.bind(key,'wrong-owner','discard',0).run();
   const runCleanup=async()=>{
-    const result=await mf.dispatchFetch('https://worker.typebridge.test/cdn-cgi/handler/scheduled?cron=17%20*%20*%20*%20*');
+    const result=await mf.dispatchFetch(new URL(api).origin+'/cdn-cgi/handler/scheduled?cron=17%20*%20*%20*%20*');
     eq(result.status,200); await result.text();
   };
   await runCleanup();
