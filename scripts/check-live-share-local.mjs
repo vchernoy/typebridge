@@ -59,11 +59,11 @@ function open(key, box, aad) {
   return Buffer.concat([d.update(data.subarray(0,-16)), d.final()]);
 }
 const aad = (doc, h) => JSON.stringify(['live-share-v1', doc, h.generation, h.revision, h.commitId, h.epoch]);
-const wrappedAAD = (doc, gen, epoch) => JSON.stringify(['live-share-key-v1', doc, gen, epoch]);
+const wrappedAAD = (doc, gen, epoch, originalId) => JSON.stringify(['live-share-key-v1', doc, gen, epoch, originalId]);
 const head = ({generation, revision, commitId, epoch}) => ({generation, revision, commitId, epoch});
-const grant = (doc, gen, epoch, l, role, expiry = Date.now()+120000) => ({
+const grant = (doc, gen, epoch, originalId, l, role, expiry = Date.now()+120000) => ({
   keyId, tokenHash: createHash('sha256').update(l.token).digest('hex'), role, expiresAt: expiry,
-  wrappedKey: seal(master, l.key, wrappedAAD(doc, gen, epoch)),
+  wrappedKey: seal(master, l.key, wrappedAAD(doc, gen, epoch, originalId)),
 });
 const payload = (doc, h, l, text) => ({ nextCommitId: h.commitId, content: seal(l.key, Buffer.from(text), aad(doc,h)) });
 const params = h => new URLSearchParams(Object.entries(head(h)).map(([k,v])=>[k,String(v)])).toString();
@@ -113,7 +113,7 @@ try {
   const originalHead=await dispatch('/account/docs/'+originalId,'GET',owner);
   const original={id:originalId,revision:1,fingerprint:originalHead.fingerprint};
   const doc=id(), l=link(), path='/live/'+doc, h1={generation:id(),revision:1,commitId:id(),epoch:1};
-  const g=grant(doc,h1.generation,1,l,'edit');
+  const g=grant(doc,h1.generation,1,originalId,l,'edit');
   const initial='synthetic document\n\n:slider[Test]{input=quantity}';
   await dispatch(path,'POST',owner,{generation:h1.generation,original,...g,...payload(doc,h1,l,initial)},201);
   await dispatch(path,'GET',other,undefined,404);
@@ -154,7 +154,7 @@ try {
   const old=await dispatch(path+'/content?'+params(winner),'GET',owner);
   eq(open(l.key,old.content,aad(doc,winner)).toString(),'new '+winnerIndex);
   const fresh=link(), h3={...winner,revision:3,epoch:2,commitId:id()};
-  await dispatch(path+'/reissue','POST',owner,{...winner,...grant(doc,h1.generation,2,fresh,'view'),...payload(doc,h3,fresh,'retained view')});
+  await dispatch(path+'/reissue','POST',owner,{...winner,...grant(doc,h1.generation,2,originalId,fresh,'view'),...payload(doc,h3,fresh,'retained view')});
   await dispatch(path,'GET',guest,undefined,404);
   const newGuest='Live '+fresh.token;
   const got=await dispatch(path+'/content?'+params(h3),'GET',newGuest);
@@ -164,7 +164,7 @@ try {
   eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_commits').first()).count,3);
   eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_tokens').first()).count,2);
   eq((await db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').first()).count,0);
-  eq((await db.prepare('SELECT COUNT(*) AS count FROM account_docs').first()).count,0);
+  eq((await db.prepare('SELECT COUNT(*) AS count FROM account_docs').first()).count,1);
   eq((await r2.list({prefix:'live/'})).objects.length,1);
   process.stdout.write(`Miniflare ${version}: ${checks} actual local Worker/D1/R2 assertions passed\n`);
 } finally {

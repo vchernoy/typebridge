@@ -94,6 +94,37 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(f.d1.db.prepare('SELECT * FROM account_docs').all()).toEqual(before);
   });
 
+  test('creation requires exact owned original; binding cannot be switched and races fail atomically', async () => {
+    const f = await fixture();
+    const data = { generation: ID(), ...(await f.grant()).value, ...next() };
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, data)).status).toBe(400);
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, original: { ...f.original, fingerprint: '1'.repeat(64) } })).status).toBe(409);
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, original: { ...f.original, revision: 2 } })).status).toBe(409);
+    const otherId = ID();
+    expect((await f.request('/account/keys/recovery-code?base=0', 'PUT', f.other, { wrapped: { method: 'recovery-code', ...wrap() }, keyId: KEY_ID })).status).toBe(200);
+    expect((await f.request('/account/docs/' + otherId + '?base=0&key=' + KEY_ID, 'PUT', f.other, { wrappedKey: wrap(), sealedTitle: wrap(), content: cipher() })).status).toBe(200);
+    const other = await f.request('/account/docs/' + otherId, 'GET', f.other);
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, original: { id: otherId, revision: 1, fingerprint: other.body.fingerprint } })).status).toBe(409);
+
+    const a = await f.create();
+    expect(() => f.d1.db.prepare('UPDATE live_share_docs SET original_id = ? WHERE id = ?').run(otherId, a.doc)).toThrow('immutable original');
+    expect((await f.request(a.path + '/revoke', 'POST', f.owner, fields(a.head))).status).toBe(200);
+    expect((await f.request(a.path + '/reissue', 'POST', f.owner, { ...fields(a.head), ...(await f.grant()).value, ...next(), original: f.original })).status).toBe(400);
+    expect((await f.request(a.path, 'GET', f.owner)).body.originalId).toBe(f.original.id);
+
+    const put = f.r2.put.bind(f.r2);
+    let once = true;
+    f.r2.put = async (key, bytes) => {
+      if (once && key.startsWith('live/')) {
+        once = false;
+        expect((await f.request('/account/docs/' + f.original.id + '?base=1&key=' + KEY_ID, 'PUT', f.owner, { wrappedKey: wrap(), sealedTitle: wrap(), content: cipher() })).status).toBe(200);
+      }
+      await put(key, bytes);
+    };
+    expect((await f.request('/live/' + ID(), 'POST', f.owner, { ...data, original: f.original })).status).toBe(409);
+    expect(f.liveObjects()).toBe(1);
+  });
+
   test('view-only cannot write; owner can save, explicit revoke disables all link copies; fresh grant, key and epoch required', async () => {
     const f = await fixture();
     const a = await f.create('view');

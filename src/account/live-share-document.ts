@@ -82,7 +82,7 @@ export async function readOwnedLiveRevision(account: OwnerAccount, identity: Liv
   const head = record(reply?.head);
   if (!head || !sameIdentity(expected, head)) throw new LiveSaveBackError('source_changed');
   if (typeof head.originalId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(head.originalId) || typeof head.grantPresent !== 'boolean') throw new LiveSaveBackError('invalid_source');
-  const key = await unwrapLiveKey(unlocked.masterKey, expected.id, expected.generation, expected.epoch, envelope(head.wrappedKey));
+  const key = await unwrapLiveKey(unlocked.masterKey, expected.id, expected.generation, expected.epoch, head.originalId, envelope(head.wrappedKey));
   const content = documentContent(await openLiveDocument(key, expected, envelope(reply?.content)));
   if (account.unlocked !== unlocked) throw new AccountLockedError();
   return { identity: expected, content, keyId: unlocked.keyId, originalId: head.originalId, grantPresent: head.grantPresent };

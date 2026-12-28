@@ -37,7 +37,7 @@ IV, ciphertext/tag; a wrapped live key is 32 bytes plus tag). It does not decryp
 ciphertext on behalf of clients. A future trusted client must bind ciphertext to the version and
 document, validate decryptions and generate new IVs. The actual local test uses UTF-8 JSON tuples
 `["live-share-v1",docId,generation,revision,commitId,epoch]` for document AAD and
-`["live-share-key-v1",docId,generation,epoch]` for wrapping AAD. Owner wrapping uses the existing
+`["live-share-key-v1",docId,generation,epoch,originalId]` for wrapping AAD. Owner wrapping uses the existing
 account master key in the browser; the Worker verifies the owner's existing account key ID on
 create/reissue, and never accesses private document content. Reissue refuses historical token hashes
 and unchanged wrapped envelopes; the server cannot prove the underlying random encryption key
@@ -134,7 +134,7 @@ revision and an opaque fingerprint of its immutable R2 object identity. The owne
 private document GET returns this fingerprint only while the experimental live feature
 is enabled; guest responses never expose the original ID or private fingerprint.
 Creation rechecks the original revision and object identity in the same SQL statement
-that creates the live head. The original ID is immutable and survives reissue.
+that creates the live head. The original ID is immutable and survives reissue. It is also authenticated in the owner-only key wrapper AAD; changing it in the response prevents decryption without exposing the ID to recipients.
 The normal account writer's guarded Save Back path checks the source generation,
 revision, commit ID, epoch, grant presence, owner, and bound original ID in the same
 SQL UPDATE as the private revision and exact object identity CAS. A revoked copy can

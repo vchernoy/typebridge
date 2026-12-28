@@ -197,14 +197,14 @@ export async function openDocument<T = unknown>(documentKey: CryptoKey, document
 }
 
 /** Live working-copy keys are separate from private account document keys and bound to an epoch. */
-export async function wrapLiveKey(masterKey: CryptoKey, liveKey: CryptoKey, id: string, generation: string, epoch: number): Promise<Sealed> {
+export async function wrapLiveKey(masterKey: CryptoKey, liveKey: CryptoKey, id: string, generation: string, epoch: number, originalId: string): Promise<Sealed> {
   const raw = new Uint8Array(await crypto.subtle.exportKey('raw', liveKey));
-  return { v: 1, ...(await seal(masterKey, raw, JSON.stringify(['live-share-key-v1', id, generation, epoch]))) };
+  return { v: 1, ...(await seal(masterKey, raw, JSON.stringify(['live-share-key-v1', id, generation, epoch, originalId]))) };
 }
 
-export async function unwrapLiveKey(masterKey: CryptoKey, id: string, generation: string, epoch: number, wrapped: Sealed): Promise<CryptoKey> {
+export async function unwrapLiveKey(masterKey: CryptoKey, id: string, generation: string, epoch: number, originalId: string, wrapped: Sealed): Promise<CryptoKey> {
   if (wrapped.v !== 1) throw new Error('Unsupported live key version');
-  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, JSON.stringify(['live-share-key-v1', id, generation, epoch])), false);
+  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, JSON.stringify(['live-share-key-v1', id, generation, epoch, originalId])), false);
 }
 
 type LiveDocumentAAD = { id: string; generation: string; revision: number; commitId: string; epoch: number };

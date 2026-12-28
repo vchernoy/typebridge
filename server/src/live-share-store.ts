@@ -1,4 +1,4 @@
-/** Disabled-by-default Live Share storage (#692). No calls into private account document storage. */
+/** Disabled-by-default Live Share storage (#692). Creation only verifies an owned private document fence; live edits never write private data. */
 import type { D1Like, R2Like } from './store';
 
 export const LIVE_MAX_DOC_BYTES = 4 * 1024 * 1024;
