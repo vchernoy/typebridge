@@ -18,6 +18,10 @@ import { setupTabIndent } from './ui/tab-indent';
 import { applyPrefs } from './view/prefs-apply';
 import { watchForUpdates } from './ui/update-notice';
 import { afterPageLoad } from './view/after-page-load';
+import { claimExistingMainLiveHost } from './view/live-main-mount';
+import { initializeLiveMirror } from './view/live-mirror-boot';
+import { createLiveMainControls } from './view/live-main-controls';
+import { createLiveEditorSurface, type createLiveDocumentSession } from './view/live-document-session';
 import { SHORTCUTS } from './editor/keyboard-shortcuts';
 import { setupKeyboardShortcuts } from './ui/keyboard-shortcuts';
 import './style.css';
@@ -65,7 +69,7 @@ import {
 } from './editor/privacy';
 import { nextUntitledTitle } from './editor/untitled-title';
 import { askConfirmChoice } from './ui/confirm-dialog';
-import { listStoredDrafts, getStoredDraft, commitOrCreateConflictCopy, appendChange, salvageChanges, clearDocumentChanges, type StoredDraft } from './editor/indexeddb';
+import { listStoredDrafts, getStoredDraft, commitOrCreateConflictCopy, appendChange, salvageChanges, clearDocumentChanges, openDraftDatabase, commitDraft, type StoredDraft } from './editor/indexeddb';
 import { createVersionKeeper, keepHistory } from './editor/versions';
 import { setupHistoryDialog } from './ui/history-dialog';
 import { setupHistorySetting } from './ui/history-setting';
@@ -99,16 +103,24 @@ import { parseEmbedMode } from './view/embed';
 import { notifyPrefsChanged, onPrefsChanged } from './view/prefs-sync';
 import { SIGNAL_POLL_INTERVAL_MS } from './view/signals';
 import { formatDocumentStats } from './editor/document-stats';
+// The actual ordinary main can be entered with a one-shot disabled/local
+// Live host lease. Direct/missing/cancelled live imports NEVER fall back.
+const liveClaim = claimExistingMainLiveHost();
+if (liveClaim.kind === 'blocked') throw new Error('Live editor mount unavailable');
+const liveLease = liveClaim.kind === 'live' ? liveClaim.lease : undefined;
+const liveSeed = liveLease?.seed;
+let liveRemoteBlocked = !!liveLease;
+let liveSession: ReturnType<typeof createLiveDocumentSession> | undefined;
 // Companion routing is parsed before any ordinary open/restore path (#159 W2).
 // Only an absent mode is ordinary boot; invalid mode/doc takes the no-write viewer path.
 const route = parseComparisonRoute(window.location.search);
-const viewMode = route.kind !== 'ordinary';
+const viewMode = liveSeed ? liveSeed.mode === 'view' : route.kind !== 'ordinary';
 const requestedViewId = route.kind === 'viewer' ? route.documentId : undefined;
 /** #175 step 2: same-tab iframe instances share sessionStorage — scope keys by window id. */
 const windowId = parseWindowId(window.location.search);
 if (windowId) document.documentElement.dataset.windowId = windowId;
 /** #175 step 3: host page owns Settings panel + update notice; editor runs embedded. */
-const embedded = parseEmbedMode(window.location.search);
+const embedded = !liveLease && parseEmbedMode(window.location.search);
 if (embedded) document.documentElement.dataset.embed = '1';
 /** This window's origin on shared preference broadcasts, so it ignores its own echo. */
 const prefsOrigin = embedded ? `window:${windowId ?? 'main'}` : 'standalone';
@@ -126,10 +138,10 @@ if (embedded) {
  * recovery journal before removing them so an update reload cannot destroy the
  * only copy of unsaved pane-B text. Never touch IndexedDB documents.
  */
-try { localStorage.removeItem('typebridge.split.v1'); } catch { /* Optional. */ }
+if (!liveLease) try { localStorage.removeItem('typebridge.split.v1'); } catch { /* Optional. */ }
 // #256 (reverted) left reload-discard keys; the session one can hold a journal with text (#257).
 // Reading `localStorage`/`sessionStorage` itself throws when storage is blocked: stay inside the try.
-for (const [area, prefix] of [['session', 'typebridge.reloadDiscard.v1.'], ['local', 'typebridge.reloadDiscardPending.v1.']] as const) {
+if (!liveLease) for (const [area, prefix] of [['session', 'typebridge.reloadDiscard.v1.'], ['local', 'typebridge.reloadDiscardPending.v1.']] as const) {
   try {
     const storage = area === 'session' ? sessionStorage : localStorage;
     for (let i = storage.length - 1; i >= 0; i--) {
@@ -138,7 +150,7 @@ for (const [area, prefix] of [['session', 'typebridge.reloadDiscard.v1.'], ['loc
     }
   } catch { /* Optional cleanup. */ }
 }
-try {
+if (!liveLease) try {
   const doomed: string[] = [];
   for (let i = 0; i < sessionStorage.length; i++) {
     const key = sessionStorage.key(i);
@@ -183,7 +195,7 @@ try {
     if (remove) sessionStorage.removeItem(key);
   }
 } catch { /* Optional. */ }
-configureActiveDraftKey(scopeSessionKey(ACTIVE_DRAFT_KEY_BASE, windowId));
+if (!liveLease) configureActiveDraftKey(scopeSessionKey(ACTIVE_DRAFT_KEY_BASE, windowId));
 const updateDismissKey = scopeSessionKey('typebridge.updateNotice.dismissed.v1', windowId);
 // Minted per page load and never read from sessionStorage, which duplicated tabs can clone.
 const instanceId = crypto.randomUUID();
@@ -201,7 +213,7 @@ const webLocks: LockManager | undefined = typeof navigator.locks?.request === 'f
 /** True when the UI must refuse mutations (viewer, non-owner, or frozen for ownership transfer). */
 let renderedMode = false;
 let markdownView: ReturnType<typeof setupMarkdownView> | undefined = undefined;
-const ownershipReadOnly = (): boolean => viewMode || state.editBlock !== '' || state.transferFrozen;
+const ownershipReadOnly = (): boolean => viewMode || liveRemoteBlocked || state.editBlock !== '' || state.transferFrozen;
 const readOnlyNow = (): boolean => renderedMode || ownershipReadOnly();
 /** Replays keys held while a deleted document is kept as a new one (set up with the input handlers). */
 let drainDeletedInput: (() => void) | undefined;
@@ -211,7 +223,7 @@ const deletedBarElement = (): HTMLElement => document.querySelector<HTMLElement>
  * editor: no Read-only badge or notice; clicking, typing or using a control takes over
  * editing (focus handoff). Unsaved text here, Edit here warnings and real errors still show.
  */
-const quietReader = (): boolean => !viewMode && state.editBlock === 'busy' && !workspace.dirty() && !state.deletedElsewhere;
+const quietReader = (): boolean => !liveLease && !viewMode && state.editBlock === 'busy' && !workspace.dirty() && !state.deletedElsewhere;
 // Do not delete pendingDraft/activeDraft on viewer boot: same-tab navigation from an editor
 // writes those keys on pagehide for reload restore, and wiping them here would discard that
 // backup. Cloned private keys for a new companion are stripped in openComparisonWindow before
@@ -235,19 +247,21 @@ const { setFocusMode, restoreFocusMode, resetLayout, applyFocusModeOnly } = setu
     } catch { /* Cross-origin parent is out of scope. */ }
   },
 });
-setupSettings({ embedded });
+if (!liveLease) setupSettings({ embedded });
 // Embedded windows use the host page's Settings, which owns the account (#435).
-if (!embedded && import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN) void import('./ui/account-settings').then((module) => module.installAccountSettings());
+if (!liveLease && !embedded && import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN) void import('./ui/account-settings').then((module) => module.installAccountSettings());
 // Settings → Short links (#481): the owner key.
-if (!embedded) setupShortLinkSettings();
+if (!liveLease && !embedded) setupShortLinkSettings();
 let docSearchQuery = '';
-setupSharedLibrary(() => state.db);
-setupSharedByMe();
-setupRememberSharedPreference();
-setupHistorySetting();
+if (!liveLease) {
+  setupSharedLibrary(() => state.db);
+  setupSharedByMe();
+  setupRememberSharedPreference();
+  setupHistorySetting();
+}
 // One document list, in the ▾ menu; Focus mode shows the same title bar (#104, #459).
 const draftSelect = new DocumentList(document.querySelector<HTMLElement>('#drafts')!);
-setupDocumentMenu(draftSelect, {
+if (!liveLease) setupDocumentMenu(draftSelect, {
   onSearch: query => {
     docSearchQuery = query;
     renderDrafts();
@@ -257,15 +271,23 @@ setupDocumentMenu(draftSelect, {
   },
 });
 setupMoreMenu();
-setupKeyboardShortcuts();
+if (!liveLease) setupKeyboardShortcuts();
 const editor = new Editor(field);
+if (liveLease) {
+  // Only existing editing/preview controls remain. Disable routes that could
+  // open another document, publish a new portable link or show account data.
+  for (const id of ['doc-menu-open', 'doc-menu', 'share-open', 'settings-open', 'settings-panel', 'keyboard-shortcuts', 'autosave', 'private-session', 'deleted-bar', 'edit-here-bar']) {
+    const control = document.getElementById(id);
+    if (control) { control.inert = true; control.style.display = 'none'; }
+  }
+}
 /** Declared early: syncMutationControls runs during module init before draft locals. */
 const autosave = document.querySelector<HTMLInputElement>('#autosave')!;
 const privateMarker = document.querySelector<HTMLElement>('#private-marker')!;
 const privateSession = document.querySelector<HTMLInputElement>('#private-session');
 /** Write gate: false while privateNow (#257). */
 function mayWrite(): boolean {
-  return !state.storageCleared && !privateNow(state.active);
+  return (!liveLease || liveLease.active()) && !state.storageCleared && !privateNow(state.active);
 }
 
 if (viewMode) {
@@ -345,7 +367,7 @@ function canMutatePrimary(): boolean {
 /** Autosave is blocked for viewers and non-owners. */
 function autosaveControlBlocked(): boolean {
   // Viewers never own the preference; keep the change handler gated too.
-  if (viewMode || state.transferFrozen || state.storageCleared) return true;
+  if (liveLease || viewMode || state.transferFrozen || state.storageCleared) return true;
   return state.editBlock !== '';
 }
 function syncAutosaveControl(): void {
@@ -444,7 +466,7 @@ const typingSettings = setupTransliteration(enabled, editor, {
   prefsOrigin,
 });
 // The two searches in Documents take document language too (#632).
-for (const id of ['#doc-search', '#shared-search']) typingSettings.follow(new Editor(document.querySelector<HTMLInputElement>(id)!));
+if (!liveLease) for (const id of ['#doc-search', '#shared-search']) typingSettings.follow(new Editor(document.querySelector<HTMLInputElement>(id)!));
 document.querySelector<HTMLButtonElement>('#copy')!.addEventListener('click', async () => {
   const text = field.value;
   try { await navigator.clipboard.writeText(text); announceAction('Copied'); }
@@ -539,21 +561,21 @@ function updateSaveIndicator(): void {
   if (saveIndicator.getAttribute('aria-label') !== label) saveIndicator.setAttribute('aria-label', label);
   saveIndicator.dataset.state = indicator;
   documentFormatSelect.value = documentFormat(state.active);
-  documentFormatSelect.disabled = field.disabled || viewMode || state.editBlock !== '' || state.transferFrozen || state.transitioning;
+  documentFormatSelect.disabled = field.disabled || viewMode || liveRemoteBlocked || state.editBlock !== '' || state.transferFrozen || state.transitioning;
   markdownView?.sync();
 }
 // Viewers use their own key namespace so they never overwrite an editor's saved offsets.
 // Window id scopes positions when multiple instances share one tab's sessionStorage (#175).
 const writingPosition = setupWritingPosition(
   field,
-  () => state.loadingDraft || field.disabled || state.viewMissing || state.storageCleared || newPrivateDocument(state.active) ? undefined : state.active.id,
+  () => liveLease || state.loadingDraft || field.disabled || state.viewMissing || state.storageCleared || newPrivateDocument(state.active) ? undefined : state.active.id,
   writingPositionNamespace(windowId, viewMode),
 );
 /** Filled once the change-log writer exists; until then the journal treats the log as unprotected. */
 let changeLogProtects = (): boolean => false;
 let changeLogIdle = (): Promise<void> => Promise.resolve();
 const recovery = createRecovery(state, statusLine, {
-  viewMode, autosave, mayWrite, field, draftTitle,
+  viewMode, isolated: !!liveLease, autosave, mayWrite, field, draftTitle,
   search: () => documentSearch.values(),
   anchor: status.parentElement!,
   postSignal: (type, documentId, revision) => { postSignal(type, documentId, revision); },
@@ -575,14 +597,14 @@ if (privateSession) {
 }
 // A tab-scoped emergency snapshot is not the committed draft. It only bridges
 // navigation/reload when the browser aborts an IndexedDB transaction on unload.
-const PENDING_KEY = scopeSessionKey('typebridge.pendingDraft.v1', windowId);
+const PENDING_KEY = liveSeed ? 'typebridge.pendingLiveMirror.v1.' + liveSeed.draft.id : scopeSessionKey('typebridge.pendingDraft.v1', windowId);
 function snapshot(): StoredDraft {
   return { ...state.active, ...documentSearch.snapshot(), text: field.value, title: draftTitle.value.trim() || UNTITLED_TITLE, titleHistory: titleEditor.exportHistory(), history: editor.exportHistory(), updatedAt: Date.now() };
 }
 const reloadBackup = createReloadBackup({
   key: PENDING_KEY,
   snapshot,
-  mayBackUp: () => !viewMode && workspace.dirty() && mayWrite() && !state.deleting,
+  mayBackUp: () => !liveLease && !viewMode && workspace.dirty() && mayWrite() && !state.deleting,
   // Keep any conflict notice and the current risk; only replace the primary.
   // Trailing period stays; renderStatusBody joins risk with a space after it.
   onFailed: () => { setRiskStatus('Unsaved text could not be backed up for reload. Copy or export it.', 'failure'); },
@@ -590,7 +612,7 @@ const reloadBackup = createReloadBackup({
 const readPending = reloadBackup.read;
 const clearPending = reloadBackup.clear;
 function rememberActive(): void {
-  if (viewMode) return;
+  if (viewMode || liveLease) return;
   const hidden = state.storageCleared || newPrivateDocument(state.active);
   if (hidden) {
     // A private revision-zero document is edited only here; no shared ownership is needed.
@@ -649,6 +671,7 @@ function openDocumentIdsElsewhere(): Set<string> {
 }
 
 function renderDrafts(): void {
+  if (liveLease) return;
   const visibleBase = state.viewMissing || state.drafts.some(d => d.id === state.active.id) ? state.drafts : [state.active, ...state.drafts];
   const displayTitle = draftTitle.value.trim() || UNTITLED_TITLE;
   const elsewhere = openDocumentIdsElsewhere();
@@ -676,12 +699,13 @@ function renderDrafts(): void {
       edited: draftEditedLabel(updatedAt, now),
       editedTitle: Number.isFinite(updatedAt) && updatedAt > 0 ? new Date(updatedAt).toLocaleString() : '',
       current: isCurrent,
-      badges: draftBadges({ unsaved, openElsewhere: elsewhere.has(draft.id), privateNotSaved: isCurrent && privateCurrent }),
+      badges: draftBadges({ unsaved, openElsewhere: elsewhere.has(draft.id), privateNotSaved: isCurrent && privateCurrent, localLiveMirror: draft.localLiveMirror }),
     };
   }));
   draftSelect.value = state.viewMissing ? '' : state.active.id;
 }
 async function refreshDrafts(): Promise<void> {
+  if (liveLease) return;
   const delayMs = testKnob('__typebridgeDelayRefreshMs');
   if (typeof delayMs === 'number' && delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
   if (state.db) {
@@ -738,7 +762,7 @@ const heldEdits = createHeldEdits(state, statusLine, {
 });
 const { onEditableHere } = heldEdits;
 const editAccess = createEditAccess(state, statusLine, {
-  viewMode, rendered: () => renderedMode, instanceId, webLocks, workspace, editor, titleEditor, searchEditors: [findEditor, replaceEditor], ownershipNotice, undo, redo, autosave,
+  viewMode, rendered: () => renderedMode, externalReadOnly: () => liveRemoteBlocked, instanceId, webLocks, workspace, editor, titleEditor, searchEditors: [findEditor, replaceEditor], ownershipNotice, undo, redo, autosave,
   mayWrite, writingPosition, quietReader,
   syncHistory: () => { syncHistory(); },
   syncMutationControls: () => { syncMutationControls(); },
@@ -806,7 +830,7 @@ async function announceRecovered(copy: StoredDraft, sourceId: string): Promise<v
 }
 /** On starting to edit a document, keep what a crashed window typed into it as a copy. */
 async function salvageOnOwn(documentId: string): Promise<void> {
-  if (viewMode || !state.db) return;
+  if (liveLease || viewMode || !state.db) return;
   const ownership = state.ownership;
   if (!ownership || ownership.documentId !== documentId) return;
   try {
@@ -918,9 +942,11 @@ autosaveToggle = createAutosaveToggle(state, statusLine, {
 const applyDocumentAutosave = autosaveToggle.applyDocumentChange;
 const syncAutosaveCheckboxFromStorage = autosaveToggle.syncFromStorage;
 autosave.addEventListener('change', () => {
+  if (liveLease) return;
   void applyDocumentAutosave(autosave.checked);
 });
 privateSession?.addEventListener('change', () => {
+  if (liveLease) return;
   const on = privateSession.checked;
   try {
     setPrivateSessionOn(on);
@@ -985,9 +1011,10 @@ const documents = createDocumentActions(state, statusLine, {
   postSignal: (type, documentId, revision) => { postSignal(type, documentId, revision); },
   discardUnsavedRecovery: () => discardUnsavedRecovery(),
 });
-const switchDraft = documents.switchDraft;
+const switchDraft: typeof documents.switchDraft = (...args) => liveLease ? Promise.resolve({ opened: false, conflict: false }) : documents.switchDraft(...args);
 document.querySelector<HTMLButtonElement>('#new-draft')!.addEventListener('click', () => { void switchDraft(); });
 draftSelect.onChange(id => {
+  if (liveLease) return;
   const keyboard = draftSelect.pickSource === 'keyboard';
   void Promise.resolve(viewMode ? viewer.open(id) : switchDraft(id)).finally(() => {
     // A keyboard pick returns focus to ▾ as the panel closes (a task after this change);
@@ -1004,7 +1031,7 @@ draftSelect.onChange(id => {
 draftTitle.addEventListener('blur', () => { heldEdits.selectTitleWhenEditable(false); });
 // Documents → Rename…: in a host window the title lives in the window's title bar.
 document.querySelector<HTMLButtonElement>('#rename-draft')!.addEventListener('click', () => {
-  if (viewMode) return;
+  if (liveLease || viewMode) return;
   if (embedded && windowId && window.parent !== window) {
     try {
       const host = hostPageApi();
@@ -1017,7 +1044,7 @@ document.querySelector<HTMLButtonElement>('#rename-draft')!.addEventListener('cl
   heldEdits.selectTitleWhenEditable(draftTitle.readOnly);
   editorWindowApi(window)?.__typebridgeRequestEdit?.();
 });
-document.querySelector<HTMLButtonElement>('#delete-draft')!.addEventListener('click', () => { void documents.deleteActive(); });
+document.querySelector<HTMLButtonElement>('#delete-draft')!.addEventListener('click', () => { if (!liveLease) void documents.deleteActive(); });
 const recoveryNotice = document.createElement('div');
 recoveryNotice.setAttribute('role', 'alert');
 recoveryNotice.hidden = true;
@@ -1032,6 +1059,7 @@ function handleDatabaseUpgrade(cleared = false): void {
   void previous?.release();
   state.db = undefined;
   state.storageProblem = 'Storage was upgraded in another tab. Copy or export unsaved text, then reload.';
+  liveSession?.visibilityChanged();
   recoveryNotice.hidden = false;
   recoveryNotice.textContent = state.storageProblem;
   // IndexedDB is gone: fall back to the localStorage journal with the current text and title (#37 R2c 2d-2).
@@ -1064,7 +1092,7 @@ const viewer = createViewerMode(state, {
 });
 const sync = createDocumentSync(state, statusLine, {
   captureFields: () => ({ format: state.active.format, ...documentSearch.capture(), titleHistory: titleEditor.exportHistory() }),
-  viewMode, field, draftTitle, editor, workspace, mayWrite, writingPosition, saver, viewer,
+  viewMode, isolated: !!liveLease, field, draftTitle, editor, workspace, mayWrite, writingPosition, saver, viewer,
   focusHandoff: () => focusHandoff,
   hideEditHereBar: () => { hideEditHereBar(); },
   applyEditAccess: () => { applyEditAccess(); },
@@ -1087,7 +1115,7 @@ const {
   finishInitialization, rereadDisplayed, reconcileSignals,
 } = sync;
 
-if (!viewMode) {
+if (!viewMode && !liveLease) {
   focusHandoff = installFocusHandoff({
     field,
     windowId,
@@ -1163,8 +1191,8 @@ if (!viewMode) {
   editHereButton.addEventListener('click', () => { takeover.editHere(); });
 }
 // Without BroadcastChannel, focus/visibility reread is the baseline; a slow poll only runs for a visible viewer.
-if (viewMode && !sync.hasChannel) setInterval(reconcileSignals, SIGNAL_POLL_INTERVAL_MS);
-void (viewMode ? viewer.initialize() : initializeDrafts(state, statusLine, {
+if (!liveLease && viewMode && !sync.hasChannel) setInterval(reconcileSignals, SIGNAL_POLL_INTERVAL_MS);
+if (!liveLease) void (viewMode ? viewer.initialize() : initializeDrafts(state, statusLine, {
   noteWritableSnapshot: () => autosaveToggle?.noteWritableSnapshot(),
   embedded,
   windowId: windowId ?? undefined,
@@ -1186,7 +1214,7 @@ void (viewMode ? viewer.initialize() : initializeDrafts(state, statusLine, {
   finishInitialization: () => { findInput.disabled = false; replaceInput.disabled = false; finishInitialization(); },
 }));
 
-setupComparisonOpen({
+if (!liveLease) setupComparisonOpen({
   embedded,
   isBusy: () => viewMode || field.disabled || state.transitioning || state.deleting,
   hasStorage: () => !!state.db,
@@ -1197,7 +1225,9 @@ setupComparisonOpen({
 
 markdownView = setupMarkdownView({
   key: scopeSessionKey('typebridge.documentView.v1', windowId),
+  ...(liveSeed ? { memoryView: liveSeed.mode === 'view' ? 'rendered' as const : 'edit' as const } : {}),
   inputAccess: () => {
+    if (liveLease) return { db: undefined, draft: state.active, public: false, canEditInputs: renderedMode && liveLease.active() };
     let allowed = false;
     try { allowed = localStorage.getItem(AUTOSAVE_PREF_KEY) !== 'off' && mayWrite(); } catch { /* Failed preference proof denies inputs. */ }
     return { db: state.storageCleared ? undefined : state.db, draft: state.active, public: allowed,
@@ -1215,7 +1245,7 @@ markdownView = setupMarkdownView({
   },
 });
 documentFormatSelect.addEventListener('change', () => {
-  if (field.disabled || viewMode || state.editBlock || state.transferFrozen || state.transitioning || [editor, titleEditor, findEditor, replaceEditor].some(input => input.composing)) {
+  if (field.disabled || viewMode || liveRemoteBlocked || state.editBlock || state.transferFrozen || state.transitioning || [editor, titleEditor, findEditor, replaceEditor].some(input => input.composing)) {
     documentFormatSelect.value = documentFormat(state.active); return;
   }
   const format = documentFormat({ format: documentFormatSelect.value });
@@ -1229,6 +1259,7 @@ documentFormatSelect.addEventListener('change', () => {
 
 /** A new saved document with this content, then opened here (Import and templates). */
 async function createDocumentFrom({ title, text, format }: { title: string; text: string; format?: DocumentFormat }): Promise<{ opened: boolean; conflict: boolean; id: string }> {
+  if (liveLease) throw new Error('Close Live Share first');
   const created = { ...newDraft(text), title, format };
   // Save even when autosave is off: importing or choosing a template is an explicit save action.
   if (!state.db) throw new Error('browser storage cannot be used');
@@ -1237,7 +1268,7 @@ async function createDocumentFrom({ title, text, format }: { title: string; text
   return { ...(await switchDraft(result.draft.id)), id: result.draft.id };
 }
 
-setupExportImport({
+if (!liveLease) setupExportImport({
   exportSurface: () => ({
     title: draftTitle.value.trim() || UNTITLED_TITLE,
     text: field.value, format: state.active.format,
@@ -1250,7 +1281,7 @@ setupExportImport({
 });
 // Documents → From template or example… (#390, #568): it becomes a new document, like Import, open for editing.
 document.querySelector<HTMLButtonElement>('#new-from-template')!.addEventListener('click', () => {
-  if (viewMode) return;
+  if (liveLease || viewMode) return;
   void chooseTemplate(document.querySelector<HTMLButtonElement>('#doc-menu-open')).then(async template => {
     if (!template) return;
     let text: string;
@@ -1277,7 +1308,7 @@ document.querySelector<HTMLButtonElement>('#new-from-template')!.addEventListene
   });
 });
 // Documents → History… (#37): an older version opens as a new document, like Import.
-setupHistoryDialog({
+if (!liveLease) setupHistoryDialog({
   database: () => state.db,
   shown: () => ({ id: state.active.id, title: draftTitle.value.trim() || UNTITLED_TITLE, text: field.value, format: documentFormat(state.active), private: privateNow(state.active) }),
   isViewMode: () => viewMode,
@@ -1287,6 +1318,7 @@ setupHistoryDialog({
 });
 // Share document: the shown title and text, like Export. Documents no longer repeats it (#459).
 document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('click', event => {
+  if (liveLease) return;
   const opener = event.currentTarget as HTMLElement;
   const stopFollowing: Array<() => void> = [];
   const documentId = state.active.id;
@@ -1320,7 +1352,7 @@ document.querySelector<HTMLButtonElement>('#share-open')!.addEventListener('clic
 });
 // Documents → Save to account / Open from account… (#435): only in builds with accounts. The
 // account lives on the page that owns Settings: the host page, or this one when it stands alone.
-if (import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN && !viewMode) {
+if (!liveLease && import.meta.env.VITE_ACCOUNT_API && import.meta.env.VITE_ACCOUNT_SIGN_IN && !viewMode) {
   void import('./ui/account-documents').then(({ setupAccountDocuments }) => setupAccountDocuments({
     api: () => (embedded ? hostPageApi() : (window as HostWindow))?.__typebridgeAccountDocuments?.() ?? null,
     current: () => {
@@ -1350,7 +1382,7 @@ const leaveGuards = createLeaveGuards(state, {
 const { prepareUpdateReload, reloadAfterUpdate } = leaveGuards;
 updateStats();
 
-if (!embedded) {
+if (!embedded && !liveLease) {
   setupResetSettings({ actions: [
     ['appearance', appearanceSettings.reset], ['window layout', windowLayoutSettings.reset],
     ['typing mode/shortcut', typingSettings.reset], ['custom rules', resetRules], ['Find options', resetOptions],
@@ -1365,6 +1397,7 @@ function applyPrivateSessionFromStorage(): void {
   catch { return; }
   if (privateSession) privateSession.checked = sessionOn;
   void autosaveToggle?.applySessionChange(sessionOn);
+  liveSession?.visibilityChanged();
 }
 
 // A shared preference changed in another window: re-read it here (view/prefs-apply.ts).
@@ -1387,7 +1420,7 @@ window.addEventListener('storage', event => {
 });
 
 // Host page registers the service worker and shows the update notice once (#175 step 3).
-if (!embedded && 'serviceWorker' in navigator && import.meta.env.PROD) {
+if (!liveLease && !embedded && 'serviceWorker' in navigator && import.meta.env.PROD) {
   afterPageLoad(() => {
     void navigator.serviceWorker.register('/sw.js', { scope: '/' })
       .then(registration => watchForUpdates(registration, {
@@ -1429,6 +1462,7 @@ function handleStorageClear(): void {
   state.db?.close(); state.db = undefined;
   const held = state.ownership; state.ownership = undefined; void held?.release();
   state.storageProblem = 'Storage is being cleared.';
+  liveSession?.visibilityChanged();
   recoveryNotice.hidden = false; recoveryNotice.textContent = state.storageProblem;
   syncAutosaveControl();
 }
@@ -1451,7 +1485,7 @@ function stopForClearReload(): void {
 }
 // The host calls this on every child before reloading itself (including a still-booting editor).
 exposeEditorWindowApi({ __typebridgeStopForStorageClear: stopForClearReload });
-onStorageClear(finishStorageClear);
+onStorageClear(detail => { if (!liveSeed || !detail.documentId || detail.documentId === liveSeed.draft.id) finishStorageClear(detail); });
 installStorageClearReload({
   stop: stopForClearReload,
   delegate: here => {
@@ -1461,12 +1495,13 @@ installStorageClearReload({
   },
 });
 try {
+  if (liveLease) throw new Error('Isolated live host');
   const parentNotice = embedded && windowId === 'main' ? window.parent.document.documentElement.dataset.clearedNotice : undefined;
   const notice = parentNotice === 'here' || parentNotice === 'elsewhere' ? 'elsewhere' : takeClearedNotice(sessionStorage);
   if (notice) { recoveryNotice.hidden = false; recoveryNotice.textContent = clearedNoticeText(notice); }
 } catch { /* Optional one-shot notice when session storage is unavailable. */ }
-setupClearLocalData();
-document.querySelector<HTMLButtonElement>('#clear-document-data')?.addEventListener('click', () => { void autosaveToggle?.clearSavedData(); });
+if (!liveLease) setupClearLocalData();
+document.querySelector<HTMLButtonElement>('#clear-document-data')?.addEventListener('click', () => { if (!liveLease) void autosaveToggle?.clearSavedData(); });
 
 // Hosted owners can confirm exact saved-copy activation. Readers still use the
 // existing safe matching/create path until #330 requester integration ships.
@@ -1507,4 +1542,104 @@ if (embedded && !viewMode && windowId && !state.storageCleared) {
     },
     activate: request => hostPageApi()?.__typebridgeActivateExistingEditor?.(windowId, request.documentId, window) === true,
   });
+}
+
+
+// Real ordinary editor host mount for an already validated, one-shot internal
+// Live Share lease. The shipped editor entry has no launch path to this code.
+if (liveLease && liveSeed) {
+  const lease = liveLease, seed = liveSeed;
+  const controls = createLiveMainControls(document, document.querySelector('.topbar')!, seed.mode);
+  const identityCurrent = () => state.active.id === seed.draft.id && workspace.documentId() === seed.draft.id;
+  let closing = false, shownLive = false;
+  const allowed = () => !closing && lease.active() && identityCurrent() && !state.storageCleared && !state.storageProblem && !privateNow(state.active)
+    && (seed.mode === 'view' || !!state.db);
+  const localAccess = () => allowed() && !viewMode && identityCurrent() && !!state.ownership && state.ownership.documentId === seed.draft.id && !state.editBlock && !state.transferFrozen;
+  const surface = createLiveEditorSurface({
+    editor, titleEditor, snapshot,
+    setFormat: format => { state.active.format = format; },
+    withoutEditTracking: apply => {
+      const old = state.suppressEditTracking; state.suppressEditTracking = true;
+      try { apply(); } finally { state.suppressEditTracking = old; }
+    },
+    afterBaseline: () => {
+      syncTitleTooltip(); updateStats(); updateSaveIndicator(); markdownView?.sync();
+      if (seed.mode === 'edit' && localAccess()) {
+        // The remote change is not a user's keystroke or undo operation, but
+        // its local mirror is saved by the existing ordinary Saver.
+        workspace.setDirty(true); workspace.bumpContentRevision(); saver.saveSoon();
+      }
+    },
+  });
+  const setLiveReadOnly = (blocked: boolean) => {
+    liveRemoteBlocked = blocked;
+    surface.setReadOnly(blocked || renderedMode || viewMode);
+    applyEditAccess(); syncMutationControls(); updateSaveIndicator();
+  };
+  async function recoverLocalCopy(frozen: StoredDraft): Promise<boolean> {
+    if (!lease.active() || !identityCurrent() || frozen.id !== seed.draft.id || privateNow(state.active)) return false;
+    const generation = state.storageGeneration;
+    const copy: StoredDraft = { ...frozen, id: crypto.randomUUID(), revision: 0, updatedAt: Date.now() };
+    delete copy.localLiveMirror; delete copy.private; delete copy.inputEpoch; delete copy.upTo;
+    const supplied = state.db;
+    const db = supplied ?? await openDraftDatabase();
+    try {
+      if (!lease.active() || !identityCurrent() || generation !== state.storageGeneration || privateNow(state.active)) return false;
+      const result = await commitDraft(db, copy, 0);
+      if (result.ok) { postSignal('saved', result.draft.id, result.draft.revision); return true; }
+      return false;
+    } finally { if (!supplied) db.close(); }
+  }
+  void (async () => {
+    try {
+      await ownerReady;
+      await initializeLiveMirror(state, seed, {
+        active: lease.active, privateNow: () => privateNow(state.active),
+        openDatabase: () => openDraftDatabase(handleDatabaseUpgrade),
+        get: getStoredDraft, acquire: acquireFor, install: installOwnership,
+        show: () => showDraft({ restorePosition: false }), persist, workspace,
+      });
+      if (!lease.active()) throw new Error('Live mirror unavailable');
+      field.disabled = false; draftTitle.disabled = false; findInput.disabled = false; replaceInput.disabled = false;
+      markdownView?.sync();
+      const detach = () => {
+        liveSession = undefined; controls.detach(); setLiveReadOnly(true);
+        document.removeEventListener('visibilitychange', visibility);
+        window.removeEventListener('pagehide', pageHide);
+        if (!shownLive) delete document.documentElement.dataset.liveMounted;
+        else controls.disconnected();
+      };
+      const visibility = () => liveSession?.visibilityChanged();
+      const pageHide = () => { liveSession?.close(); detach(); };
+      lease.complete({
+        workspace, editor: { ...surface, setReadOnly: setLiveReadOnly }, ordinarySaver: saver,
+        allowed, mayEditLocal: localAccess, mayPublish: () => mayWrite() && localAccess(),
+        visible: () => document.visibilityState === 'visible', recoverCopy: recoverLocalCopy,
+        status: controls.status, detach,
+        attachSession(session, closeSession) {
+          liveSession = session;
+          controls.attach(session, async () => {
+            // Explicit Close preserves local dirty text. A failed/blocked local
+            // save keeps this host open; it never opens another ordinary doc.
+            const wasBlocked = liveRemoteBlocked;
+            closing = true; session.visibilityChanged(); setLiveReadOnly(true);
+            if (seed.mode === 'edit' && workspace.dirty()) {
+              const saved = await persist();
+              if (!saved.saved || saved.conflict || workspace.dirty()) { closing = false; setLiveReadOnly(wasBlocked); session.visibilityChanged(); return false; }
+            }
+            closeSession();
+            window.location.assign('/editor.html');
+            return true;
+          });
+          document.addEventListener('visibilitychange', visibility);
+          window.addEventListener('pagehide', pageHide, { once: true });
+          shownLive = true; document.documentElement.dataset.liveMounted = '1';
+        },
+      });
+    } catch {
+      lease.fail(); controls.detach();
+      const status = document.getElementById('live-boot-message');
+      if (status) status.textContent = 'Live document could not be opened safely. No ordinary document was opened.';
+    }
+  })();
 }

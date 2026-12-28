@@ -10,17 +10,20 @@ import { newDraft } from '../editor/drafts';
 import type { StoredDraft } from '../editor/indexeddb';
 import { createLiveDocumentSession, liveContent, type LiveDocumentStore, type LiveMode, type LiveSessionDeps, type LiveSnapshot } from './live-document-session';
 
-type OrdinaryHost = Omit<LiveSessionDeps, 'store' | 'initial' | 'mode'> & {
+export type OrdinaryLiveHost = Omit<LiveSessionDeps, 'store' | 'initial' | 'mode'> & {
   /** Detach only live hookup. The ordinary host owns local preservation/close. */
   detach(): void;
+  /** Hook the live controls to the mounted ordinary host; no secrets passed. */
+  attachSession?(session: ReturnType<typeof createLiveDocumentSession>, detach: () => void): void;
 };
+export interface LiveHostSeed { snapshot: LiveSnapshot; mode: LiveMode; draft: StoredDraft }
 interface HostOptions {
   enabled: () => boolean;
   requestedMode: LiveMode;
   signal: AbortSignal;
   /** Must construct the real ordinary host/mirror for this mode, not repurpose
    * a View Saver or silently replace preexisting dirty local data. */
-  mountOrdinary: (seed: { snapshot: LiveSnapshot; mode: LiveMode; draft: StoredDraft }) => Promise<OrdinaryHost>;
+  mountOrdinary: (seed: LiveHostSeed) => Promise<OrdinaryLiveHost>;
 }
 export type LiveHostResult =
   { kind: 'mounted'; mode: LiveMode; session: ReturnType<typeof createLiveDocumentSession>; detach: () => void }
@@ -28,7 +31,7 @@ export type LiveHostResult =
 
 async function mountStore(store: LiveDocumentStore, options: HostOptions): Promise<LiveHostResult> {
   if (!options.enabled() || options.signal.aborted) { store.dispose?.(); return { kind: 'disabled' }; }
-  let host: OrdinaryHost | undefined;
+  let host: OrdinaryLiveHost | undefined;
   const detachHost = () => { try { host?.detach(); } catch { /* Host retains its ordinary recovery policy. */ } };
   try {
     const first = await store.read(options.signal);
@@ -58,6 +61,7 @@ async function mountStore(store: LiveDocumentStore, options: HostOptions): Promi
     };
     options.signal.addEventListener('abort', detach, { once: true });
     if (options.signal.aborted || !options.enabled()) { detach(); return { kind: 'disabled' }; }
+    try { ordinary.attachSession?.(session, detach); } catch { detach(); return { kind: 'unavailable' }; }
     session.start();
     return { kind: 'mounted', mode, session, detach };
   } catch {

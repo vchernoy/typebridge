@@ -16,6 +16,8 @@ import type { DocumentSignal } from './signals';
 
 export type RecoveryDeps = {
   viewMode: boolean;
+  /** Live host may journal its own mirror but never enumerate other backups. */
+  isolated?: boolean;
   autosave: HTMLInputElement;
   /** False while privateNow (#257). */
   mayWrite: () => boolean;
@@ -120,6 +122,7 @@ export function createRecovery(state: EditorState, status: StatusLine, deps: Rec
     recoveryTimer = setTimeout(() => { recoveryTimer = undefined; void renderRecovery(); }, 1200);
   }
   async function renderRecovery(): Promise<void> {
+    if (deps.isolated) return;
     const version = ++recoveryRenderVersion;
     const generation = state.storageGeneration;
     const storageCurrent = (): boolean => generation === state.storageGeneration;
@@ -215,7 +218,7 @@ export function createRecovery(state: EditorState, status: StatusLine, deps: Rec
       group.append(button, discard); recoveryPanel.append(group);
     }
   }
-  if (!deps.viewMode) {
+  if (!deps.viewMode && !deps.isolated) {
     window.addEventListener('storage', event => { if (event.key?.startsWith(RECOVERY_PREFIX)) queueRecovery(); });
     setInterval(queueRecovery, 5000);
   }

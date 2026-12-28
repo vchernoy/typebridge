@@ -14,7 +14,9 @@ import { AccountClient } from '../account/client';
 import { generateKey, openLiveDocument, sealLiveDocument, wrapLiveKey } from '../account/keys';
 import { openStoredDocument, saveDocument, setUpAccount } from '../account/session';
 import type { AccountDocumentContent } from '../account/documents';
-import { openRecipientLiveHost, openOwnerLiveHost } from './live-document-host';
+import { openRecipientLiveHost, openOwnerLiveHost, type LiveHostSeed } from './live-document-host';
+import { createMainLiveMountGate } from './live-main-mount';
+import { initializeLiveMirror } from './live-mirror-boot';
 import { createOwnedLiveShare, revokeOwnedLiveShare } from '../account/live-share-owner';
 import { readConfirmedOriginal, readOwnedLiveRevision } from '../account/live-share-document';
 import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
@@ -137,6 +139,50 @@ function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, dra
   const type = (text: string) => editor.replaceRange(0, field.value.length, text);
   return { workspace, state, local, editor, titleEditor, field, title, snapshot, saver, journalEdit, append, savedCopies, read, commit,
     recoverCopy, recovered, notify, afterBaseline, host, session, type, remote: (next: LiveSnapshot) => { remote = next; } };
+}
+
+
+// This is a synthetic DOM surface but uses the actual one-shot handoff and
+// forced mirror boot installed in main.ts, alongside actual ordinary
+// Editor/Workspace/Saver and the encrypted Worker in the test below.
+async function mountThroughMainBoot(seed: LiveHostSeed, life: AbortSignal) {
+  const gate = createMainLiveMountGate();
+  let fixture!: ReturnType<typeof setup>;
+  const host = await gate.mount({
+    seed, signal: life, enabled: () => true, isolated: () => true, allowLocalMirror: seed.mode === 'edit',
+    async loadMain() {
+      const claim = gate.claim(true);
+      if (claim.kind !== 'live') throw new Error('No main mount lease');
+      const lease = claim.lease;
+      fixture = setup(seed.mode, seed.snapshot, seed.draft.id);
+      const { state, workspace, editor, titleEditor, saver } = fixture;
+      const owner = state.ownership!;
+      state.active = { id: 'unrelated-placeholder', title: '', text: '', updatedAt: 1, revision: 0 };
+      state.db = undefined; state.ownership = undefined;
+      const openDatabase = vi.fn(async () => ({ close: vi.fn() }) as unknown as IDBDatabase);
+      const acquire = vi.fn(async () => ({ ownership: owner, block: '' as const, generation: 0 }));
+      await initializeLiveMirror(state, lease.seed, {
+        active: lease.active, privateNow: () => false, openDatabase,
+        get: async (_db, id) => { expect(id).toBe(seed.draft.id); return undefined; },
+        acquire, install: access => { state.ownership = access.ownership; },
+        show: () => {
+          workspace.bumpSessionGeneration(); workspace.setDocumentId(state.active.id);
+          editor.load(state.active.text); titleEditor.load(state.active.title); workspace.setDirty(false);
+        },
+        persist: saver.persist, workspace,
+      });
+      if (seed.mode === 'edit') {
+        expect(state.active).toMatchObject({ id: seed.draft.id, revision: 1, localLiveMirror: true });
+        expect(fixture.savedCopies).toHaveLength(1);
+        expect(fixture.savedCopies[0]).toMatchObject({ id: seed.draft.id, ...seed.snapshot.content, localLiveMirror: true });
+      } else {
+        expect(openDatabase).not.toHaveBeenCalled(); expect(acquire).not.toHaveBeenCalled();
+        expect(fixture.savedCopies).toHaveLength(0);
+      }
+      lease.complete(fixture.host);
+    },
+  });
+  return { fixture, host };
 }
 
 describe('ordinary live editor session seam (synthetic fields, actual Editor/Workspace/Saver)', () => {
@@ -464,7 +510,7 @@ describe('disabled actual shared-host mounting seam', () => {
     const ownerLife = new AbortController(), viewLife = new AbortController(), editLife = new AbortController();
     let editor!: ReturnType<typeof setup>, rendered!: ReturnType<typeof setup>, guest!: ReturnType<typeof setup>;
     const own = await openOwnerLiveHost(owner, made.identity, { enabled: () => true, requestedMode: 'edit', signal: ownerLife.signal,
-      mountOrdinary: async seed => { editor = setup(seed.mode, seed.snapshot, seed.draft.id); return editor.host; } });
+      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, ownerLife.signal); editor = mounted.fixture; return mounted.host; } });
     expect(own.kind).toBe('mounted');
     if (own.kind !== 'mounted') throw new Error('Owner did not mount');
     const viewScrub = vi.fn(), editScrub = vi.fn();
@@ -472,7 +518,7 @@ describe('disabled actual shared-host mounting seam', () => {
       location: new URL(made.href, origin), history: { replaceState: viewScrub }, fetchImpl: async (url, init) => {
         expect(viewScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1'); return server.fetch(url, init);
       },
-      mountOrdinary: async seed => { rendered = setup(seed.mode, seed.snapshot, seed.draft.id); return rendered.host; } });
+      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, viewLife.signal); rendered = mounted.fixture; return mounted.host; } });
     const anon = await openRecipientLiveHost({ enabled: () => true, requestedMode: 'edit', signal: editLife.signal,
       location: new URL(made.href, origin), history: { replaceState: editScrub }, fetchImpl: async (url, init) => {
         expect(editScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1');
@@ -483,7 +529,7 @@ describe('disabled actual shared-host mounting seam', () => {
         }
         return response;
       },
-      mountOrdinary: async seed => { guest = setup(seed.mode, seed.snapshot, seed.draft.id); return guest.host; } });
+      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, editLife.signal); guest = mounted.fixture; return mounted.host; } });
     expect(view.kind).toBe('mounted'); expect(anon.kind).toBe('mounted');
     if (view.kind !== 'mounted' || anon.kind !== 'mounted') throw new Error('Recipients did not mount');
     expect([own.mode, view.mode, anon.mode]).toEqual(['edit', 'view', 'edit']);

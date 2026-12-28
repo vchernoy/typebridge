@@ -55,7 +55,7 @@ export function chooseBootDocument(input: BootChoiceInput): BootChoice {
             const fresh = input.allocateNew();
             return selected && isDocumentId(selected) ? { ...fresh, id: selected } : fresh;
           })()
-        : drafts[0])
+        : drafts.find(draft => !draft.localLiveMirror))
       ?? input.fallback;
   return { chosen, restorePending, clearPendingCopy };
 }

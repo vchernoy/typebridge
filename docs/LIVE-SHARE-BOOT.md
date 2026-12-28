@@ -35,3 +35,49 @@ accidentally restore a different local document behind a live link.
   after page load, or immediately when the delayed main module arrives after
   that event. This preserves offline support for delayed dynamic imports;
   embedded windows still leave registration to their host.
+
+## Disabled main-host integration candidate
+
+The internal `mountExistingMainLiveHost` lease now connects the tested owner
+and recipient host factories to the **existing** editor main module. It accepts
+only an already-opened, scrubbed top-level live marker, explicit feature
+approval, and for Edit, explicit consent to create a separate **plaintext
+local working mirror**. There is still no production caller or enabled route.
+The early disabled gate discards actual link secrets. A future enabled entry
+still needs the one-shot capability handoff and reviewed consent UI.
+
+The mount lease is consumed once before ordinary main initialization. Failure,
+abort, a late import or a direct unseeded live import cannot restore an
+ordinary document. Only allowlisted plain document fields and a fresh random
+local UUID enter the local draft, never the capability, encryption key,
+private original ID or shared identity. View construction uses the ordinary
+read-only editor and renderer but does not open the document DB, save or claim
+ownership. Rendered inputs and presentation are memory-only. View cannot be
+promoted without constructing a new explicitly consented writable host.
+
+For Edit, the actual ordinary ownership/Saver commits a baseline first and
+then uses the usual local Undo/Redo, change log, recovery journal and version
+keeper. The mirror is marked `localLiveMirror` (local ID only), labelled in
+Documents for later deliberate recovery/deletion, and excluded from default
+ordinary boot choice; the live window does not set the ordinary active draft
+hint or enumerate ordinary documents/backups. A deliberately selected local
+mirror in ordinary Documents is just local text, not a link. Ordinary account,
+history, import, portable sharing, document-switch and settings surfaces are
+not installed/exposed in the isolated live host; explicit copy and close do
+not switch an existing ordinary editor's document.
+
+The present mount UI exposes explicit Publish, Keep local copy, recovery and
+Close; an uncertain server acknowledgement never claims success. Owner link
+creation/revoke/reissue, history and Save Back controls still need integration.
+Automatic remote publishing after the normal local Saver, browser unload/
+recovery acceptance, account-lock UI, and explicit mode-selection consent
+before entry are also follow-ups. No claim that this code is currently
+reachable from a normal share URL, a deployed feature, or verified in a real
+browser.
+
+Synthetic DOM tests exercise the real one-shot lease + forced-mirror boot via
+the existing Editor/Workspace/Saver harness, including owner and independent
+anonymous View/Edit sessions through the actual encrypted Worker API. They
+do not load/evaluate all of main.ts in a real browser. Full Chromium/Firefox/
+WebKit acceptance, production proxy/restore-epoch/security/budget gates remain
+required.

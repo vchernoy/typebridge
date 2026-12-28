@@ -31,10 +31,10 @@
       #live-boot-status {
         display: none;
       }
-      html[data-live-boot] body > :not(#live-boot-status) {
+      html[data-live-boot]:not([data-live-mounted]) body > :not(#live-boot-status) {
         display: none !important;
       }
-      html[data-live-boot] #live-boot-status {
+      html[data-live-boot]:not([data-live-mounted]) #live-boot-status {
         display: block !important;
       }
       html[data-live-boot="scrub_failed"] #live-boot-close {

@@ -8,6 +8,8 @@ import type { StoredDraft } from '../editor/indexeddb';
 
 export function setupMarkdownView(deps: {
   key: string;
+  /** Live windows own their presentation in memory, not a reused ordinary hint. */
+  memoryView?: 'edit' | 'rendered';
   inputAccess: () => EditableInputAccess;
   shown: () => StoredDraft;
   text: () => string;
@@ -88,8 +90,8 @@ export function setupMarkdownView(deps: {
   let focusInputs: string | undefined;
   const inputState = createEditableInputs(deps.inputAccess, () => { focusInputs = deps.shown().id; previous = ''; sync(); });
   let attachment: Awaited<ReturnType<typeof inputState.prepare>> | undefined;
-  let preferred = 'edit';
-  try { if (sessionStorage.getItem(deps.key) === 'rendered') preferred = 'rendered'; } catch { /* Edit fallback. */ }
+  let preferred = deps.memoryView ?? 'edit';
+  if (!deps.memoryView) try { if (sessionStorage.getItem(deps.key) === 'rendered') preferred = 'rendered'; } catch { /* Edit fallback. */ }
   let generation = 0;
   let previous = '';
   let live: ReturnType<typeof import('./active-renderer').mountDocument> | undefined;
@@ -100,7 +102,7 @@ export function setupMarkdownView(deps: {
   const stop = (): void => { generation++; clearTimeout(timer); stopDiagnostics(); renderer?.cancel(); attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined; };
   function edit(): void {
     preferred = 'edit';
-    try { sessionStorage.setItem(deps.key, preferred); } catch { /* Per-window preference is optional. */ }
+    if (!deps.memoryView) try { sessionStorage.setItem(deps.key, preferred); } catch { /* Per-window preference is optional. */ }
     sync();
   }
   async function render(text: string): Promise<void> {
@@ -179,7 +181,7 @@ export function setupMarkdownView(deps: {
     button.addEventListener('click', () => {
       if (!deps.canChangeView()) return;
       preferred = view;
-      try { sessionStorage.setItem(deps.key, preferred); } catch { /* Optional. */ }
+      if (!deps.memoryView) try { sessionStorage.setItem(deps.key, preferred); } catch { /* Optional. */ }
       sync();
     });
   }
