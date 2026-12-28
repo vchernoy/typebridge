@@ -479,3 +479,15 @@ budget and address durable abandoned fences (do not drop unsettled fences
 until writer quiescence is proven), plus an explicit user-approved
 archive/deletion and storage-quota policy. No cleanup scheduling or
 production data retention behavior changes in this rate-budget slice.
+
+Observed outer feature disable, abort or route/isolation loss is terminal
+for a mounted recipient or owner session. The same one-shot lifetime
+predicate fences dispatch and post-await adoption; re-enabling the flag
+or restoring the route cannot revive an old transport. It disposes the
+transport's cached snapshot/key/capability and cancels in-flight work.
+Local editor text, Undo/Redo, ordinary isolated draft and explicitly
+requested Keep local copy remain separate from remote authorization
+(with the ordinary identity, privacy and storage checks intact).
+Ordinary temporary local pause, hidden windows and Rendered presentation
+do not end the outer lifetime. Already-dispatched mutations can still
+have committed; terminal access loss makes no rollback claim.

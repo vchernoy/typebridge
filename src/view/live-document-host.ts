@@ -34,6 +34,17 @@ export type LiveHostResult =
   { kind: 'mounted'; mode: LiveMode; session: ReturnType<typeof createLiveDocumentSession>; detach: () => void }
   | { kind: 'ordinary' | 'invalid' | 'missing' | 'scrub_failed' | 'disabled' | 'denied' | 'unavailable' | 'editor_conflict' };
 
+/** Once an outer isolation check fails, reopening must use a fresh host
+ * and authorization. The same latched predicate is used at dispatch and
+ * after awaits so an observed transient false cannot be hidden by re-enable. */
+export function latchLiveLifetime(check: () => boolean): () => boolean {
+  let ended = false;
+  return () => {
+    if (!ended && !check()) ended = true;
+    return !ended;
+  };
+}
+
 export async function mountStore(store: LiveDocumentStore, options: HostOptions): Promise<LiveHostResult> {
   if (!options.enabled() || options.signal.aborted) { store.dispose?.(); return { kind: 'disabled' }; }
   let host: OrdinaryLiveHost | undefined;
@@ -57,8 +68,20 @@ export async function mountStore(store: LiveDocumentStore, options: HostOptions)
       detachHost(); store.dispose?.(); return { kind: 'editor_conflict' };
     }
     const ordinary = host;
+    // Outer route/feature/lifetime loss is terminal once observed. It is
+    // distinct from transient ordinary persistence/visibility/Rendered policy.
+    // Retain the local mirror and its explicit recovery controls, not the
+    // transport's plaintext cache, token or epoch key.
+    let ended = false;
+    const outerActive = () => {
+      if (!ended && (!options.enabled() || options.signal.aborted)) {
+        ended = true; session.endAccess();
+      }
+      return !ended;
+    };
     const session = createLiveDocumentSession({ ...ordinary, store, initial, mode,
-      allowed: () => options.enabled() && !options.signal.aborted && ordinary.allowed() });
+      allowed: () => outerActive() && ordinary.allowed(),
+      mayRecoverLocal: ordinary.mayRecoverLocal ?? ordinary.allowed });
     let detached = false;
     const detach = () => {
       if (detached) return;
@@ -89,8 +112,8 @@ export async function openRecipientLiveHost(options: HostOptions & {
   try {
     if (options.location.origin !== origin) return { kind: 'scrub_failed' };
     const path = options.location.pathname;
-    const active = () => options.enabled() && !options.signal.aborted && options.location.origin === origin &&
-      options.location.pathname === path && isScrubbedLive(options.location);
+    const active = latchLiveLifetime(() => options.enabled() && !options.signal.aborted && options.location.origin === origin &&
+      options.location.pathname === path && isScrubbedLive(options.location));
     const store = await createRecipientLiveStore(origin, route.capability, (url, init) => {
       if (!active()) return Promise.reject(new Error('Live request cancelled'));
       return (options.fetchImpl ?? fetch)(url, init);
@@ -102,7 +125,8 @@ export async function openRecipientLiveHost(options: HostOptions & {
 /** Owner host gets an authenticated identity from explicit owner selection,
  * not the guest link or its key. History and Save Back are separate owner actions. */
 export async function openOwnerLiveHost(account: LiveOwnerAccount, identity: LiveLinkIdentity, options: HostOptions): Promise<LiveHostResult> {
-  return mountStore(createOwnerLiveStore(account, identity), options);
+  const active = latchLiveLifetime(() => options.enabled() && !options.signal.aborted);
+  return mountStore(createOwnerLiveStore(account, identity, undefined, active), { ...options, enabled: active });
 }
 
 
@@ -115,15 +139,16 @@ export async function openSelectedOwnerLiveHost(account: LiveOwnerAccount, descr
   if (!options.enabled() || options.signal.aborted) return { kind: 'disabled' };
   const unlocked = unlockStamp(account.use());
   if (!unlocked || unlocked.keyId !== selected.keyId) return { kind: 'denied' };
-  const opening = () => options.enabled() && !options.signal.aborted && unlockStamp(account.unlocked) === unlocked;
-  const store = createOwnerLiveStore(account, selected.identity, selected, () => options.enabled() && !options.signal.aborted);
+  const active = latchLiveLifetime(() => options.enabled() && !options.signal.aborted);
+  const opening = () => active() && unlockStamp(account.unlocked) === unlocked;
+  const store = createOwnerLiveStore(account, selected.identity, selected, active);
   // Preserve the local document after lock, but immediately end remote
   // authorization. Opening itself remains fenced throughout awaited operations.
   let mounted = false;
   const holder: { session?: ReturnType<typeof createLiveDocumentSession> } = {};
   const changed = () => { if (unlockStamp(account.unlocked) !== unlocked) holder.session?.endAccess(); };
   const unsubscribe = account.onChange(changed);
-  const result = await mountStore(store, { ...options, requestedMode: selected.mode, enabled: () => { const enabled = options.enabled(); if (!enabled) store.dispose?.(); return enabled && (mounted || opening()); },
+  const result = await mountStore(store, { ...options, requestedMode: selected.mode, enabled: () => active() && (mounted || opening()),
     onDetach: () => { unsubscribe(); options.onDetach?.(); } });
   if (result.kind !== 'mounted') { unsubscribe(); return result; }
   if (!opening()) { result.detach(); return { kind: 'denied' }; }

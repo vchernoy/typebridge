@@ -15,7 +15,7 @@ import { AccountClient } from '../account/client';
 import { generateKey, openLiveDocument, sealLiveDocument, wrapLiveKey } from '../account/keys';
 import { openStoredDocument, saveDocument, setUpAccount } from '../account/session';
 import type { AccountDocumentContent } from '../account/documents';
-import { openRecipientLiveHost, openOwnerLiveHost, type LiveHostSeed } from './live-document-host';
+import { openRecipientLiveHost, openOwnerLiveHost, mountStore, type LiveHostSeed } from './live-document-host';
 import { createMainLiveMountGate } from './live-main-mount';
 import { initializeLiveMirror } from './live-mirror-boot';
 import { createMainLiveSurface, editorHostTitle } from './live-main-surface';
@@ -860,6 +860,82 @@ describe('disabled actual shared-host mounting seam', () => {
     expect(editor.host.detach).toHaveBeenCalledTimes(1);
     expect(rendered.host.detach).toHaveBeenCalledTimes(1);
     expect(guest.host.detach).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['recipient-disable', 'recipient-route', 'legacy-owner-disable'] as const)('observed outer lifetime loss is terminal for %s but local recovery remains', async how => {
+    const now = 1_700_000_000_000, server = accountTestServer({ now });
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    const origin = 'https://typebridge.net', token = await testToken('user_a', now);
+    const requests = vi.fn(server.fetch), client = new AccountClient(origin + '/api/v1', async () => token, requests);
+    const unlocked = await setUpAccount(client), unsubscribe = vi.fn();
+    const owner = { client, use: () => unlocked, unlocked, onChange: () => unsubscribe };
+    const originalId = ID(98);
+    await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
+    const made = await createOwnedLiveShare(owner, await readConfirmedOriginal(owner, originalId), '/editor.html', 'edit', now + 60_000);
+    if (made.kind !== 'shared') throw new Error('Create did not succeed');
+    const life = new AbortController(), route = liveTestLocation(made.href, origin);
+    let enabled = true, fixture!: ReturnType<typeof setup>;
+    const options = { enabled: () => enabled, requestedMode: 'edit' as const, signal: life.signal,
+      mountOrdinary: async (seed: LiveHostSeed) => {
+        const mounted = await mountThroughMainBoot(seed, life.signal);
+        fixture = mounted.fixture; return mounted.host;
+      } };
+    const result = how === 'legacy-owner-disable' ? await openOwnerLiveHost(owner, made.identity, options) :
+      await openRecipientLiveHost({ ...options, ...route, fetchImpl: requests });
+    if (result.kind !== 'mounted') throw new Error('Not mounted');
+    await vi.waitFor(() => expect(fixture.notify).toHaveBeenLastCalledWith('synced'));
+    fixture.type('local unsent content');
+    // Ordinary local pause is transient, not an outer capability loss.
+    fixture.local.allowed = false; result.session.visibilityChanged();
+    expect(fixture.notify).toHaveBeenLastCalledWith('paused');
+    fixture.local.allowed = true;
+    await result.session.poll();
+    const before = requests.mock.calls.length;
+    if (how === 'recipient-route') route.location.search = '';
+    else enabled = false;
+    result.session.visibilityChanged();
+    expect(fixture.notify).toHaveBeenLastCalledWith('denied');
+    expect(fixture.field.readOnly).toBe(true);
+    expect(fixture.field.value).toBe('local unsent content');
+    expect(fixture.editor.canUndo).toBe(true);
+    expect(requests).toHaveBeenCalledTimes(before);
+    // Restoring the feature/route cannot revive the transferred transport.
+    enabled = true; if (how === 'recipient-route') route.location.search = '?live=1';
+    result.session.visibilityChanged(); await result.session.poll();
+    await vi.advanceTimersByTimeAsync(3 * LIVE_POLL_MS);
+    expect(await result.session.save()).toBe(false);
+    expect(await result.session.keepLocalCopy()).toBe(true);
+    expect(fixture.recovered.at(-1)).toMatchObject({ text: 'local unsent content' });
+    expect(requests).toHaveBeenCalledTimes(before);
+    if (how === 'legacy-owner-disable') expect(unsubscribe).toHaveBeenCalledTimes(1);
+    life.abort();
+    expect(fixture.host.detach).toHaveBeenCalledTimes(1);
+    expect(fixture.field.value).toBe('local unsent content');
+  });
+
+  it('active abort disposes transferred store immediately and does not apply an in-flight snapshot', async () => {
+    const life = new AbortController(), delayed = deferred<LiveRead>(), dispose = vi.fn();
+    let fixture!: ReturnType<typeof setup>, observed: AbortSignal | undefined;
+    const read = vi.fn<LiveDocumentStore['read']>()
+      .mockResolvedValueOnce({ kind: 'snapshot', snapshot: initial })
+      .mockImplementation(signal => { observed = signal; return delayed.promise; });
+    const store: LiveDocumentStore = { read, commit: vi.fn(), dispose };
+    const result = await mountStore(store, { enabled: () => true, requestedMode: 'edit', signal: life.signal,
+      mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, life.signal); fixture = mounted.fixture; return mounted.host; } });
+    if (result.kind !== 'mounted') throw new Error('Not mounted');
+    expect(read).toHaveBeenCalledTimes(2);
+    fixture.type('draft still here');
+    life.abort();
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(observed?.aborted).toBe(true);
+    expect(fixture.host.detach).toHaveBeenCalledTimes(1);
+    delayed.resolve({ kind: 'snapshot', snapshot: future('late remote data') });
+    await vi.advanceTimersByTimeAsync(3 * LIVE_POLL_MS);
+    expect(fixture.field.value).toBe('draft still here');
+    expect(fixture.editor.canUndo).toBe(true);
+    await result.session.poll(); expect(await result.session.save()).toBe(false);
+    result.detach(); expect(dispose).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('a View grant cannot mount writable, and a host that conflicts with the new mirror identity is rejected without replacing its text', async () => {

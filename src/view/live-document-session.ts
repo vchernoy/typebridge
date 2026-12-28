@@ -98,6 +98,8 @@ export interface LiveSessionDeps {
   mode: LiveMode;
   /** False while private, storage is blocked, host is unmounted, or feature is disabled. */
   allowed: () => boolean;
+  /** Local recovery is separate from remote authorization; retains ordinary privacy/storage checks. */
+  mayRecoverLocal?: () => boolean;
   /** Existing local document ownership/read-only policy, independent of remote grant. */
   mayEditLocal: () => boolean;
   /** Ordinary autosave/ownership/private-mode write gate. */
@@ -120,6 +122,8 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   // new writable ordinary host/mirror with ownership and its own Saver.
   const writableHost = deps.mode === 'edit';
   let base = snapshotCopy(deps.initial), mode = deps.mode, pending: LiveSnapshot | undefined;
+  let storeDisposed = false;
+  const disposeStore = () => { if (!storeDisposed) { storeDisposed = true; deps.store.dispose?.(); } };
   let closed = false, denied = false, reconcileBeforeSave = false, limitObserved = false;
   let pollController: AbortController | undefined, writeController: AbortController | undefined, recovering = false;
   let timer: ReturnType<typeof setTimeout> | undefined, polling = false;
@@ -191,7 +195,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     cancelAuto(); scheduleAuto();
   }
 
-  function rejectAccess() { clearAutoIntent(); denied = true; pending = undefined; updateAccess(); tell('denied'); }
+  function rejectAccess() { clearAutoIntent(); denied = true; pending = undefined; disposeStore(); updateAccess(); tell('denied'); }
 
   function consider(snapshot: LiveSnapshot, started: ReturnType<typeof command>, recovered = false): void {
     if (!permitted() || !deps.visible() || !samePane(started)) return;
@@ -305,7 +309,10 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
    * authorization or traffic is needed to preserve already downloaded content.
    * Does not discard or modify the represented ordinary document. */
   async function keepLocalCopy(): Promise<boolean> {
-    if (!represented() || !deps.allowed() || deps.editor.snapshot().private || !deps.visible() || writeController || recovering || busy()) return false;
+    if (!represented()) return false;
+    // Observe terminal outer loss even if the explicit action is local-only.
+    deps.allowed();
+    if (!(deps.mayRecoverLocal ?? deps.allowed)() || deps.editor.snapshot().private || !deps.visible() || writeController || recovering || busy()) return false;
     pollController?.abort(); recovering = true;
     try { return await deps.recoverCopy(structuredClone(deps.editor.snapshot())); }
     catch { return false; }
@@ -313,7 +320,10 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   }
 
   function tick() {
-    if (!polling || !represented()) return;
+    if (!polling || !represented() || denied) return;
+    // Observe lifetime guards even when a failed read backed off network traffic.
+    deps.allowed();
+    if (denied) return;
     if (Date.now() < pollNotBefore) {
       timer = setTimeout(tick, pollNotBefore - Date.now()); return;
     }
@@ -322,7 +332,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   updateAccess();
   return {
     poll, save: () => save('manual'), noteLocalSave, recoverAndAdopt, keepLocalCopy, remoteDirty,
-    endAccess(): void { if (closed || denied) return; pollController?.abort(); writeController?.abort(); deps.store.dispose?.(); rejectAccess(); },
+    endAccess(): void { if (closed || denied) return; pollController?.abort(); writeController?.abort(); rejectAccess(); },
     base: () => snapshotCopy(base),
     pending: () => pending && snapshotCopy(pending),
     revisionLimit: atCap,
@@ -338,11 +348,11 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     visibilityChanged(): void {
       if (!permitted() || !deps.visible()) pollController?.abort();
       if (!writable() || !deps.visible()) { cancelAuto(); writeController?.abort(); }
-      if (!permitted()) tell('paused');
+      if (!permitted() && !denied) tell('paused');
       updateAccess();
       if (permitted() && deps.visible()) void poll(true);
     },
     start(): void { if (!polling && represented()) { polling = true; tick(); } },
-    close(): void { if (closed) return; closed = true; polling = false; clearTimeout(timer); clearAutoIntent(); pollController?.abort(); writeController?.abort(); deps.store.dispose?.(); },
+    close(): void { if (closed) return; closed = true; polling = false; clearTimeout(timer); clearAutoIntent(); pollController?.abort(); writeController?.abort(); disposeStore(); },
   };
 }

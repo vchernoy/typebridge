@@ -4,7 +4,7 @@
 import { LIVE_REVISION_MAX } from '../account/live-share-protocol';
 import { parseScrubbedLiveLink } from '../account/live-share-link';
 import { createRecipientLiveStore } from '../account/live-share-transport';
-import { mountStore, type LiveHostResult, type LiveHostSeed, type OrdinaryLiveHost } from './live-document-host';
+import { latchLiveLifetime, mountStore, type LiveHostResult, type LiveHostSeed, type OrdinaryLiveHost } from './live-document-host';
 import type { LiveDocumentStore, LiveMode } from './live-document-session';
 
 type Parts = Pick<Location, 'pathname' | 'search' | 'hash'>;
@@ -34,9 +34,9 @@ export function createRecipientLauncher(deps: Dependencies) {
   return async (captured: Parts): Promise<LiveHostResult | undefined> => {
     if (used) return undefined;
     used = true;
-    const life = new AbortController(), path = captured.pathname;
-    const active = () => !life.signal.aborted && !deps.signal.aborted && deps.enabled() && deps.isolated() &&
-      deps.location.search === '?live=1' && !deps.location.hash && deps.location.pathname === path;
+    const life = new AbortController(), path = captured.pathname, origin = deps.location.origin;
+    const active = latchLiveLifetime(() => !life.signal.aborted && !deps.signal.aborted && deps.enabled() && deps.isolated() &&
+      deps.location.origin === origin && deps.location.search === '?live=1' && !deps.location.hash && deps.location.pathname === path);
     const status = deps.document.getElementById('live-boot-message');
     const anchor = deps.document.getElementById('live-boot-status');
     const fallback = deps.document.getElementById('live-boot-close');

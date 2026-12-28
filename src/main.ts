@@ -1562,8 +1562,8 @@ if (liveLease && liveSeed) {
   const controls = createLiveMainControls(document, document.querySelector('.topbar')!, seed.mode);
   const identityCurrent = () => state.active.id === seed.draft.id && workspace.documentId() === seed.draft.id;
   let closing = false, shownLive = false, released: Promise<void> | undefined;
-  const allowed = () => !closing && lease.active() && identityCurrent() && !state.storageCleared && !state.storageProblem && !privateNow(state.active)
-    && (seed.mode === 'view' || !!state.db);
+  const mayRecoverLocal = () => !closing && identityCurrent() && !state.storageCleared && !state.storageProblem && !privateNow(state.active);
+  const allowed = () => lease.active() && mayRecoverLocal() && (seed.mode === 'view' || !!state.db);
   const localAccess = () => allowed() && !viewMode && identityCurrent() && !!state.ownership && state.ownership.documentId === seed.draft.id && !state.editBlock && !state.transferFrozen;
   const mainSurface = createMainLiveSurface({
     editor, titleEditor, snapshot, workspace, saveSoon: saver.saveSoon, rendered: () => renderedMode, viewMode, persistenceAccess: localAccess,
@@ -1579,14 +1579,14 @@ if (liveLease && liveSeed) {
   });
   const setLiveReadOnly = mainSurface.surface.setReadOnly;
   async function recoverLocalCopy(frozen: StoredDraft): Promise<boolean> {
-    if (!lease.active() || !identityCurrent() || frozen.id !== seed.draft.id || privateNow(state.active)) return false;
+    if (!mayRecoverLocal() || frozen.id !== seed.draft.id) return false;
     const generation = state.storageGeneration;
     const copy: StoredDraft = { ...frozen, id: crypto.randomUUID(), revision: 0, updatedAt: Date.now() };
     delete copy.localLiveMirror; delete copy.private; delete copy.inputEpoch; delete copy.upTo;
     const supplied = state.db;
     const db = supplied ?? await openDraftDatabase();
     try {
-      if (!lease.active() || !identityCurrent() || generation !== state.storageGeneration || privateNow(state.active)) return false;
+      if (!mayRecoverLocal() || generation !== state.storageGeneration) return false;
       const result = await commitDraft(db, copy, 0);
       if (result.ok) { postSignal('saved', result.draft.id, result.draft.revision); return true; }
       return false;
@@ -1625,7 +1625,7 @@ if (liveLease && liveSeed) {
       const pageHide = () => { liveSession?.close(); detach(); };
       lease.complete({
         workspace, editor: mainSurface.surface, ordinarySaver: saver,
-        allowed, mayEditLocal: mainSurface.mayEditLocal, mayPublish: () => mayWrite() && localAccess(),
+        allowed, mayRecoverLocal, mayEditLocal: mainSurface.mayEditLocal, mayPublish: () => mayWrite() && localAccess(),
         visible: () => document.visibilityState === 'visible', recoverCopy: recoverLocalCopy,
         status: controls.status, autoPublish: seed.mode === 'edit', detach,
         attachSession(session, closeSession) {
