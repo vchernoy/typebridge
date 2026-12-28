@@ -315,6 +315,18 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await controls(owner).getByRole('button', { name: 'Create link', exact: true }).click();
     await dialog(owner, 'Create Live Share link?').getByRole('button', { name: 'Create link', exact: true }).click();
     await expect(controls(owner).getByRole('status')).toContainText('Edit link created.');
+    const handoff = controls(owner).getByRole('group', { name: 'Open the shared working copy' });
+    await expect(handoff.getByRole('heading', { name: 'Next: edit the shared working copy' })).toBeVisible();
+    await expect(handoff).toContainText('not the private original editor');
+    await expect(handoff).toContainText('explicit Save Back');
+    await expect(handoff).toContainText('may ask you to sign in again and requires its own unlock');
+    const primaryEdit = handoff.getByRole('button', { name: 'Open owner Edit window', exact: true });
+    await expect(primaryEdit).toBeEnabled();
+    await expect(primaryEdit).toHaveClass('live-owner-primary');
+    await primaryEdit.focus();
+    await expect(primaryEdit).toBeFocused();
+    await owner.keyboard.press('Tab');
+    await expect(handoff.getByRole('button', { name: 'Open owner View window', exact: true })).toBeFocused();
     const grant = await copyLink(owner, 'Edit');
 
     const editContext = await fresh(), viewContext = await fresh();
@@ -324,6 +336,8 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await openRecipient(edit, grant, 'edit');
     await openRecipient(view, grant, 'view');
     await expect(editor(edit)).toHaveValue(INITIAL);
+    await expect(live(edit)).toContainText('Saved local edits publish automatically when connected. Publish now is optional');
+    await expect(live(view)).toContainText('The shared text stays in memory unless you explicitly keep a local copy.');
     await expect(rendered(view)).toContainText('VERSION-ONE');
     expect(await view.evaluate(async () => (await indexedDB.databases()).some(db => db.name === 'typebridge')), 'passive View did not open ordinary IndexedDB').toBe(false);
     await expect(live(view).getByRole('button', { name: 'Publish now' })).toBeHidden();
@@ -377,7 +391,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     // Fresh independent owner window through the actual opener handshake.
     await owner.bringToFront();
     const popupPromise = owner.waitForEvent('popup');
-    await controls(owner).getByRole('button', { name: 'Open owner Edit window', exact: true }).click();
+    await primaryEdit.click();
     const working = await popupPromise;
     await expect(boot(working)).toContainText('Sign in to your owner account in this window.', { timeout: 25_000 });
     expect(await working.evaluate(() => window.opener === null && location.hash === '' && location.search === '?live=1')).toBe(true);
@@ -474,6 +488,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await controls(owner).getByRole('button', { name: 'Reissue / change permission', exact: true }).click();
     await dialog(owner, 'Replace Live Share link?').getByRole('button', { name: 'Reissue link', exact: true }).click();
     await expect(controls(owner).getByRole('status')).toContainText('View link created.');
+    await expect(primaryEdit).not.toHaveClass('live-owner-primary');
     const freshGrant = await copyLink(owner, 'View');
     expect(freshGrant.id === grant.id && Number(freshGrant.epoch) > Number(grant.epoch) && freshGrant.key !== grant.key && freshGrant.token !== grant.token).toBe(true);
 

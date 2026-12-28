@@ -129,6 +129,116 @@ async function fixture() {
 }
 
 describe('disabled owner UI controls with actual Account and Worker/D1/R2', () => {
+  it('guides a new or selected Edit copy to the independent owner window without granting extra access', async () => {
+    const f = await fixture();
+    const mounted = f.mount()!;
+    const windows = () => f.dom.container.all().find(node => node.attributes.get('aria-label') === 'Open the shared working copy')!;
+    const editButton = () => f.dom.button('Open owner Edit window');
+    expect(windows().hidden).toBe(true);
+    expect(editButton().disabled).toBe(true);
+    f.dom.container.querySelector('select')!.value = 'edit';
+    expect(editButton().className).toBe(''); // proposed permission is not a created link
+    await f.click('Create link', 'To edit with guests, open the owner Edit window below.');
+    expect(windows().hidden).toBe(false);
+    expect(windows().textContent).toContain('Next: edit the shared working copy');
+    expect(windows().textContent).toContain('not the private original editor');
+    expect(windows().textContent).toContain('explicit Save Back');
+    expect(windows().textContent).toContain('may ask you to sign in again and requires its own unlock');
+    expect(editButton().className).toBe('live-owner-primary');
+    expect(windows().parent!.children.indexOf(windows())).toBeLessThan(windows().parent!.children.indexOf(f.dom.button('Check shared state')));
+    expect(f.openOwner).not.toHaveBeenCalled(); // never open automatically
+    expect(f.clipboard).toHaveLength(0); // never expose a link automatically
+    expect(await f.original()).toMatchObject({ revision: 1, title: initial.title });
+
+    // On reopening discovery, the selected copy's listed role, not the
+    // default link-permission dropdown (View), determines the recommendation.
+    mounted.detach();
+    const copies = await listOwnedLiveCopies(f.account, f.originalId);
+    f.mount({ initialCopies: copies });
+    expect(f.dom.container.querySelector('select')!.value).toBe('view');
+    expect(editButton().className).toBe('live-owner-primary');
+    const selector = f.dom.container.all().find(node => node.attributes.get('aria-label') === 'Working copy')!;
+    const reselect = () => {
+      selector.value = ''; selector.dispatchEvent(new Event('change'));
+      expect(windows().hidden).toBe(true);
+      selector.value = copies.copies[0]!.id; selector.dispatchEvent(new Event('change'));
+      expect(windows().hidden).toBe(false);
+    };
+    reselect();
+    expect(windows().textContent).toContain('Next: edit the shared working copy');
+    expect(f.dom.status()).toContain('To edit with guests');
+    expect(f.dom.button('Copy link').disabled).toBe(true); // discovery doesn't recreate the capability
+    await f.click('Open owner Edit window', 'Owner Edit window opened');
+    expect(f.openOwner).toHaveBeenCalledWith(expect.objectContaining({ id: copies.copies[0]!.id }), 'edit', expect.any(AbortSignal));
+
+    await f.click('Reissue / change permission', 'View link created');
+    expect(editButton().className).toBe('');
+    expect(windows().textContent).not.toContain('Next: edit the shared working copy');
+    expect(windows().textContent).toContain('Guests with a View link can follow edits, but cannot edit.');
+    reselect(); // the listing still says Edit; the acknowledged reissue says View
+    expect(editButton().className).toBe('');
+    expect(windows().textContent).toContain('Guests with a View link can follow edits, but cannot edit.');
+    expect(f.dom.status()).not.toContain('To edit with guests');
+    expect(f.dom.button('Copy link').disabled).toBe(true);
+    f.dom.container.querySelector('select')!.value = 'edit';
+    await f.click('Reissue / change permission', 'Edit link created');
+    expect(editButton().className).toBe('live-owner-primary');
+    await f.click('Revoke access for everyone', 'Link revoked for everyone');
+    expect(editButton().className).toBe('');
+    expect(windows().textContent).toContain('An active link is required');
+    reselect();
+    expect(editButton().className).toBe('');
+    expect(windows().textContent).toContain('An active link is required');
+    expect(f.dom.status()).not.toContain('To edit with guests');
+    expect(f.dom.button('Copy link').disabled).toBe(true);
+    expect(await f.original()).toMatchObject({ revision: 1, title: initial.title });
+
+    await f.click('Reissue / change permission', 'Edit link created');
+    expect(editButton().className).toBe('live-owner-primary');
+    await f.account.client.delete(f.originalId, 1, f.account.unlocked!.keyId);
+    await f.click('Check shared state', 'Original deleted: links permanently revoked.');
+    expect(editButton().className).toBe('');
+    expect(editButton().disabled).toBe(true);
+    expect(f.dom.button('Open owner View window').disabled).toBe(true);
+    expect(windows().textContent).toContain('this working copy is archived. Recover a separate local copy instead.');
+    reselect(); // stale list still says the original is present and the grant is Edit
+    expect(editButton().className).toBe('');
+    expect(editButton().disabled).toBe(true);
+    expect(f.dom.button('Open owner View window').disabled).toBe(true);
+    expect(windows().textContent).toContain('this working copy is archived');
+    expect(f.dom.status()).not.toContain('To edit with guests');
+    await f.click('Refresh / first page', 'Select a working copy');
+    expect(editButton().disabled).toBe(true); // newly fetched listing knows it was archived
+    expect(windows().textContent).toContain('this working copy is archived');
+    f.life.abort();
+  });
+
+  it.each(['revoke', 'reissue'] as const)('does not restore Edit guidance from a stale listing after uncertain %s', async action => {
+    const f = await fixture(), mounted = f.mount()!;
+    f.dom.container.querySelector('select')!.value = 'edit';
+    await f.click('Create link', 'Edit link created');
+    mounted.detach();
+    const copies = await listOwnedLiveCopies(f.account, f.originalId);
+    f.mount({ initialCopies: copies });
+    const editButton = f.dom.button('Open owner Edit window');
+    expect(editButton.className).toBe('live-owner-primary');
+    f.unknownRevoke();
+    await f.click(action === 'revoke' ? 'Revoke access for everyone' : 'Reissue / change permission',
+      action === 'revoke' ? 'could not be confirmed' : 'Could not confirm revocation');
+    expect(editButton.className).toBe('');
+    const selector = f.dom.container.all().find(node => node.attributes.get('aria-label') === 'Working copy')!;
+    selector.value = ''; selector.dispatchEvent(new Event('change'));
+    selector.value = copies.copies[0]!.id; selector.dispatchEvent(new Event('change'));
+    const windows = f.dom.container.all().find(node => node.attributes.get('aria-label') === 'Open the shared working copy')!;
+    expect(editButton.className).toBe('');
+    expect(windows.textContent).toContain('An active link is required');
+    expect(f.dom.status()).not.toContain('To edit with guests');
+    expect(f.dom.button('Copy link').disabled).toBe(true);
+    await f.click('Check shared state', 'No active link');
+    expect(editButton.className).toBe('');
+    f.life.abort();
+  });
+
   it('creates a View link, copies only via explicit clipboard, rotates to Edit, shares edits, uses ordinary history comparison and explicit Save Back, revokes all', async () => {
     const f = await fixture();
     expect(f.mount()).toBeDefined();
@@ -629,7 +739,7 @@ describe('owner discovery on exact original, authenticated pagination and accoun
 
 describe('owner capped working-copy continuation and recovery', () => {
   it.each([false, true])('capped owner recovery/continuation preserves accepted history and original (full quota=%s)', async full => {
-    const f = await fixture(), panel = f.mount()!;
+    const f = await fixture(), panel = f.mount({ initialCopies: { copies: [], next: null } })!;
     f.dom.container.querySelector('select')!.value = 'edit';
     await f.click('Create link', 'Edit link created'); await f.click('Copy Edit link', 'Link copied');
     const href = f.clipboard[0]!, { location, history } = liveTestLocation(href);
@@ -649,6 +759,12 @@ describe('owner capped working-copy continuation and recovery', () => {
     expect(last.identity.revision).toBe(4096);
     expect(await guest.commit(last.identity, { ...edited, text: 'unsent' }, signal())).toEqual({ kind: 'revision-limit' });
     await f.click('Check shared state', 'Revision limit reached');
+    expect(f.dom.button('Reissue / change permission').disabled).toBe(true);
+    const selector = f.dom.container.all().find(node => node.attributes.get('aria-label') === 'Working copy')!;
+    selector.value = ''; selector.dispatchEvent(new Event('change'));
+    selector.value = near.id; selector.dispatchEvent(new Event('change'));
+    expect(f.dom.button('Open owner Edit window').disabled).toBe(true); // stale listing was revision 1
+    expect(f.dom.button('Open owner Edit window').className).toBe('');
     expect(f.dom.button('Reissue / change permission').disabled).toBe(true);
     await f.click('Keep latest shared revision as local copy', 'Latest accepted revision saved');
     expect(f.recovered[0]).toMatchObject(edited);

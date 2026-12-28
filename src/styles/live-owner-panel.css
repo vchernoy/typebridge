@@ -15,3 +15,31 @@
 .live-owner-panel[hidden] {
   display: none;
 }
+
+.live-owner-windows {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.live-owner-windows h4 {
+  margin: 0;
+}
+
+.live-owner-windows p {
+  margin: 8px 0;
+}
+
+.live-owner-window-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.live-owner-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--background);
+  font-weight: 600;
+}
