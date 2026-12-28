@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { documentAction, selectDocument, setAutosave } from './settings-helpers';
+import { readStoredDocs } from './storage-helpers';
 
 /** Keys for the emergency localStorage journal (#53 / #37 R2c). */
 async function journalKeys(page: import('@playwright/test').Page): Promise<string[]> {
@@ -57,6 +58,9 @@ test('when change-log writes fail, the journal holds the latest text and title (
   await page.locator('#draft-title').fill('Заголовок');
   await field.fill('Основа');
   await expect(page.locator('#status')).toContainText('Saved locally');
+  // Observe fallback protection before a successful full save can clear the journal.
+  await page.clock.install({ time: new Date() });
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
   await page.evaluate(() => {
     for (const key of Object.keys(localStorage).filter(k => k.startsWith('typebridge.recovery.v1.'))) localStorage.removeItem(key);
     const put = IDBObjectStore.prototype.put;
@@ -71,12 +75,24 @@ test('when change-log writes fail, the journal holds the latest text and title (
     };
   });
   await page.locator('#draft-title').fill('Новое имя');
+  await expect.poll(() => journalPayloads(page)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ title: 'Новое имя', text: 'Основа' })]),
+  );
   await field.click();
   await field.press('End');
   await page.keyboard.type('!');
   await expect.poll(() => journalPayloads(page)).toEqual(
     expect.arrayContaining([expect.objectContaining({ title: 'Новое имя', text: 'Основа!' })]),
   );
+  await expect.poll(() => readStoredDocs(page)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ title: 'Заголовок', text: 'Основа' })]),
+  );
+  // Once the normal debounce runs, the durable full save must supersede that fallback.
+  await page.clock.runFor(400);
+  await expect.poll(() => readStoredDocs(page)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ title: 'Новое имя', text: 'Основа!' })]),
+  );
+  await expect.poll(() => journalKeys(page)).toEqual([]);
 });
 
 test('when all IndexedDB writes fail, the journal still holds the unsaved edit (#37 R2c 2d-2)', async ({ page }) => {
