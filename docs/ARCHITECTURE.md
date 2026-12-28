@@ -126,6 +126,9 @@ in conflict/recovery copies, reload backups and same-tab handoff. No IndexedDB v
 migration is needed for the optional row field. Format actions use the existing privacy gate.
 `view/markdown-view.ts` owns the per-window Edit/Rendered choice and invalidates pending work
 when its document or source changes. It destroys the previous runtime before re-rendering.
+For a same-document refresh, its last accepted DOM remains visible but inert and busy until the
+replacement has mounted and settled in a connected, hidden staging host. Share snapshots are
+invalidated immediately; document/view changes and render failures clear retained content.
 Edit-mode diagnostics (#638) call the same published render pipeline in a dedicated one-job,
 same-origin Worker; only diagnostics are returned, never HTML or the Calc program. The source
 is limited to 1 MB UTF-8, the result to 2,000 messages / 256 KB; a 350 ms debounce, separate
