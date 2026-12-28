@@ -214,3 +214,13 @@ revision is retained. Synthetic textarea and IndexedDB commit boundaries are not
 browser evidence. Production URL/capability transport, initial shared-document
 mounting, local mirror identity/storage ownership, existing host render refresh,
 recovery-copy UI, role switching and all real-browser acceptance remain unconnected.
+
+Independent review regressions: an unchanged poll no longer reapplies an unchanged
+Editor read-only state (which formerly cleared the pending transliteration digraph).
+Native synthetic beforeinput now verifies s → unchanged poll → h becomes ш in both
+text and title. A window initially constructed as View has an ordinary View-only
+Saver: it cannot switch to Edit just by toggling the textarea. The adapter explicitly
+returns false for that attempted promotion; the host must open a separately
+constructed ordinary writable session/mirror with the usual ownership and Saver.
+An initially writable host may return from temporary View mode to Edit, still
+subject to its live grant and ordinary ownership/write policy.

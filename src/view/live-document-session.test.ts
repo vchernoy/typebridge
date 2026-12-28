@@ -25,6 +25,7 @@ import { commitOrCreateConflictCopy } from '../editor/indexeddb';
 
 class SyntheticField extends EventTarget {
   readOnly = false;
+  maxLength = -1;
   selectionStart = 0;
   selectionEnd = 0;
   selectionDirection: 'none' | 'forward' | 'backward' = 'none';
@@ -32,9 +33,14 @@ class SyntheticField extends EventTarget {
   setSelectionRange(start: number, end: number, direction = 'none' as const) {
     this.selectionStart = start; this.selectionEnd = end; this.selectionDirection = direction;
   }
-  setRangeText(text: string, start: number, end: number) {
+  setRangeText(text: string, start: number, end: number, selection: 'end' | 'select' | 'preserve' = 'select') {
     this.value = this.value.slice(0, start) + text + this.value.slice(end);
-    this.setSelectionRange(start, start + text.length);
+    this.setSelectionRange(selection === 'end' ? start + text.length : start, start + text.length);
+  }
+  beforeInput(data: string) {
+    const ev = new InputEvent('beforeinput', { inputType: 'insertText', data, cancelable: true });
+    this.dispatchEvent(ev);
+    return ev.defaultPrevented;
   }
 }
 
@@ -55,7 +61,14 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() });
   vi.stubGlobal('window', {});
-  vi.stubGlobal('InputEvent', class extends Event { inputType = ''; isComposing = false; });
+  vi.stubGlobal('InputEvent', class extends Event {
+    readonly inputType: string;
+    readonly data: string | null;
+    readonly isComposing: boolean;
+    constructor(type: string, init: InputEventInit = {}) {
+      super(type, init); this.inputType = init.inputType ?? ''; this.data = init.data ?? null; this.isComposing = init.isComposing ?? false;
+    }
+  });
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.mocked(commitOrCreateConflictCopy).mockReset(); });
 
@@ -154,6 +167,42 @@ describe('ordinary live editor session seam (synthetic fields, actual Editor/Wor
     expect(await f.session.save()).toBe(false);
     expect(f.commit).not.toHaveBeenCalled();
     expect(f.savedCopies).toEqual([]);
+  });
+
+  it('unchanged head polling does not interrupt native multi-character transliteration in text or title', async () => {
+    const f = setup();
+    for (const field of [f.field, f.title]) {
+      const before = field.value;
+      field.setSelectionRange(before.length, before.length);
+      expect(field.beforeInput('s')).toBe(true);
+      expect(field.value).toBe(before + 'с');
+      await f.session.poll(); // genuine unchanged authoritative head, exactly between s and h
+      expect(field.beforeInput('h')).toBe(true);
+      expect(field.value).toBe(before + 'ш');
+    }
+    expect(f.commit).not.toHaveBeenCalled();
+  });
+
+  it('cannot promote a View-created host with its ordinary View saver; a writable host must be opened', async () => {
+    const f = setup('view');
+    expect(f.session.setMode('edit')).toBe(false);
+    expect(f.editor.readOnly).toBe(true);
+    expect(f.titleEditor.readOnly).toBe(true);
+    expect(f.workspace.snapshotPane().role).toBe('readonly');
+    f.type('not writable');
+    expect(f.field.value).toBe(initial.content.text);
+    expect(await f.session.save()).toBe(false);
+    expect(f.commit).not.toHaveBeenCalled();
+    expect(f.savedCopies).toEqual([]);
+    // An ordinary host originally constructed with a real writable Saver may return
+    // from temporary View mode; its existing ownership gate is still authoritative.
+    const writable = setup('edit');
+    expect(writable.session.setMode('view')).toBe(true);
+    expect(writable.editor.readOnly).toBe(true);
+    expect(writable.session.setMode('edit')).toBe(true);
+    writable.type('real writable edit');
+    expect(await writable.session.save()).toBe(true);
+    expect(writable.commit).toHaveBeenCalledTimes(1);
   });
 
   it('protects dirty text and full local undo history; explicit recovery copies it before adoption', async () => {

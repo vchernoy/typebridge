@@ -57,7 +57,14 @@ export function createLiveEditorSurface(deps: {
     snapshot: deps.snapshot,
     composing,
     wouldLoseHistory,
-    setReadOnly: value => { deps.editor.setReadOnly(value); deps.titleEditor.setReadOnly(value); },
+    setReadOnly: value => {
+      // Editor.setReadOnly clears its pending transliteration. An unchanged poll
+      // isn't a role transition: never break a partially typed digraph.
+      for (const editor of [deps.editor, deps.titleEditor]) {
+        if (editor.readOnly !== value) editor.setReadOnly(value);
+        else if (editor.field.readOnly !== value) editor.field.readOnly = value;
+      }
+    },
     applyBaseline: (next, recovered) => {
       if (composing() || (!recovered && wouldLoseHistory(next))) throw new Error('Local history or composition still active');
       deps.withoutEditTracking(() => {
@@ -98,6 +105,10 @@ export interface LiveSessionDeps {
 export function createLiveDocumentSession(deps: LiveSessionDeps) {
   const workspace = deps.workspace;
   const localId = workspace.documentId(), generation = workspace.sessionGeneration();
+  // The ordinary Saver has a construction-time View flag. A View-created host
+  // cannot promote itself merely by flipping editor readOnly. It must open a
+  // new writable ordinary host/mirror with ownership and its own Saver.
+  const writableHost = deps.mode === 'edit';
   let base = snapshotCopy(deps.initial), mode = deps.mode, pending: LiveSnapshot | undefined;
   let closed = false, denied = false, reconcileBeforeSave = false;
   let pollController: AbortController | undefined, writeController: AbortController | undefined, recovering = false;
@@ -225,9 +236,13 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
     poll, save, recoverAndAdopt, remoteDirty,
     base: () => snapshotCopy(base),
     pending: () => pending && snapshotCopy(pending),
-    setMode(next: LiveMode): void {
-      if (!represented() || mode === next) return;
+    /** False means this session cannot switch; View-created hosts require a
+     * separately constructed writable ordinary host. Never relabel their Saver. */
+    setMode(next: LiveMode): boolean {
+      if (!represented() || (next === 'edit' && !writableHost)) return false;
+      if (mode === next) return true;
       mode = next; pollController?.abort(); writeController?.abort(); updateAccess();
+      return true;
     },
     visibilityChanged(): void {
       if (!permitted() || !deps.visible()) pollController?.abort();
