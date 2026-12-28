@@ -17,6 +17,11 @@ const NOW = 1_700_000_000_000;
 const initial = { title: 'Original', text: 'original text <script>not HTML</script>', format: 'markdown' } as const;
 const edited = { title: 'Shared edit', text: 'guest changed this', format: 'markdown' } as const;
 const signal = () => new AbortController().signal;
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(yes => { resolve = yes; });
+  return { promise, resolve };
+}
 
 class ElementNode extends EventTarget {
   children: ElementNode[] = [];
@@ -61,16 +66,24 @@ async function fixture() {
   const server = accountTestServer({ now: () => Date.now() });
   server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId);
   let token: string | null = null;
+  let tokenWait: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;
+  let holdReply: { matches: (req: Request) => boolean; entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;
   let loseCreate = false, loseSaveBack = false, loseRevoke = false;
   const requests: Request[] = [];
   const signIn: SignInProvider = {
     signIn: async () => { token = await testToken('user_a', NOW, { seconds: 20_000 }); return true; },
     signOut: async () => { token = null; },
-    signedIn: () => token !== null, token: async () => token,
+    signedIn: () => token !== null, token: async () => {
+      const wait = tokenWait;
+      if (wait) { tokenWait = undefined; wait.entered.resolve(); await wait.release.promise; }
+      return token;
+    },
   };
   const account = new Account(signIn, TEST_ORIGIN + '/api/v1', async (url, init) => {
     const req = new Request(url, init); requests.push(req.clone());
     const response = await server.fetch(url, init);
+    const reply = holdReply;
+    if (reply?.matches(req)) { holdReply = undefined; reply.entered.resolve(); await reply.release.promise; }
     if (loseCreate && req.method === 'POST' && /\/live\/[a-f0-9]{32}$/.test(new URL(req.url).pathname)) {
       loseCreate = false; expect(response.status).toBe(201); return new Response('{}', { status: 201 });
     }
@@ -105,7 +118,9 @@ async function fixture() {
     dom.button(label).click();
     await vi.waitFor(() => expect(dom.status()).toContain(expected));
   };
-  return { account, server, originalId, original, dom, mount, life, clipboard, recovered, requests, mutationCount,
+  const armToken = () => { const wait = { entered: deferred<void>(), release: deferred<void>() }; tokenWait = wait; return wait; };
+  const armReply = (matches: (req: Request) => boolean) => { const wait = { entered: deferred<void>(), release: deferred<void>(), matches }; holdReply = wait; return wait; };
+  return { account, server, originalId, original, dom, mount, life, clipboard, recovered, requests, mutationCount, armToken, armReply,
     guest, click, confirm, openOwner, unknownCreate: () => { loseCreate = true; }, unknownSaveBack: () => { loseSaveBack = true; }, unknownRevoke: () => { loseRevoke = true; } };
 }
 
@@ -218,6 +233,89 @@ describe('disabled owner UI controls with actual Account and Worker/D1/R2', () =
     expect(f.server.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(1);
     f.account.lock();
     expect(f.dom.container.all().some(node => node.textContent === 'Create link')).toBe(false);
+    f.life.abort();
+  });
+
+  it('creating separate copies of the same original never claims previous links were revoked; both remain active', async () => {
+    const f = await fixture();
+    const firstPanel = f.mount()!;
+    expect(f.dom.container.textContent).toContain('other previously created links may remain active');
+    await f.click('Create link', 'View link created'); await f.click('Copy View link', 'Link copied');
+    const old = await f.guest(f.clipboard[0]!);
+    firstPanel.detach();
+    f.mount(); await f.click('Create link', 'View link created'); await f.click('Copy View link', 'Link copied');
+    const next = await f.guest(f.clipboard[1]!);
+    expect(await old.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { role: 'view', content: initial } });
+    expect(await next.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { role: 'view', content: initial } });
+    expect(f.server.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(2);
+    const creation = f.confirm.mock.calls.filter(([options]) => options.confirmLabel === 'Create link');
+    expect(creation).toHaveLength(2);
+    expect(creation[1]?.[0].message).toContain('Other working copies and their links remain unchanged');
+    f.life.abort();
+  });
+
+  it.each(['create', 'revoke', 'reissue', 'save-back'] as const)('feature disable during actual %s token acquisition prevents mutation dispatch', async action => {
+    const f = await fixture();
+    let enabled = true;
+    f.mount({ enabled: () => enabled });
+    if (action !== 'create') {
+      f.dom.container.querySelector('select')!.value = 'edit';
+      await f.click('Create link', 'Edit link created');
+    }
+    if (action === 'save-back') {
+      await f.click('Copy Edit link', 'Link copied');
+      const guest = await f.guest(f.clipboard[0]!);
+      const head = await guest.read(signal()); if (head.kind !== 'snapshot') throw new Error('Fixture read failed');
+      expect(await guest.commit(head.snapshot.identity, edited, signal())).toMatchObject({ kind: 'saved' });
+    }
+    const before = f.mutationCount();
+    let wait!: ReturnType<typeof f.armToken>;
+    const armed = deferred<void>();
+    let operation!: Promise<unknown>;
+    if (action === 'save-back') {
+      const actual = f.account.client.put.bind(f.account.client);
+      vi.spyOn(f.account.client, 'put').mockImplementationOnce((...args) => {
+        wait = f.armToken(); operation = actual(...args); armed.resolve(); return operation as ReturnType<typeof actual>;
+      });
+    } else {
+      const method = action === 'create' ? 'liveOwnerCreate' : action === 'revoke' ? 'liveOwnerRevoke' : 'liveOwnerReissue';
+      const dispatch = f.account.client[method].bind(f.account.client);
+      vi.spyOn(f.account.client, method).mockImplementationOnce((...args) => {
+        wait = f.armToken(); operation = dispatch(...args); armed.resolve(); return operation;
+      });
+    }
+    const label = action === 'create' ? 'Create link' : action === 'revoke' ? 'Revoke access for everyone' : action === 'reissue' ? 'Reissue / change permission' : 'Save Back to original…';
+    f.dom.button(label).click(); await armed.promise; await wait.entered.promise;
+    // Reissue explicitly revoked its active predecessor before starting this
+    // second request. No new grant may dispatch after the feature is disabled.
+    const expected = before + (action === 'reissue' ? 1 : 0);
+    expect(f.mutationCount()).toBe(expected);
+    const rejection = expect(operation).rejects.toMatchObject({ code: 'locked_before_dispatch' });
+    enabled = false; wait.release.resolve(); await rejection;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.mutationCount()).toBe(expected);
+    expect(f.account.unlocked).not.toBeNull(); // feature toggle, not account lock
+    expect(await f.original()).toMatchObject({ revision: 1, title: initial.title });
+    const head = f.server.d1.db.prepare('SELECT revision, epoch, role FROM live_share_docs').get();
+    if (action === 'create') expect(head).toBeUndefined();
+    else if (action === 'reissue') expect(head).toMatchObject({ revision: 1, epoch: 1, role: null });
+    else if (action === 'save-back') expect(head).toMatchObject({ revision: 2, epoch: 1, role: 'edit' });
+    else expect(head).toMatchObject({ revision: 1, epoch: 1, role: 'edit' });
+    f.life.abort(); vi.restoreAllMocks();
+  });
+
+  it('feature disable after actual Worker create acceptance does not claim rollback or expose the unconfirmed link', async () => {
+    const f = await fixture(); let enabled = true; f.mount({ enabled: () => enabled });
+    const hold = f.armReply(req => req.method === 'POST' && /\/live\/[a-f0-9]{32}$/.test(new URL(req.url).pathname));
+    const before = f.mutationCount();
+    f.dom.button('Create link').click(); await hold.entered.promise;
+    expect(f.mutationCount()).toBe(before + 1);
+    expect(f.server.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(1);
+    enabled = false; hold.release.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.server.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(1);
+    expect(f.clipboard).toEqual([]);
+    expect(f.dom.status()).not.toContain('link created');
     f.life.abort();
   });
 

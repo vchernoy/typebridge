@@ -150,7 +150,7 @@ picker behavior is unchanged. It carries the selected saved account document
 ID and listed account key ID into owner controls, which recheck the unlocked
 account and immutable original binding. Stale restored account picker rows
 do not offer the action. The panel creates a separate encrypted working copy
-with a View or Edit capability and a 24-hour expiry. Only an explicit Copy
+with a View or Edit capability and a 24-hour expiry. Creating another working copy does not revoke links for existing copies of that original; only an explicit revoke or reissue affects the particular managed copy. Only an explicit Copy
 button, after a fresh authenticated check of generation, epoch, role and
 grant, passes the full href to the clipboard; it is never rendered as a
 DOM value, logged or stored. Closing/locking loses the copyable capability.
@@ -164,7 +164,13 @@ requires a closed or expired epoch for reissue; the active-link replacement
 flow therefore revokes first and only after confirmed revocation reissues a
 fresh token/key. A lost revocation response stops the flow, while a failed
 second step clearly says the previous link was revoked and no new link was
-confirmed. Both operations rely on the existing atomic full-head CAS.
+confirmed. Both operations rely on the existing atomic full-head CAS. Every owner
+mutation additionally checks the originating UI's enabled/lifetime/account
+gate **after** awaited token acquisition and immediately before dispatch.
+A disabled panel cannot dispatch a stale confirmed operation; a request
+already accepted by the Worker is never represented as rolled back. Real
+deferred-token tests cover Create, Revoke, Reissue and Save Back while
+the account remains unlocked.
 
 Owner history uses the same ordinary History dialog, bounded text-only diff
 and Open-as-new recovery content as local documents. Encrypted metadata is

@@ -65,7 +65,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   const panel = doc.createElement('section'); panel.setAttribute('aria-label', 'Owner Live Share');
   const headline = doc.createElement('h3'); headline.textContent = 'Live Share (owner)';
   const explanation = doc.createElement('p');
-  explanation.textContent = 'Share an encrypted working copy of the selected saved account document. The original changes only if you explicitly Save Back. Creating a new link or changing permission invalidates the previous link for everyone.';
+  explanation.textContent = 'Share an encrypted working copy of the selected saved account document. The original changes only if you explicitly Save Back. Create makes a separate working copy; other previously created links may remain active. Revoke or reissue invalidates this working copy’s previous link for everyone.';
   const roleLabel = doc.createElement('label'); roleLabel.textContent = 'Link permission ';
   const role = doc.createElement('select');
   for (const [value, label] of [['view', 'View only'], ['edit', 'Can edit']] as const) {
@@ -137,8 +137,8 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (identity) return;
     const original = await readConfirmedOriginal(deps.account, deps.originalId); ensure();
     const permission = selectedRole();
-    if (!await ask(opener, 'Create Live Share link?', `Create a separate working copy of “${original.content.title}” at saved revision ${original.revision}. Anyone with the link can ${permission === 'edit' ? 'edit' : 'view'} that copy for 24 hours. The original remains unchanged.`, 'Create link')) return;
-    shareResult(await createOwnedLiveShare(deps.account, original, '/editor.html', permission, now() + DAY_MS, life.signal), permission);
+    if (!await ask(opener, 'Create Live Share link?', `Create a separate working copy of “${original.content.title}” at saved revision ${original.revision}. Anyone with the link can ${permission === 'edit' ? 'edit' : 'view'} that copy for 24 hours. Other working copies and their links remain unchanged. The original remains unchanged.`, 'Create link')) return;
+    shareResult(await createOwnedLiveShare(deps.account, original, '/editor.html', permission, now() + DAY_MS, life.signal, active), permission);
   });
   const check = button('Check shared state', async () => {
     const latest = await inspect();
@@ -165,7 +165,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     if (!await ask(opener, 'Revoke all access?', `Stop future access through the current link at shared revision ${latest.reviewed.identity.revision}. People may retain any content already downloaded. The original remains unchanged.`, 'Revoke access')) return;
     // Never offer an old capability after an unknown mutation.
     link = undefined;
-    const result = await revokeOwnedLiveShare(deps.account, latest.reviewed, life.signal); ensure();
+    const result = await revokeOwnedLiveShare(deps.account, latest.reviewed, life.signal, active); ensure();
     if (result.kind === 'revoked') { remember(result.identity); tell('Link revoked for everyone. The owner retains the shared copy and history.'); }
     else shareResult(result, selectedRole());
   });
@@ -177,7 +177,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     // not broaden that policy; these are two explicit reviewed CAS actions.
     let reviewed = latest.reviewed, revoked = false;
     if (latest.role !== null) {
-      const result = await revokeOwnedLiveShare(deps.account, reviewed, life.signal); ensure();
+      const result = await revokeOwnedLiveShare(deps.account, reviewed, life.signal, active); ensure();
       if (result.kind !== 'revoked') {
         tell('Could not confirm revocation. No new link was issued; check the shared state first.'); return;
       }
@@ -188,7 +188,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
         tell('Old link revoked. The shared state changed; review it before reissuing.'); return;
       }
     }
-    const result = await reissueOwnedLiveShare(deps.account, reviewed, '/editor.html', permission, now() + DAY_MS, life.signal); ensure();
+    const result = await reissueOwnedLiveShare(deps.account, reviewed, '/editor.html', permission, now() + DAY_MS, life.signal, active); ensure();
     if (revoked && result.kind !== 'shared') { tell('Old link revoked. New link not confirmed; check the shared state before trying again.'); return; }
     shareResult(result, permission);
   });
@@ -239,7 +239,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     }
     if (!await ask(opener, 'Save reviewed shared revision back?', message, 'Save Back')) return;
     try {
-      const revision = await saveReviewedLiveRevisionBack(deps.account, latest.reviewed, original, life.signal); ensure();
+      const revision = await saveReviewedLiveRevisionBack(deps.account, latest.reviewed, original, life.signal, active); ensure();
       tell(`Original saved as revision ${revision}. Only the reviewed shared revision was applied.`);
     } catch (e) {
       if (e instanceof LiveSaveBackAcknowledgementError) tell('Save Back acknowledgement unknown. The original may already be updated; reread it before any new Save Back.');
