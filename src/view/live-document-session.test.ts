@@ -873,3 +873,136 @@ describe('disabled actual shared-host mounting seam', () => {
     expect(fetchImpl).not.toHaveBeenCalled(); expect(mountOrdinary).not.toHaveBeenCalled();
   });
 });
+
+describe('recipient launcher with actual early HTML gate and ordinary host', () => {
+  class Node extends EventTarget {
+    textContent = ''; hidden = false; disabled = false; type = '';
+    children: Node[] = []; parent?: Node;
+    append(...nodes: Node[]) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+    remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
+    click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
+  }
+  async function fixture(role: 'view' | 'edit') {
+    let now = 1_700_000_000_000;
+    const server = accountTestServer({ now: () => now });
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
+    const origin = 'https://typebridge.net', token = await testToken('user_a', now);
+    const client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
+    const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
+    const originalId = ID(91);
+    await saveDocument(client, unlocked, originalId, 0, { title: 'T', content: { text: 'initial', format: 'markdown' } });
+    const made = await createOwnedLiveShare(owner, await readConfirmedOriginal(owner, originalId), '/editor.html', role, now + 60_000);
+    if (made.kind !== 'shared') throw new Error('Create failed');
+    const windowFor = async (href = made.href, denyScrub: boolean | 'noop' = false, control?: { enabled: boolean; beforeFetch?: () => Promise<void> }) => {
+      const { createRecipientLauncher } = await import('./live-recipient-launch');
+      const { bootEditorEntry } = await import('./live-boot');
+      const { readFileSync } = await import('node:fs');
+      const { runInNewContext } = await import('node:vm');
+      let location = new URL(href, origin);
+      const root = { dataset: {} as Record<string, string> }, status = new Node(), close = new Node(), anchor = new Node();
+      const nodes: Record<string, Node> = { 'live-boot-message': status, 'live-boot-close': close, 'live-boot-status': anchor };
+      const policy: Node[] = [];
+      const document = { documentElement: root, getElementById: (id: string) => nodes[id], createElement: () => new Node(), head: { append: (n: Node) => policy.push(n), querySelector: () => policy[0] } } as unknown as Document;
+      const history = { replaceState: (_state: unknown, _unused: string, url: string) => { if (denyScrub === 'noop') return; if (denyScrub) throw new Error('blocked'); location = new URL(url, origin); } };
+      const life = new AbortController();
+      const ordinary = vi.fn(async () => undefined);
+      let mounted: Awaited<ReturnType<typeof mountThroughMainBoot>> | undefined;
+      const mount = vi.fn(async (seed: LiveHostSeed, signal: AbortSignal, consent: boolean) => {
+        expect(consent).toBe(seed.mode === 'edit');
+        mounted = await mountThroughMainBoot(seed, signal, false);
+        return mounted.host;
+      });
+      const fetchImpl = vi.fn(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        expect(location.hash).toBe(''); expect(location.search).toBe('?live=1');
+        expect(String(url)).toContain(origin + '/api/v1/live/'); expect(String(url)).not.toContain('#');
+        expect(init?.credentials).toBe('omit'); expect(init?.referrerPolicy).toBe('no-referrer');
+        await control?.beforeFetch?.();
+        return server.fetch(url, init);
+      });
+      const launcher = createRecipientLauncher({ document, get location() { return location; }, enabled: () => control?.enabled ?? true, signal: life.signal,
+        isolated: () => true, fetchImpl, mountOrdinary: mount });
+      const captured: Parameters<typeof launcher>[0][] = [];
+      const early = /<script>([\s\S]*?)<\/script>/.exec(readFileSync(new URL('../../editor.html', import.meta.url), 'utf8'))![1]!;
+      runInNewContext(early.replace('const localRecipientLaunch = null;', 'const localRecipientLaunch = inject;'), {
+        window: { get location() { return location; }, history }, document, URLSearchParams,
+        inject: (parts: Parameters<typeof launcher>[0]) => { expect(location.hash).toBe(''); captured.push(parts); },
+      });
+      await bootEditorEntry({ location, history, root: root as unknown as HTMLElement, document, status: status as unknown as HTMLElement, close: close as unknown as HTMLElement, ordinary });
+      const parts = captured.pop();
+      const result = parts ? launcher(parts) : Promise.resolve(undefined);
+      const buttons = () => anchor.children[0]?.children ?? [];
+      return { result, buttons, status, root, ordinary, mount, fetchImpl, life, get mounted() { return mounted; } };
+    };
+    return { made, owner, client, unlocked, originalId, windowFor, expire: () => { now += 60_001; } };
+  }
+
+  it('two independently opened edit links offer View and explicit Edit; same ordinary editor syncs without private original writes', async () => {
+    const f = await fixture('edit');
+    const view = await f.windowFor(), editor = await f.windowFor();
+    for (const w of [view, editor]) {
+      await vi.waitFor(() => expect(w.buttons()).toHaveLength(3));
+      expect(w.buttons()[0]?.textContent).toContain('memory only');
+      expect(w.buttons()[1]?.textContent).toContain('plaintext local recovery');
+      expect(w.mount).not.toHaveBeenCalled(); expect(w.ordinary).not.toHaveBeenCalled();
+    }
+    view.buttons()[0]!.click(); editor.buttons()[1]!.click();
+    const a = await view.result, b = await editor.result;
+    if (a?.kind !== 'mounted' || b?.kind !== 'mounted') throw new Error('Mount failed');
+    expect(a.mode).toBe('view'); expect(b.mode).toBe('edit');
+    expect(a.session.setMode('edit')).toBe(false);
+    expect(view.mounted?.fixture.field.readOnly).toBe(true);
+    editor.mounted!.fixture.type('new shared text');
+    expect(await b.session.save()).toBe(true);
+    await vi.waitFor(async () => { await a.session.poll(); expect(view.mounted?.fixture.field.value).toBe('new shared text'); });
+    expect(await openStoredDocument(f.client, f.unlocked, f.originalId)).toMatchObject({ revision: 1, content: { text: 'initial' } });
+    a.detach(); b.detach(); view.life.abort(); editor.life.abort();
+  });
+
+  it('View-only, revoke before mount, malformed, failed scrub and close never fall back to private editor', async () => {
+    const f = await fixture('view');
+    const view = await f.windowFor();
+    await vi.waitFor(() => expect(view.buttons()).toHaveLength(2));
+    expect(view.buttons().map(b => b.textContent).some(text => text.startsWith('Open Edit'))).toBe(false);
+    expect(view.status.textContent).toContain('View only');
+    const cancelled = await f.windowFor();
+    await vi.waitFor(() => expect(cancelled.buttons()).toHaveLength(2));
+    cancelled.buttons()[1]!.click();
+    expect(await cancelled.result).toEqual({ kind: 'disabled' });
+    expect(cancelled.mount).not.toHaveBeenCalled();
+    const reviewed = await readOwnedLiveRevision(f.owner, f.made.identity);
+    expect((await revokeOwnedLiveShare(f.owner, reviewed)).kind).toBe('revoked');
+    view.buttons()[0]!.click();
+    expect(await view.result).toEqual({ kind: 'denied' }); expect(view.mount).not.toHaveBeenCalled();
+    const bad = await f.windowFor('/editor.html?live=1#live=bad');
+    expect(await bad.result).toEqual({ kind: 'invalid' }); expect(bad.fetchImpl).not.toHaveBeenCalled();
+    const scrub = await f.windowFor(f.made.href, true), noop = await f.windowFor(f.made.href, 'noop');
+    for (const w of [scrub, noop]) { expect(await w.result).toBeUndefined(); expect(w.root.dataset.liveBoot).toBe('scrub_failed'); expect(w.fetchImpl).not.toHaveBeenCalled(); }
+    for (const w of [view, cancelled, bad, scrub, noop]) { expect(w.ordinary).not.toHaveBeenCalled(); w.life.abort(); }
+  });
+
+  it('expired, mismatched and interrupted preflight never mount or follow up with additional requests', async () => {
+    const f = await fixture('edit');
+    const mismatch = await f.windowFor(f.made.href.replace('.' + f.made.identity.generation + '.', '.' + ID(999) + '.'));
+    expect(await mismatch.result).toEqual({ kind: 'denied' });
+    expect(mismatch.mount).not.toHaveBeenCalled();
+    const barrier = deferred<void>();
+    const control = { enabled: true, beforeFetch: () => barrier.promise };
+    const disabled = await f.windowFor(f.made.href, false, control);
+    await vi.waitFor(() => expect(disabled.fetchImpl).toHaveBeenCalledTimes(1));
+    control.enabled = false; barrier.resolve();
+    expect(await disabled.result).toEqual({ kind: 'disabled' });
+    expect(disabled.fetchImpl).toHaveBeenCalledTimes(1); expect(disabled.mount).not.toHaveBeenCalled();
+    const barrier2 = deferred<void>();
+    const cancelled = await f.windowFor(f.made.href, false, { enabled: true, beforeFetch: () => barrier2.promise });
+    await vi.waitFor(() => expect(cancelled.fetchImpl).toHaveBeenCalledTimes(1));
+    expect(cancelled.buttons()).toHaveLength(1); cancelled.buttons()[0]!.click();
+    barrier2.resolve();
+    expect(await cancelled.result).toEqual({ kind: 'disabled' });
+    expect(cancelled.fetchImpl).toHaveBeenCalledTimes(1); expect(cancelled.mount).not.toHaveBeenCalled();
+    f.expire();
+    const expired = await f.windowFor();
+    expect(await expired.result).toEqual({ kind: 'denied' }); expect(expired.mount).not.toHaveBeenCalled();
+    for (const w of [mismatch, disabled, cancelled, expired]) { expect(w.ordinary).not.toHaveBeenCalled(); w.life.abort(); }
+  });
+
+});

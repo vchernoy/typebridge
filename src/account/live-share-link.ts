@@ -45,7 +45,13 @@ export function consumeLiveLink(location: LocationParts, history: HistoryReplace
   const validPath = EDITOR_PATH.test(pathname);
   try { history.replaceState(null, '', (validPath ? pathname : '/editor.html') + '?live=1'); }
   catch { return { kind: 'scrub_failed' }; }
-  if (!validPath || search !== '?live=1') return { kind: 'invalid' };
+  return parseScrubbedLiveLink({ pathname, search, hash });
+}
+
+/** Pure parse of captured parts. Caller must first verify the real address
+ * was scrubbed. Never call on a live Location before history replacement. */
+export function parseScrubbedLiveLink({ pathname, search, hash }: LocationParts): LiveLinkRoute {
+  if (!EDITOR_PATH.test(pathname) || search !== '?live=1') return { kind: 'invalid' };
   if (!hash) return { kind: 'missing' };
   const tuple = /^#live=1\.([a-f0-9]{32})\.([a-f0-9]{32})\.([1-9][0-9]{0,3})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/.exec(hash);
   if (!tuple || !EPOCH.test(tuple[3]!) || Number(tuple[3]) > 4096 || !SECRET.test(tuple[4]!) || !SECRET.test(tuple[5]!)) return { kind: 'invalid' };

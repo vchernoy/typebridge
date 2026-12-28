@@ -44,16 +44,18 @@ export function parseActiveLiveHead(value: unknown): Head | undefined {
 /** Caller passes current Location.origin and already consumed capability; no URL from it is used. */
 export async function createRecipientLiveStore(origin: string, capability: LiveLinkCapability, fetchImpl: typeof fetch = fetch): Promise<LiveDocumentStore> {
   const endpoint = trustedLiveOrigin(origin) + '/api/v1/live/' + capability.identity.id;
-  const key = await capability.importKey();
+  let key: CryptoKey | undefined = await capability.importKey();
+  let grant: LiveLinkCapability | undefined = capability;
+  const linkIdentity = capability.identity;
   let head: Head | undefined, sequence = 0;
   const fetchLive = async (method: 'GET' | 'PUT', path: string, signal: AbortSignal, body?: unknown) => {
-    if (signal.aborted) throw new Error('Live request cancelled');
-    return fetchImpl(endpoint + path, { method, signal, headers: { Authorization: capability.authorization(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    if (signal.aborted || !grant) throw new Error('Live request cancelled');
+    return fetchImpl(endpoint + path, { method, signal, headers: { Authorization: grant.authorization(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body), mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' });
   };
   const denied = () => { head = undefined; return { kind: 'denied' as const }; };
   async function read(signal: AbortSignal): Promise<LiveRead> {
-    const seq = ++sequence, currentRequest = () => seq === sequence && !signal.aborted;
+    const seq = ++sequence, currentRequest = () => !!grant && seq === sequence && !signal.aborted;
     try {
       const r = await fetchLive('GET', '', signal);
       if (!currentRequest()) return { kind: 'unavailable' };
@@ -61,7 +63,7 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       if (!r.ok || signal.aborted) return { kind: 'unavailable' };
       const latest = parseActiveLiveHead(await readLiveJson(r));
       if (!currentRequest()) return { kind: 'unavailable' };
-      if (!latest || !sameLiveCopy(capability.identity, latest.identity)) return denied();
+      if (!latest || !sameLiveCopy(linkIdentity, latest.identity)) return denied();
       if (head && (latest.identity.revision < head.identity.revision ||
           (latest.identity.revision === head.identity.revision && !sameLiveIdentity(latest.identity, head.identity)))) return denied();
       const exact = await fetchLive('GET', '/content?' + liveBaseQuery(latest.identity), signal);
@@ -71,6 +73,7 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       const payload = liveRecord(await readLiveJson(exact)), current = parseActiveLiveHead(payload?.head), envelope = parseLiveEnvelope(payload?.content);
       if (!currentRequest()) return { kind: 'unavailable' };
       if (!current || !sameLiveIdentity(latest.identity, current.identity) || current.role !== latest.role || !envelope) return denied();
+      if (!key) return { kind: 'unavailable' };
       const content = parseLiveContent(await openLiveDocument(key, current.identity, envelope));
       if (!currentRequest()) return { kind: 'unavailable' };
       if (!content) return denied();
@@ -80,14 +83,15 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
     } catch { return { kind: 'unavailable' }; }
   }
   async function commit(base: LiveIdentity, value: unknown, signal: AbortSignal): Promise<LiveCommit> {
-    const seq = ++sequence, currentRequest = () => seq === sequence && !signal.aborted;
+    const seq = ++sequence, currentRequest = () => !!grant && seq === sequence && !signal.aborted;
     try {
       const copy = parseLiveIdentity(base), content = parseLiveContent(value);
-      if (!copy || !content || !sameLiveCopy(capability.identity, copy)) return { kind: 'conflict' };
+      if (!copy || !content || !sameLiveCopy(linkIdentity, copy)) return { kind: 'conflict' };
       if (!head || head.role !== 'edit') return { kind: 'denied' };
       if (!sameLiveIdentity(copy, head.identity) || copy.revision >= LIVE_REVISION_MAX) return { kind: 'conflict' };
       if (signal.aborted) return { kind: 'unavailable' };
       const identity = { ...copy, revision: copy.revision + 1, commitId: newLiveId() };
+      if (!key) return { kind: 'unavailable' };
       const envelope = await sealLiveDocument(key, identity, content);
       if (!currentRequest() || !parseLiveEnvelope(envelope)) return { kind: 'unavailable' };
       const { generation, revision, commitId, epoch } = copy;
@@ -106,5 +110,5 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       return { kind: 'saved', identity };
     } catch { return { kind: 'unavailable' }; }
   }
-  return { read, commit };
+  return { read, commit, dispose() { ++sequence; head = undefined; grant = undefined; key = undefined; } };
 }

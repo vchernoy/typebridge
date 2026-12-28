@@ -191,3 +191,35 @@ Save Back, revoke, unknown responses and account-lock/stale confirmations
 through real Account and Worker handlers. No real-browser or production
 authorization claim. Recipient capability handoff and explicit local mirror
 consent remain a separate next slice.
+
+### Disabled recipient launch seam
+
+Shipped editor.html still has a literal null localRecipientLaunch. There is
+no URL, storage, global flag or production import that enables it. A
+source-injected isolated test replaces only the null with a one-shot callback.
+The first inline script checks the actual scrubbed path/query/hash before
+passing the captured original parts to that callback; a failed or no-op
+history replacement never hands over a capability. The test entry must call
+the launcher after the ordinary disabled entry has finished and the status
+DOM exists. Reopening the original complete link is required after reload.
+
+The anonymous launcher verifies the same-origin encrypted share and reveals
+only the capability's allowed mode, not the document text or credentials.
+View is the first choice and stays memory-only; Edit requires an explicit
+button naming plaintext local recovery and automatic publishing. A View-only
+grant exposes no Edit action. Selection re-reads the authenticated snapshot
+before entering the existing main one-shot lease; there is no private
+document fallback. Writable presentation can switch Edit/Rendered via the
+already tested common host; a memory-only View host cannot promote in place.
+Cancellation, disable and changed isolated location fence each fetch and any
+late mount. Store disposal drops in-memory key/grant references and invalidates
+late responses, but cannot undo downloads or committed writes.
+
+Tests use actual inline source with a test-only callback, DOM events, actual
+Worker route handlers and the ordinary main surface/Workspace/Saver gate.
+Two independently opened windows share the same authorized content, yet have
+separate local identities; private original remains unchanged. Revoked,
+expired, mismatched, malformed and failed-scrub links and cancelled/disabled
+preflight cannot mount. This is not an executed real browser entry or deployed
+route; authenticated owner discovery and cross-window owner launch, official
+browser acceptance and production security/operational gates remain pending.

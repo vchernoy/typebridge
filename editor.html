@@ -8,6 +8,9 @@
       // fragment before importing the editor, touching storage, or starting
       // account/diagnostic code. Only a non-secret outcome survives.
       (() => {
+        // Literal null in shipped HTML. An isolated test fixture may replace
+        // this expression with a callback; never read a runtime flag or global.
+        const localRecipientLaunch = null;
         const { pathname, search, hash } = window.location;
         if (!new URLSearchParams(search).has("live") && !hash.startsWith("#live=")) return;
         const root = document.documentElement;
@@ -23,7 +26,16 @@
         } catch {
           return;
         }
+        if (
+          window.location.hash ||
+          window.location.search !== "?live=1" ||
+          window.location.pathname !== (validPath ? pathname : "/editor.html")
+        )
+          return;
         root.dataset.liveBoot = !validPath || search !== "?live=1" ? "invalid" : hash ? "disabled" : "missing";
+        if (root.dataset.liveBoot === "disabled" && typeof localRecipientLaunch === "function") {
+          localRecipientLaunch({ pathname, search, hash });
+        }
       })();
     </script>
     <style>

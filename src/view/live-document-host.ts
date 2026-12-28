@@ -29,7 +29,7 @@ export type LiveHostResult =
   { kind: 'mounted'; mode: LiveMode; session: ReturnType<typeof createLiveDocumentSession>; detach: () => void }
   | { kind: 'ordinary' | 'invalid' | 'missing' | 'scrub_failed' | 'disabled' | 'denied' | 'unavailable' | 'editor_conflict' };
 
-async function mountStore(store: LiveDocumentStore, options: HostOptions): Promise<LiveHostResult> {
+export async function mountStore(store: LiveDocumentStore, options: HostOptions): Promise<LiveHostResult> {
   if (!options.enabled() || options.signal.aborted) { store.dispose?.(); return { kind: 'disabled' }; }
   let host: OrdinaryLiveHost | undefined;
   const detachHost = () => { try { host?.detach(); } catch { /* Host retains its ordinary recovery policy. */ } };
