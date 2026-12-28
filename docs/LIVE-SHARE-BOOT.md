@@ -450,7 +450,12 @@ operations per 60-second period) use distinct live-only keys:
   backs off. This is explicit, not a production fanout promise. Rate limits are edge-local/approximate with
   these bindings, not globally atomic; distributed invalid-token traffic,
   request cardinality and account-wide aggregate costs need an operational
-  design before enabling. No live rate enforcement is guaranteed if bindings
+  design before enabling. Actual pinned Miniflare also runs a fresh separate
+  in-memory instance with all four rate-limit bindings: 240 guest head
+  requests succeed, the next is 429, independent ciphertext remains
+  accessible, owner poll and publish saturation still permit explicit
+  inspection/revoke. This emulation does not establish production edge
+  fairness. No live rate enforcement is guaranteed if bindings
   are absent in a local test environment.
 
 429 includes Retry-After: 60; automatic client polling waits at least a

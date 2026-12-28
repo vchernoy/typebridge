@@ -597,7 +597,7 @@ describe('owner discovery on exact original, authenticated pagination and accoun
     expect(f.dom.button('Next page').disabled).toBe(true);
     await f.click('Refresh / first page', 'Select a working copy');
     expect(choose(f, expected[0]!).children.map(n => n.value)).toEqual(['', ...expected.slice(0, 16)]);
-    f.server.deps.limiter = { allow: async (kind, who) => { expect(kind).toBe('account'); expect(who).toBe('user_a'); return false; } };
+    f.server.deps.limiter = { allow: async (kind, who) => { expect(kind).toBe('account'); expect(who).toBe('live-owner:control:user_a'); return false; } };
     await expect(listOwnedLiveCopies(f.account, f.originalId)).rejects.toMatchObject({ status: 429 });
     f.life.abort();
   });

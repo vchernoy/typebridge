@@ -87,12 +87,18 @@ const grant = (doc, gen, epoch, originalId, l, role, expiry = Date.now()+120000)
 const payload = (doc, h, l, text) => ({ nextCommitId: h.commitId, content: seal(l.key, Buffer.from(text), aad(doc,h)) });
 const params = h => new URLSearchParams(Object.entries(head(h)).map(([k,v])=>[k,String(v)])).toString();
 let mf;
-function setup(enabled) {
+function setup(enabled, rateBudget=false) {
   return new Miniflare({
     modules: true, script: worker, compatibilityDate: '2026-08-06',
     d1Databases: { DB: 'local-live-share' }, r2Buckets: { BLOBS: 'local-live-share' },
     bindings: { ALLOWED_ORIGIN: origin, AUTH_ISSUER: issuer, AUTH_ALLOWED_USERS: 'owner,other',
       ...(enabled ? { LIVE_SHARE_ENABLED: '1' } : {}) },
+    ...(rateBudget?{ratelimits:{
+      LIVE_HEAD_LIMITER:{namespace_id:'6920',simple:{limit:240,period:60}},
+      READ_LIMITER:{namespace_id:'6921',simple:{limit:120,period:60}},
+      UPLOAD_LIMITER:{namespace_id:'6922',simple:{limit:10,period:60}},
+      ACCOUNT_LIMITER:{namespace_id:'6923',simple:{limit:60,period:60}},
+    }}:{}),
     outboundService: async req => {
       if (req.url === issuer + '/.well-known/jwks.json') return Response.json(jwks);
       throw new Error('Unexpected network in offline test');
@@ -106,13 +112,7 @@ async function dispatch(path, method='GET', auth, data, want=200, originOverride
   checks++;
   return content;
 }
-try {
-  mf = setup(false);
-  await dispatch('/live/'+id(),'GET',owner,undefined,404); // even without schema or data
-  await mf.dispose();
-  mf = setup(true);
-  const db = await mf.getD1Database('DB');
-  const r2 = await mf.getR2Bucket('BLOBS');
+async function migrate(db){
   // Split real migrations at top-level statement boundaries, preserving trigger bodies.
   for (const file of (await readdir('server/migrations')).filter(x=>x.endsWith('.sql')).sort()) {
     let sql = [];
@@ -125,6 +125,15 @@ try {
     }
     eq(sql,[]);
   }
+}
+try {
+  mf = setup(false);
+  await dispatch('/live/'+id(),'GET',owner,undefined,404); // even without schema or data
+  await mf.dispose();
+  mf = setup(true);
+  const db = await mf.getD1Database('DB');
+  const r2 = await mf.getR2Bucket('BLOBS');
+  await migrate(db);
   const wrappedMaster = seal(randomBytes(32), master, 'setup');
   await dispatch('/account/keys/recovery-code?base=0','PUT',owner,{keyId,wrapped:{method:'recovery-code',...wrappedMaster}});
   const originalId=id();
@@ -383,6 +392,38 @@ try {
   eq(two.copies.map(c=>c.id),expected.slice(16)); eq(two.next,null);
   eq((await dispatch('/live/by-original/'+unrelatedOriginal,'GET',owner)).copies.map(c=>c.id),[unrelated]);
   eq((await dispatch(discover,'GET',other)).copies.map(c=>c.id),[foreign]);
+  // Fresh local instance with actual Miniflare ratelimit bindings; do not
+  // let the other synthetic integrity scenarios consume this minute budget.
+  await mf.dispose();
+  mf=setup(true,true);
+  await migrate(await mf.getD1Database('DB'));
+  await dispatch('/account/keys/recovery-code?base=0','PUT',owner,{keyId,wrapped:{method:'recovery-code',...wrappedMaster}});
+  await dispatch('/account/docs/'+originalId+'?base=0&key='+keyId,'PUT',owner,privatePayload(1,'private original','before'));
+  const rateOriginal=await dispatch('/account/docs/'+originalId,'GET',owner);
+  const rateDoc=id(),rateKey=link(),rateHead={id:rateDoc,generation:id(),revision:1,commitId:id(),epoch:1},ratePath='/live/'+rateDoc;
+  await dispatch(ratePath,'POST',owner,{generation:rateHead.generation,
+    original:{id:originalId,revision:1,fingerprint:rateOriginal.fingerprint},
+    ...grant(rateDoc,rateHead.generation,1,originalId,rateKey,'edit'),
+    ...payload(rateDoc,rateHead,rateKey,JSON.stringify(clientInitial))},201);
+  const rateGuest='Live '+rateKey.token;
+  for(let tick=0;tick<30;tick++){
+    await Promise.all(Array.from({length:6},()=>dispatch(ratePath,'GET',rateGuest)));
+  }
+  // Eight guest windows would exactly consume 240 head requests, and
+  // ciphertext is a separately limited lane. All tests are local only.
+  for(let tick=0;tick<10;tick++)await Promise.all(Array.from({length:6},()=>dispatch(ratePath,'GET',rateGuest)));
+  eq((await dispatch(ratePath,'GET',rateGuest,undefined,429)).error,'rate_limited');
+  await Promise.all(Array.from({length:6},()=>dispatch(ratePath+'/content?'+params(rateHead),'GET',rateGuest)));
+  for(let i=0;i<10;i++)await dispatch(ratePath,'PUT',rateGuest,{},400);
+  const limitedGuest=await mf.dispatchFetch(api+ratePath,{method:'PUT',headers:{Origin:origin,Authorization:rateGuest,'Content-Type':'application/json'},body:'{}'});
+  eq(limitedGuest.status,429);eq(limitedGuest.headers.get('Retry-After'),'60');eq((await limitedGuest.json()).error,'rate_limited');
+  for(let tick=0;tick<30;tick++)await Promise.all(Array.from({length:4},()=>dispatch(ratePath+'?poll=1','GET',owner)));
+  eq((await dispatch(ratePath+'?poll=1','GET',owner,undefined,429)).error,'rate_limited');
+  for(let i=0;i<10;i++)await dispatch(ratePath,'PUT',owner,{},400);
+  eq((await dispatch(ratePath,'PUT',owner,{},429)).error,'rate_limited');
+  await dispatch(ratePath,'GET',owner);
+  await dispatch(ratePath+'/revoke','POST',owner,revokeScope(rateHead,originalId));
+  eq((await dispatch(ratePath+'/content?'+params(rateHead),'GET',rateGuest,undefined,404)).error,'not_found');
   process.stdout.write(`Miniflare ${version}: ${checks} actual local Worker/D1/R2 assertions passed\n`);
 } finally {
   await mf?.dispose();
