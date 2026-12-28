@@ -936,7 +936,7 @@ describe('recipient launcher with actual early HTML gate and ordinary host', () 
       const buttons = () => anchor.children[0]?.children ?? [];
       return { result, buttons, status, root, ordinary, mount, fetchImpl, life, get mounted() { return mounted; } };
     };
-    return { made, owner, client, unlocked, originalId, windowFor, expire: () => { now += 60_001; } };
+    return { server, made, owner, client, unlocked, originalId, windowFor, expire: () => { now += 60_001; } };
   }
 
   it('two independently opened edit links offer View and explicit Edit; same ordinary editor syncs without private original writes', async () => {
@@ -981,6 +981,35 @@ describe('recipient launcher with actual early HTML gate and ordinary host', () 
     const scrub = await f.windowFor(f.made.href, true), noop = await f.windowFor(f.made.href, 'noop');
     for (const w of [scrub, noop]) { expect(await w.result).toBeUndefined(); expect(w.root.dataset.liveBoot).toBe('scrub_failed'); expect(w.fetchImpl).not.toHaveBeenCalled(); }
     for (const w of [view, cancelled, bad, scrub, noop]) { expect(w.ordinary).not.toHaveBeenCalled(); w.life.abort(); }
+  });
+
+  it('an Edit grant at cap, including a cap reached during consent, mounts memory-only View', async () => {
+    const f = await fixture('edit');
+    const delayed = await f.windowFor();
+    await vi.waitFor(() => expect(delayed.buttons()).toHaveLength(3));
+    const { consumeLiveLink } = await import('../account/live-share-link');
+    const { liveTestLocation } = await import('../account/live-share-test-location');
+    const { location, history } = liveTestLocation(f.made.href, 'https://typebridge.net');
+    const route = consumeLiveLink(location, history); if (route.kind !== 'live') throw new Error('Fixture link');
+    const cap = { ...f.made.identity, revision: 4096 };
+    const row = f.server.d1.db.prepare('SELECT * FROM live_share_docs WHERE id=?').get(cap.id)!;
+    const bytes = new TextEncoder().encode(JSON.stringify(await sealLiveDocument(await route.capability.importKey(), cap, { title: 'T', text: 'capped content', format: 'markdown' })));
+    await f.server.r2.put(String(row.object_key), bytes);
+    f.server.d1.db.prepare('UPDATE live_share_docs SET revision=?,size=? WHERE id=?').run(cap.revision, bytes.byteLength, cap.id);
+    const fresh = await f.windowFor();
+    await vi.waitFor(() => expect(fresh.buttons()).toHaveLength(2));
+    expect(fresh.status.textContent).toContain('revision limit');
+    fresh.buttons()[0]!.click();
+    delayed.buttons()[1]!.click(); // explicit old Edit choice, re-read now sees cap
+    for (const w of [fresh, delayed]) {
+      const result = await w.result;
+      if (result?.kind !== 'mounted') throw new Error('Capped view mount failed');
+      expect(result.mode).toBe('view'); expect(result.session.revisionLimit()).toBe(true);
+      expect(w.mounted?.fixture.state.db).toBeUndefined();
+      expect(w.mounted?.fixture.field.readOnly).toBe(true);
+      expect(w.mounted?.fixture.field.value).toBe('capped content');
+      result.detach(); w.life.abort();
+    }
   });
 
   it('expired, mismatched and interrupted preflight never mount or follow up with additional requests', async () => {

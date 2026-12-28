@@ -162,7 +162,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
       // non-secret attempted identity, for explicit owner read/reissue/revoke.
       if (result.attemptedIdentity && !identity) remember(result.attemptedIdentity);
       link = undefined;
-      tell('Link creation or change could not be confirmed. It may have committed; check the shared state before another action.');
+      tell(continuedFrom ? 'Continuation could not be confirmed. The old copy stays closed; a new copy may already exist. Refresh the working-copy list before another action.' : 'Link creation or change could not be confirmed. It may have committed; check the shared state before another action.');
     } else if (result.kind === 'owner-limit') tell('The account has reached its working-copy limit (16). No new copy was created. Keep the latest local copy or explicitly Save Back; existing history is retained.');
     else if (result.kind === 'revision-limit') tell('This copy reached its revision limit. Revoke its link then explicitly continue as a new working copy, or recover/Save Back.');
     else if (result.kind === 'conflict') tell(continuedFrom ? 'Continuation unavailable or already created. Refresh the working copies and review the selected source; nothing was overwritten.' : 'Saved source changed before the action. Check and review it again.');
@@ -178,12 +178,13 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   });
   const check = button('Check shared state', async () => {
     const latest = await inspect();
-    tell(`Shared revision ${latest.reviewed.identity.revision}. ${latest.reviewed.identity.revision >= LIVE_REVISION_MAX ? 'Revision limit reached. Revoke the old link before explicitly continuing; local recovery, history and Save Back remain available. ' : ''}${latest.role ? 'Current link: ' + (latest.role === 'edit' ? 'Edit' : 'View') : 'No active link.'}${latest.role && !link ? ' Reissue to get a new copyable link.' : ''}`);
+    tell(`Shared revision ${latest.reviewed.identity.revision}. ${latest.reviewed.identity.revision >= LIVE_REVISION_MAX ? 'Revision limit reached. Revoke the old link before explicitly continuing; local recovery, history and Save Back remain available. ' : ''}${latest.role ? 'Current link: ' + (latest.role === 'edit' ? 'Edit' : 'View') : 'No active link.'}${latest.role && !link && latest.reviewed.identity.revision < LIVE_REVISION_MAX ? ' Reissue to get a new copyable link.' : ''}`);
   });
   const copy = button('Copy link', async () => {
     const grant = link;
     if (!grant) return;
     const latest = await inspect(); ensure();
+    if (latest.reviewed.identity.revision >= LIVE_REVISION_MAX) { link = undefined; tell('Revision limit reached. This old link cannot edit; explicitly continue as a new working copy.'); return; }
     if (link !== grant || latest.role !== grant.role || latest.reviewed.identity.epoch !== grant.identity.epoch) {
       tell('This link is no longer active. Reissue a fresh one.'); return;
     }
@@ -350,8 +351,9 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     const blocked = busy || !active();
     for (const control of all) control.disabled = blocked;
     create.disabled ||= !!identity;
-    check.disabled ||= !identity; copy.disabled ||= !link;
+    check.disabled ||= !identity;
     const capped = identity?.revision === LIVE_REVISION_MAX;
+    copy.disabled ||= !link || capped;
     revoke.disabled ||= !identity; reissue.disabled ||= !identity || capped;
     recoverLatest.hidden = continuation.hidden = !capped; recoverLatest.disabled ||= !capped; continuation.disabled ||= !capped;
     if (identity && page?.copies.find(copy => copy.id === identity?.id)?.continuedTo) continuation.disabled = true;

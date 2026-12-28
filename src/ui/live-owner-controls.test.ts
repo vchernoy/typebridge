@@ -628,7 +628,7 @@ describe('owner discovery on exact original, authenticated pagination and accoun
 
 
 describe('owner capped working-copy continuation and recovery', () => {
-  it('explicitly revokes capped link, preserves accepted encrypted head/history and original, then creates fresh independent successor', async () => {
+  it.each([false, true])('capped owner recovery/continuation preserves accepted history and original (full quota=%s)', async full => {
     const f = await fixture(), panel = f.mount()!;
     f.dom.container.querySelector('select')!.value = 'edit';
     await f.click('Create link', 'Edit link created'); await f.click('Copy Edit link', 'Link copied');
@@ -655,6 +655,27 @@ describe('owner capped working-copy continuation and recovery', () => {
     await f.click('Continue as a new working copy…', 'Explicitly revoke');
     expect(await guest.read(signal())).toMatchObject({ kind: 'snapshot' });
     await f.click('Revoke access for everyone', 'Link revoked for everyone');
+    if (full) {
+      const archived = f.server.d1.db.prepare('SELECT * FROM live_share_docs WHERE id=?').get(near.id)!;
+      // Local fixture: simulate other owned copies occupying every remaining
+      // slot without generating unrelated encrypted objects.
+      for (let i = 0; i < 15; i++) {
+        const id = newLiveId(), copy = { ...archived, id, commit_id: newLiveId(), object_key: 'fixture/' + id,
+          token_hash: newLiveId() + newLiveId(), role: 'view', expires_at: NOW + 60_000 };
+        const keys = Object.keys(copy) as (keyof typeof copy)[];
+        f.server.d1.db.prepare(`INSERT INTO live_share_docs (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map(k => copy[k] as string | number | null));
+      }
+      await f.click('Continue as a new working copy…', 'working-copy limit (16)');
+      expect(f.server.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(16);
+      expect(f.dom.button('Keep latest shared revision as local copy').disabled).toBe(false);
+      expect(f.dom.button('Save Back to original…').disabled).toBe(false);
+      expect(await f.original()).toMatchObject({ revision: 1 });
+      await f.click('Save Back to original…', 'Original saved as revision 2');
+      expect(await f.original()).toMatchObject({ revision: 2, content: { text: edited.text } });
+      const retained = await f.account.client.liveOwnerHistory(near.id) as { versions: { revision: number }[] };
+      expect(retained.versions.map(v => v.revision)).toEqual([4095]);
+      f.life.abort(); return;
+    }
     await f.click('Continue as a new working copy…', 'New working copy continuation created');
     await f.click('Copy Edit link', 'Link copied');
     const newGuest = await f.guest(f.clipboard[1]!);

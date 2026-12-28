@@ -5,6 +5,7 @@
  * and recovery UI still need explicit integration/acceptance. */
 import { unlockStamp } from '../account/unlock-identity';
 import { parseOwnerLaunchDescriptor, type OwnerLaunchDescriptor } from './live-owner-descriptor';
+import { LIVE_REVISION_MAX } from '../account/live-share-protocol';
 import { isScrubbedLive } from '../live-route-scrub';
 import { consumeLiveLink, type LiveLinkIdentity } from '../account/live-share-link';
 import { createRecipientLiveStore } from '../account/live-share-transport';
@@ -42,7 +43,7 @@ export async function mountStore(store: LiveDocumentStore, options: HostOptions)
     if (!options.enabled() || options.signal.aborted) { store.dispose?.(); return { kind: 'disabled' }; }
     if (first.kind !== 'snapshot') { store.dispose?.(); return { kind: first.kind }; }
     const initial = structuredClone(first.snapshot);
-    const mode = options.requestedMode === 'edit' && initial.role === 'edit' ? 'edit' : 'view';
+    const mode = options.requestedMode === 'edit' && initial.role === 'edit' && initial.identity.revision < LIVE_REVISION_MAX ? 'edit' : 'view';
     // Mint a separate ordinary document identity before mounting. A normal
     // existing local document (especially the private original) cannot be reused.
     const draft: StoredDraft = { ...newDraft(initial.content.text, initial.content.title), format: initial.content.format, revision: 0 };

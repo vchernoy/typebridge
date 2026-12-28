@@ -130,7 +130,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
   const writable = () => permitted() && !atCap() && mode === 'edit' && base.role === 'edit' && deps.mayEditLocal() && deps.mayPublish();
   const currentContent = () => liveContent(deps.editor.snapshot());
   const remoteDirty = () => !sameContent(currentContent(), base.content);
-  const tell = (status: LiveSessionStatus) => { if (represented()) deps.status(atCap() && status !== 'denied' && status !== 'paused' && status !== 'unavailable' ? 'revision-limit' : status); };
+  const tell = (status: LiveSessionStatus) => { if (represented()) deps.status(atCap() && status !== 'denied' && status !== 'paused' ? 'revision-limit' : status); };
   const updateAccess = () => {
     if (!represented()) return;
     // Private mode only pauses remote traffic; ordinary host owns its local edit gate.

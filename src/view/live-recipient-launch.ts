@@ -1,6 +1,7 @@
 /** Local-only recipient launcher. Production inline entry discards fragments
  * and never imports this module. An isolated fixture injects a source-only
  * callback into the early gate, called only AFTER successful scrubbing. */
+import { LIVE_REVISION_MAX } from '../account/live-share-protocol';
 import { parseScrubbedLiveLink } from '../account/live-share-link';
 import { createRecipientLiveStore } from '../account/live-share-transport';
 import { mountStore, type LiveHostResult, type LiveHostSeed, type OrdinaryLiveHost } from './live-document-host';
@@ -74,14 +75,15 @@ export function createRecipientLauncher(deps: Dependencies) {
       if (first.kind !== 'snapshot') {
         return fail(first.kind, first.kind === 'denied' ? 'Shared access ended or this link is not authorized.' : 'Cannot verify this shared link. Reopen the original link to retry.');
       }
-      say(first.snapshot.role === 'edit' ? 'Open in View, or explicitly allow editing and a separate local recovery document.' : 'This link allows View only.');
+      const capped = first.snapshot.identity.revision >= LIVE_REVISION_MAX;
+      say(capped ? 'This working copy reached its revision limit. It opens in memory-only View; ask the owner for a new continuation link.' : first.snapshot.role === 'edit' ? 'Open in View, or explicitly allow editing and a separate local recovery document.' : 'This link allows View only.');
       cancel.remove();
       const button = (label: string) => {
         const b = deps.document.createElement('button'); b.type = 'button'; b.textContent = label;
         controls.append(b); return b;
       };
       const view = button('Open View (memory only)');
-      const edit = first.snapshot.role === 'edit' ? button('Open Edit — allow plaintext local recovery and automatic publishing') : undefined;
+      const edit = first.snapshot.role === 'edit' && !capped ? button('Open Edit — allow plaintext local recovery and automatic publishing') : undefined;
       controls.append(cancel);
       return await new Promise<LiveHostResult>(resolve => {
         let started = false;
@@ -95,7 +97,7 @@ export function createRecipientLauncher(deps: Dependencies) {
           say('Opening shared document…');
           const result = await mountStore(store, {
             enabled: active, requestedMode: mode, signal: life.signal,
-            mountOrdinary: seed => deps.mountOrdinary(seed, life.signal, mode === 'edit', active),
+            mountOrdinary: seed => deps.mountOrdinary(seed, life.signal, mode === 'edit' && seed.mode === 'edit', active),
           });
           if (result.kind === 'mounted' && active()) {
             store = undefined; controls.remove(); finish(result);

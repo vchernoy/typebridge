@@ -116,7 +116,7 @@ export function createOwnerWindowLauncher(deps: Dependencies) {
             say('Verifying the selected working copy…');
             const result = await openSelectedOwnerLiveHost(account, descriptor, {
               enabled: active, signal: life.signal, allowLocalMirror: consent,
-              mountOrdinary: seed => deps.mountOrdinary(seed, life.signal, consent, () => active() && (mounted || unlockStamp(account.unlocked) === unlock)),
+              mountOrdinary: seed => deps.mountOrdinary(seed, life.signal, consent && seed.mode === 'edit', () => active() && (mounted || unlockStamp(account.unlocked) === unlock)),
             });
             if (!active()) { if (result.kind === 'mounted') result.detach(); finish({ kind: 'disabled' }); return; }
             if (result.kind === 'mounted') { mounted = true; finish(result); }

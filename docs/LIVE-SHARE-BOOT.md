@@ -363,3 +363,11 @@ the last slot); owner can still recover locally or explicitly Save Back.
 No hidden deletion/archive quota change is implied. A future production
 policy may provide explicit deletion/archive slots or a redesigned
 generation-aware same-copy history; neither is implemented here.
+
+Opening a new window from a capped Edit link is memory-only View, including
+when the cap is reached between the consent screen and the authenticated
+mount read. No unnecessary plaintext writable mirror is created. An
+existing writable window keeps its ordinary local recovery copy and
+read-only final state. The owner does not advertise copying/reissuing an
+Edit link at cap; an ambiguous continuation directs them to refresh
+discovery rather than retrying blind.
