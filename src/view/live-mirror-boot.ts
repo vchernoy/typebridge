@@ -58,9 +58,34 @@ export async function initializeLiveMirror(state: EditorState, seed: LiveHostSee
     }
     requireCurrent();
   } catch {
-    void access?.ownership?.release();
-    const held = state.ownership; state.ownership = undefined; void held?.release();
+    await access?.ownership?.release().catch(() => undefined);
+    const held = state.ownership; state.ownership = undefined; await held?.release().catch(() => undefined);
     db?.close(); state.db = undefined;
     throw new Error('Live mirror boot unavailable');
   }
+}
+
+
+/** On detach, the remote session has already stopped and editors are frozen.
+ * Local plaintext persistence was expressly consented on Edit launch; allow
+ * the ordinary Saver to finish (or keep its recovery journal/change log) and
+ * release its fence BEFORE closing the database. Never clear recovery records
+ * just because the remote link was revoked or transport aborted. */
+export async function releaseLiveMirror(state: EditorState, deps: {
+  cancel: () => void;
+  inFlight: () => Promise<SaveResult> | undefined;
+  preserve: () => Promise<void>;
+  drain: () => Promise<void>;
+}): Promise<void> {
+  const db = state.db;
+  deps.cancel();
+  try { await deps.inFlight(); } catch { /* Preserve the ordinary journal. */ }
+  try { await deps.preserve(); } catch { /* Keep visible text and recovery. */ }
+  try { await deps.drain(); } catch { /* Existing local recovery is not discarded. */ }
+  deps.cancel();
+  const held = state.ownership;
+  state.ownership = undefined;
+  try { await held?.release(); } catch { /* Browser relinquishes lock on page close. */ }
+  if (state.db === db) state.db = undefined;
+  db?.close();
 }

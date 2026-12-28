@@ -17,6 +17,7 @@ import type { AccountDocumentContent } from '../account/documents';
 import { openRecipientLiveHost, openOwnerLiveHost, type LiveHostSeed } from './live-document-host';
 import { createMainLiveMountGate } from './live-main-mount';
 import { initializeLiveMirror } from './live-mirror-boot';
+import { createMainLiveSurface, editorHostTitle } from './live-main-surface';
 import { createOwnedLiveShare, revokeOwnedLiveShare } from '../account/live-share-owner';
 import { readConfirmedOriginal, readOwnedLiveRevision } from '../account/live-share-document';
 import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
@@ -77,18 +78,18 @@ beforeEach(() => {
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.mocked(commitOrCreateConflictCopy).mockReset(); });
 
-function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, draftId = 'ordinary-local-draft') {
+function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, draftId = 'ordinary-local-draft', mainHost = false) {
   const workspace = createSinglePaneWorkspace({ root: fakeElement(), paneSurface: fakeElement() });
   const state = createEditorState();
   state.active = { id: draftId, revision: 1, updatedAt: 1, ...seed.content, find: 'local search', replace: 'local replacement' };
   state.db = {} as IDBDatabase;
   state.ownership = { documentId: state.active.id, writeFence: async () => ({ instanceId: 'local', fence: 1 }), release: async () => undefined } as never;
   workspace.setDocumentId(state.active.id);
-  const local = { allowed: true, visible: true, publish: true, mayEdit: true, suppress: false, private: false };
+  const local = { allowed: true, visible: true, publish: true, mayEdit: true, suppress: false, private: false, rendered: false, remoteBlocked: false };
   const field = new SyntheticField(seed.content.text), title = new SyntheticField(seed.content.title);
   // The actual ordinary Editor captures Undo deltas through its normal input events.
   const editor = new Editor(field as unknown as HTMLTextAreaElement), titleEditor = new Editor(title as unknown as HTMLInputElement);
-  const snapshot = (): StoredDraft => ({ ...state.active, text: field.value, title: title.value,
+  const snapshot = (): StoredDraft => ({ ...state.active, text: field.value, title: mainHost ? editorHostTitle(title.value, true) : title.value,
     private: local.private, updatedAt: Date.now(), history: editor.exportHistory(), titleHistory: titleEditor.exportHistory() });
   const append = vi.fn(async () => undefined);
   const changes = createChangeWriter({ mayRecord: () => local.publish && !local.private && !local.suppress, shown: () => ({ id: workspace.documentId(), generation: workspace.sessionGeneration() }),
@@ -117,11 +118,22 @@ function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, dra
   const afterBaseline = vi.fn(() => {
     // Ordinary save path marks local mirror dirty (no local write in View), just as an imported
     // document would. Remote field changes themselves are not native Undo operations.
-    if (mode === 'edit') saver.scheduleSave();
+    if (mode === 'edit' && !mainHost) saver.scheduleSave();
   });
-  const surface = createLiveEditorSurface({ editor, titleEditor, snapshot,
-    setFormat: format => { state.active.format = format; },
-    withoutEditTracking: apply => { local.suppress = true; try { apply(); } finally { local.suppress = false; } }, afterBaseline });
+  const baseDeps = { editor, titleEditor, snapshot,
+    setFormat: (format: AccountDocumentContent['format']) => { state.active.format = format; },
+    withoutEditTracking: (apply: () => void) => { local.suppress = true; try { apply(); } finally { local.suppress = false; } }, afterBaseline };
+  const applyOrdinaryAccess = () => {
+    const blocked = mode === 'view' || local.rendered || local.remoteBlocked || !local.mayEdit;
+    workspace.setPaneRole(blocked ? 'readonly' : 'editable');
+    if (editor.readOnly !== blocked) editor.setReadOnly(blocked);
+    if (titleEditor.readOnly !== blocked) titleEditor.setReadOnly(blocked);
+  };
+  const main = mainHost ? createMainLiveSurface({ ...baseDeps, workspace, saveSoon: saver.saveSoon,
+    rendered: () => local.rendered, viewMode: mode === 'view', persistenceAccess: () => local.mayEdit && local.publish,
+    applyRemoteReadOnly: blocked => { local.remoteBlocked = blocked; applyOrdinaryAccess(); },
+  }) : undefined;
+  const surface = main?.surface ?? createLiveEditorSurface(baseDeps);
   let remote = structuredClone(seed);
   const read = vi.fn<LiveDocumentStore['read']>(async () => ({ kind: 'snapshot', snapshot: structuredClone(remote) }));
   const commit = vi.fn<LiveDocumentStore['commit']>(async (base, content) => {
@@ -133,11 +145,12 @@ function setup(mode: 'edit' | 'view' = 'edit', seed: LiveSnapshot = initial, dra
   const recoverCopy = vi.fn(async (copy: StoredDraft) => { recovered.push(structuredClone(copy)); return true; });
   const notify = vi.fn();
   const host = { workspace, editor: surface, ordinarySaver: saver,
-    allowed: () => local.allowed, mayEditLocal: () => local.mayEdit,
+    allowed: () => local.allowed, mayEditLocal: main?.mayEditLocal ?? (() => local.mayEdit),
     mayPublish: () => local.publish, visible: () => local.visible, recoverCopy, status: notify, detach: vi.fn() };
   const session = createLiveDocumentSession({ ...host, store: { read, commit }, initial: structuredClone(seed), mode });
   const type = (text: string) => editor.replaceRange(0, field.value.length, text);
-  return { workspace, state, local, editor, titleEditor, field, title, snapshot, saver, journalEdit, append, savedCopies, read, commit,
+  const setRendered = (rendered: boolean, activeSession: typeof session = session) => { local.rendered = rendered; applyOrdinaryAccess(); activeSession.visibilityChanged(); };
+  return { setRendered, workspace, state, local, editor, titleEditor, field, title, snapshot, saver, journalEdit, append, savedCopies, read, commit,
     recoverCopy, recovered, notify, afterBaseline, host, session, type, remote: (next: LiveSnapshot) => { remote = next; } };
 }
 
@@ -154,7 +167,7 @@ async function mountThroughMainBoot(seed: LiveHostSeed, life: AbortSignal) {
       const claim = gate.claim(true);
       if (claim.kind !== 'live') throw new Error('No main mount lease');
       const lease = claim.lease;
-      fixture = setup(seed.mode, seed.snapshot, seed.draft.id);
+      fixture = setup(seed.mode, seed.snapshot, seed.draft.id, true);
       const { state, workspace, editor, titleEditor, saver } = fixture;
       const owner = state.ownership!;
       state.active = { id: 'unrelated-placeholder', title: '', text: '', updatedAt: 1, revision: 0 };
@@ -184,6 +197,32 @@ async function mountThroughMainBoot(seed: LiveHostSeed, life: AbortSignal) {
   });
   return { fixture, host };
 }
+
+describe('actual main surface title policy', () => {
+  it('ordinary title trim/fallback remains unchanged; live raw title and undo survive blank/whitespace', async () => {
+    expect(editorHostTitle('  ', false)).toBe('Untitled document');
+    expect(editorHostTitle('  ', true)).toBe('  ');
+    const f = setup('edit', { ...initial, content: { ...initial.content, title: '' } }, 'mirror', true);
+    expect(f.snapshot().title).toBe('');
+    f.titleEditor.replaceRange(0, 0, '   ');
+    expect(await f.session.save()).toBe(true);
+    expect(f.savedCopies.at(-1)?.title).toBe('   ');
+    expect(f.commit.mock.calls[0]?.[1].title).toBe('   ');
+    expect(f.titleEditor.canUndo).toBe(true);
+  });
+
+  it('native-input-unrepresentable remote revision is not adopted, truncated or published', async () => {
+    const f = setup('edit', initial, 'mirror', true);
+    f.remote({ ...future('remote'), content: { ...initial.content, title: 'line\nbreak', text: 'remote' } });
+    await f.session.poll();
+    expect(f.notify).toHaveBeenLastCalledWith('unavailable');
+    expect(f.field.value).toBe(initial.content.text);
+    expect(f.title.value).toBe(initial.content.title);
+    expect(f.session.base().identity.revision).toBe(1);
+    expect(await f.session.save()).toBe(false);
+    expect(f.commit).not.toHaveBeenCalled();
+  });
+});
 
 describe('ordinary live editor session seam (synthetic fields, actual Editor/Workspace/Saver)', () => {
   it('persists local edit/history via ordinary saver before CAS; local search state never crosses transport', async () => {
@@ -502,7 +541,7 @@ describe('disabled actual shared-host mounting seam', () => {
     });
     const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
     const originalId = ID(90);
-    await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
+    await saveDocument(client, unlocked, originalId, 0, { title: '', content: { text: initial.content.text, format: initial.content.format } });
     const original = await readConfirmedOriginal(owner, originalId);
     const made = await createOwnedLiveShare(owner, original, '/editor.html', 'edit', now + 60_000);
     expect(made.kind).toBe('shared');
@@ -537,6 +576,14 @@ describe('disabled actual shared-host mounting seam', () => {
     expect([editor.workspace.documentId(), rendered.workspace.documentId(), guest.workspace.documentId()]).not.toContain(originalId);
     expect(rendered.field.readOnly).toBe(true);
     expect(view.session.setMode('edit')).toBe(false);
+    expect([editor.title.value, rendered.title.value, guest.title.value]).toEqual(['', '', '']);
+    expect(editor.savedCopies[0]?.title).toBe('');
+    // Actual main-surface adapter: Rendered and session must agree on role;
+    // the ordinary preview bookkeeping must still save refreshed local baseline.
+    guest.setRendered(true, anon.session);
+    await vi.waitFor(() => expect(guest.field.readOnly).toBe(true));
+    const previewGeneration = guest.workspace.paneGeneration();
+    editor.titleEditor.replaceRange(0, editor.title.value.length, '  ');
     editor.type('owner edit');
     expect(await own.session.save()).toBe(false);
     expect(editor.notify).toHaveBeenLastCalledWith('unavailable');
@@ -552,6 +599,16 @@ describe('disabled actual shared-host mounting seam', () => {
     await vi.waitFor(async () => { await anon.session.poll(); expect(guest.field.value).toBe('owner edit'); });
     // A remote baseline was loaded through normal editor, not a native undo record.
     expect(guest.editor.canUndo).toBe(false);
+    expect(guest.title.value).toBe('  ');
+    expect(rendered.title.value).toBe('  ');
+    expect(guest.workspace.paneGeneration()).toBe(previewGeneration);
+    expect(guest.afterBaseline).toHaveBeenCalledTimes(1);
+    expect(guest.field.readOnly).toBe(true);
+    await anon.session.poll();
+    expect(guest.workspace.paneGeneration()).toBe(previewGeneration);
+    expect(anon.session.base().content.title).toBe('  ');
+    guest.setRendered(false, anon.session);
+    await vi.waitFor(() => expect(guest.field.readOnly).toBe(false));
     await guest.saver.persist(); // normal local mirror save, never a remote publish by itself
     guest.type('anonymous edit');
     expect(await anon.session.save()).toBe(false);

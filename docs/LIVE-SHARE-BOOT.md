@@ -81,3 +81,20 @@ anonymous View/Edit sessions through the actual encrypted Worker API. They
 do not load/evaluate all of main.ts in a real browser. Full Chromium/Firefox/
 WebKit acceptance, production proxy/restore-epoch/security/budget gates remain
 required.
+
+
+Rendered presentation and the live session now share one authoritative
+read-only role, while local mirror persistence remains independent of
+presentation. The live title path preserves exact blank/whitespace titles
+in snapshots, saved mirrors, change log and recovery journal; ordinary
+documents keep their established trim/fallback behavior. A native text
+field cannot represent CR/LF in its title, or CR in its textarea body:
+the isolated editor refuses such a snapshot before applying edits instead
+of silently normalizing and publishing it. The encrypted owner/history
+transport can still read the original payload.
+
+Detach freezes the ordinary surface and stops remote sync first. It drains
+in-flight ordinary persistence and attempts to preserve consented local edits
+under ordinary privacy rules, releases the captured edit fence before closing
+the DB, and never erases recovery data. Failed persistence leaves the text
+visible for copying; browser shutdown can still interrupt asynchronous work.

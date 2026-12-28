@@ -23,6 +23,7 @@ export type SaverDeps = {
   /** False while privateNow() — the single write gate (#257). */
   mayWrite: () => boolean;
   draftTitle: HTMLInputElement;
+  titleValue?: () => string;
   workspace: Workspace;
   writingPosition: { save: () => void };
   /** Text, title and history to save now. */
@@ -141,7 +142,7 @@ export function createSaver(state: EditorState, status: StatusLine, deps: SaverD
       // without bumping sessionGeneration mid-persist (same in-flight save stream).
       deps.workspace.setDocumentId(result.draft.id);
       // Retain new edits typed while the transaction was in flight.
-      if ((deps.draftTitle.value.trim() || UNTITLED_TITLE) === saved.title) {
+      if ((deps.titleValue?.() ?? (deps.draftTitle.value.trim() || UNTITLED_TITLE)) === saved.title) {
         deps.draftTitle.value = state.active.title;
         deps.syncTitleTooltip();
       }

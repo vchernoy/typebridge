@@ -5,6 +5,7 @@
 import type { LiveHostSeed, OrdinaryLiveHost } from './live-document-host';
 import { liveContent } from './live-document-session';
 import { parseLiveIdentity, parseLiveContent } from '../account/live-share-protocol';
+import { liveEditorCanRepresent } from './live-main-surface';
 
 export type MainLiveMountLease = {
   readonly seed: LiveHostSeed;
@@ -30,7 +31,7 @@ function validSeed(seed: LiveHostSeed): boolean {
   return /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(draft.id) &&
     draft.id !== snapshot.identity.id && draft.revision === 0 && !draft.private &&
     fields.title === snapshot.content.title && fields.text === snapshot.content.text && fields.format === snapshot.content.format &&
-    !!parseLiveIdentity(snapshot.identity) && !!parseLiveContent(snapshot.content) &&
+    !!parseLiveIdentity(snapshot.identity) && !!parseLiveContent(snapshot.content) && liveEditorCanRepresent(snapshot.content) &&
     (snapshot.role === 'view' || snapshot.role === 'edit') && (mode === 'view' || (mode === 'edit' && snapshot.role === 'edit'));
 }
 

@@ -19,9 +19,10 @@ import { applyPrefs } from './view/prefs-apply';
 import { watchForUpdates } from './ui/update-notice';
 import { afterPageLoad } from './view/after-page-load';
 import { claimExistingMainLiveHost } from './view/live-main-mount';
-import { initializeLiveMirror } from './view/live-mirror-boot';
+import { initializeLiveMirror, releaseLiveMirror } from './view/live-mirror-boot';
 import { createLiveMainControls } from './view/live-main-controls';
-import { createLiveEditorSurface, type createLiveDocumentSession } from './view/live-document-session';
+import type { createLiveDocumentSession } from './view/live-document-session';
+import { createMainLiveSurface, editorHostTitle } from './view/live-main-surface';
 import { SHORTCUTS } from './editor/keyboard-shortcuts';
 import { setupKeyboardShortcuts } from './ui/keyboard-shortcuts';
 import './style.css';
@@ -110,6 +111,7 @@ if (liveClaim.kind === 'blocked') throw new Error('Live editor mount unavailable
 const liveLease = liveClaim.kind === 'live' ? liveClaim.lease : undefined;
 const liveSeed = liveLease?.seed;
 let liveRemoteBlocked = !!liveLease;
+let liveLocalReleased = false;
 let liveSession: ReturnType<typeof createLiveDocumentSession> | undefined;
 // Companion routing is parsed before any ordinary open/restore path (#159 W2).
 // Only an absent mode is ordinary boot; invalid mode/doc takes the no-write viewer path.
@@ -287,7 +289,9 @@ const privateMarker = document.querySelector<HTMLElement>('#private-marker')!;
 const privateSession = document.querySelector<HTMLInputElement>('#private-session');
 /** Write gate: false while privateNow (#257). */
 function mayWrite(): boolean {
-  return (!liveLease || liveLease.active()) && !state.storageCleared && !privateNow(state.active);
+  // The consented local mirror may finish preservation after remote detach.
+  // The remote session has its own stricter lease/visibility gate.
+  return (!liveLease || (liveSeed?.mode === 'edit' && !liveLocalReleased)) && !state.storageCleared && !privateNow(state.active);
 }
 
 if (viewMode) {
@@ -525,6 +529,7 @@ const { openFind } = setupFindGotoBars({
 const resetRules = setupRules(typingSettings.editors, { prefsOrigin });
 
 const draftTitle = document.querySelector<HTMLInputElement>('#draft-title')!;
+const currentDocumentTitle = () => editorHostTitle(draftTitle.value, !!liveLease);
 // The draft title follows the global transliteration mode and rules (#89).
 const titleEditor = new Editor(draftTitle);
 typingSettings.follow(titleEditor);
@@ -577,6 +582,7 @@ let changeLogIdle = (): Promise<void> => Promise.resolve();
 const recovery = createRecovery(state, statusLine, {
   viewMode, isolated: !!liveLease, autosave, mayWrite, field, draftTitle,
   search: () => documentSearch.values(),
+  titleValue: currentDocumentTitle,
   anchor: status.parentElement!,
   postSignal: (type, documentId, revision) => { postSignal(type, documentId, revision); },
   refreshDrafts: () => refreshDrafts(),
@@ -599,7 +605,7 @@ if (privateSession) {
 // navigation/reload when the browser aborts an IndexedDB transaction on unload.
 const PENDING_KEY = liveSeed ? 'typebridge.pendingLiveMirror.v1.' + liveSeed.draft.id : scopeSessionKey('typebridge.pendingDraft.v1', windowId);
 function snapshot(): StoredDraft {
-  return { ...state.active, ...documentSearch.snapshot(), text: field.value, title: draftTitle.value.trim() || UNTITLED_TITLE, titleHistory: titleEditor.exportHistory(), history: editor.exportHistory(), updatedAt: Date.now() };
+  return { ...state.active, ...documentSearch.snapshot(), text: field.value, title: currentDocumentTitle(), titleHistory: titleEditor.exportHistory(), history: editor.exportHistory(), updatedAt: Date.now() };
 }
 const reloadBackup = createReloadBackup({
   key: PENDING_KEY,
@@ -726,7 +732,8 @@ function showDraft(options?: { restorePosition?: boolean }): void {
   try {
     editor.load(state.active.text);
     if (!viewMode) editor.restoreHistory(state.active.history);
-    restoreDocumentTitle(titleEditor, state.active, UNTITLED_TITLE);
+    if (liveLease) { titleEditor.load(state.active.title); titleEditor.restoreHistory(state.active.titleHistory); }
+    else restoreDocumentTitle(titleEditor, state.active, UNTITLED_TITLE);
     documentSearch.restore(state.active);
     syncTitleTooltip();
     workspace.setDirty(false);
@@ -802,7 +809,7 @@ const { captureHandoffSnapshot, hideEditHereBar, showEditHereBar, takeOverFromHa
 const changeWriter = createChangeWriter({
   mayRecord: () => !viewMode && mayWrite() && !state.suppressEditTracking && !state.loadingDraft,
   shown: () => ({ id: state.active.id, generation: workspace.sessionGeneration() }),
-  fields: () => ({ format: state.active.format, text: field.value, title: draftTitle.value.trim() || UNTITLED_TITLE, ...documentSearch.values() }),
+  fields: () => ({ format: state.active.format, text: field.value, title: currentDocumentTitle(), ...documentSearch.values() }),
   append: async record => {
     if (!state.db || state.ownership?.documentId !== record.documentId) throw new Error('Not editing this document');
     const delayMs = testKnob('__typebridgeDelayChangeAppendMs');
@@ -843,7 +850,7 @@ async function salvageOnOwn(documentId: string): Promise<void> {
 // Older texts of saved documents (#37): at most one per 30 minutes, none while private.
 const versions = createVersionKeeper({ database: () => state.db, allowed: () => mayWrite() && keepHistory() });
 const saver = createSaver(state, statusLine, {
-  viewMode, mayWrite, draftTitle, workspace, writingPosition,
+  viewMode, mayWrite, draftTitle, titleValue: currentDocumentTitle, workspace, writingPosition,
   snapshot: () => snapshot(),
   currentJournal: () => recovery.currentJournal(),
   suppressEditTracking: () => state.suppressEditTracking,
@@ -1242,6 +1249,8 @@ markdownView = setupMarkdownView({
     if (renderedMode === rendered) return;
     renderedMode = rendered;
     applyEditAccess();
+    // Recompute the session's gate synchronously on leaving Rendered too.
+    liveSession?.visibilityChanged();
   },
 });
 documentFormatSelect.addEventListener('change', () => {
@@ -1551,12 +1560,13 @@ if (liveLease && liveSeed) {
   const lease = liveLease, seed = liveSeed;
   const controls = createLiveMainControls(document, document.querySelector('.topbar')!, seed.mode);
   const identityCurrent = () => state.active.id === seed.draft.id && workspace.documentId() === seed.draft.id;
-  let closing = false, shownLive = false;
+  let closing = false, shownLive = false, released: Promise<void> | undefined;
   const allowed = () => !closing && lease.active() && identityCurrent() && !state.storageCleared && !state.storageProblem && !privateNow(state.active)
     && (seed.mode === 'view' || !!state.db);
   const localAccess = () => allowed() && !viewMode && identityCurrent() && !!state.ownership && state.ownership.documentId === seed.draft.id && !state.editBlock && !state.transferFrozen;
-  const surface = createLiveEditorSurface({
-    editor, titleEditor, snapshot,
+  const mainSurface = createMainLiveSurface({
+    editor, titleEditor, snapshot, workspace, saveSoon: saver.saveSoon, rendered: () => renderedMode, viewMode, persistenceAccess: localAccess,
+    applyRemoteReadOnly: blocked => { liveRemoteBlocked = blocked; applyEditAccess(); syncMutationControls(); updateSaveIndicator(); },
     setFormat: format => { state.active.format = format; },
     withoutEditTracking: apply => {
       const old = state.suppressEditTracking; state.suppressEditTracking = true;
@@ -1564,18 +1574,9 @@ if (liveLease && liveSeed) {
     },
     afterBaseline: () => {
       syncTitleTooltip(); updateStats(); updateSaveIndicator(); markdownView?.sync();
-      if (seed.mode === 'edit' && localAccess()) {
-        // The remote change is not a user's keystroke or undo operation, but
-        // its local mirror is saved by the existing ordinary Saver.
-        workspace.setDirty(true); workspace.bumpContentRevision(); saver.saveSoon();
-      }
     },
   });
-  const setLiveReadOnly = (blocked: boolean) => {
-    liveRemoteBlocked = blocked;
-    surface.setReadOnly(blocked || renderedMode || viewMode);
-    applyEditAccess(); syncMutationControls(); updateSaveIndicator();
-  };
+  const setLiveReadOnly = mainSurface.surface.setReadOnly;
   async function recoverLocalCopy(frozen: StoredDraft): Promise<boolean> {
     if (!lease.active() || !identityCurrent() || frozen.id !== seed.draft.id || privateNow(state.active)) return false;
     const generation = state.storageGeneration;
@@ -1590,6 +1591,15 @@ if (liveLease && liveSeed) {
       return false;
     } finally { if (!supplied) db.close(); }
   }
+  const releaseLocal = () => released ??= releaseLiveMirror(state, {
+    cancel: saver.cancel, inFlight: saver.inFlight,
+    preserve: async () => {
+      if (seed.mode !== 'edit' || !workspace.dirty() || !mayWrite() || !state.db || !state.ownership) return;
+      journalEdit();
+      await persist();
+    },
+    drain: saver.drainChanges,
+  }).finally(() => { liveLocalReleased = true; syncMutationControls(); updateSaveIndicator(); });
   void (async () => {
     try {
       await ownerReady;
@@ -1603,7 +1613,8 @@ if (liveLease && liveSeed) {
       field.disabled = false; draftTitle.disabled = false; findInput.disabled = false; replaceInput.disabled = false;
       markdownView?.sync();
       const detach = () => {
-        liveSession = undefined; controls.detach(); setLiveReadOnly(true);
+        closing = true; liveSession = undefined; controls.detach(); setLiveReadOnly(true);
+        void releaseLocal();
         document.removeEventListener('visibilitychange', visibility);
         window.removeEventListener('pagehide', pageHide);
         if (!shownLive) delete document.documentElement.dataset.liveMounted;
@@ -1612,8 +1623,8 @@ if (liveLease && liveSeed) {
       const visibility = () => liveSession?.visibilityChanged();
       const pageHide = () => { liveSession?.close(); detach(); };
       lease.complete({
-        workspace, editor: { ...surface, setReadOnly: setLiveReadOnly }, ordinarySaver: saver,
-        allowed, mayEditLocal: localAccess, mayPublish: () => mayWrite() && localAccess(),
+        workspace, editor: mainSurface.surface, ordinarySaver: saver,
+        allowed, mayEditLocal: mainSurface.mayEditLocal, mayPublish: () => mayWrite() && localAccess(),
         visible: () => document.visibilityState === 'visible', recoverCopy: recoverLocalCopy,
         status: controls.status, detach,
         attachSession(session, closeSession) {
@@ -1628,6 +1639,7 @@ if (liveLease && liveSeed) {
               if (!saved.saved || saved.conflict || workspace.dirty()) { closing = false; setLiveReadOnly(wasBlocked); session.visibilityChanged(); return false; }
             }
             closeSession();
+            await releaseLocal();
             window.location.assign('/editor.html');
             return true;
           });
@@ -1637,7 +1649,8 @@ if (liveLease && liveSeed) {
         },
       });
     } catch {
-      lease.fail(); controls.detach();
+      lease.fail(); controls.detach(); closing = true; setLiveReadOnly(true);
+      await releaseLocal();
       const status = document.getElementById('live-boot-message');
       if (status) status.textContent = 'Live document could not be opened safely. No ordinary document was opened.';
     }
