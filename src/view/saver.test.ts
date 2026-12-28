@@ -93,6 +93,7 @@ describe('persistLastBeforePrivate (#257)', () => {
     });
 
     const rememberActive = vi.fn();
+    const onSettled = vi.fn();
     const takeOwnership = vi.fn(async () => undefined);
     const status = {
       setConflict: vi.fn(),
@@ -102,6 +103,7 @@ describe('persistLastBeforePrivate (#257)', () => {
 
     const saver = createSaver(state, status, {
       viewMode: false,
+      onSettled,
       mayWrite: () => false,
       draftTitle: { value: 'T' } as HTMLInputElement,
       workspace: makeWorkspace(),
@@ -142,6 +144,7 @@ describe('persistLastBeforePrivate (#257)', () => {
     expect(state.active.id).toBe('copy');
     expect(rememberActive).toHaveBeenCalled();
     expect(takeOwnership).toHaveBeenCalledWith('copy');
+    expect(onSettled).not.toHaveBeenCalled(); // pre-private local preservation cannot publish remotely
   });
 
   it('session last-save commits without forcing private:true (#257 follow-up)', async () => {

@@ -26,6 +26,9 @@ export interface AccountDocumentsDeps {
   openAccountSettings: (returnFocus: HTMLElement) => void;
   announce: (text: string, options?: { keepConflict?: boolean }) => void;
   returnFocus: () => HTMLElement;
+  /** Disabled by default. Only an explicitly supplied owner surface may add
+   * Live Share management to the authenticated saved-document picker. */
+  liveShare?: { enabled: () => boolean; manage: (selection: { id: string; keyId: string }, returnFocus: HTMLElement) => Promise<boolean> };
 }
 
 const NEEDS_UNLOCK = 'Sign in and unlock your account in Settings → Account first.';
@@ -79,7 +82,7 @@ function conflictQuestion({ current, seen }: Extract<SaveResult, { reason: 'conf
 }
 
 type ListedDocument = Extract<ListResult, { ok: true }>['docs'][number];
-type ListControl = 'open' | 'delete';
+type ListControl = 'open' | 'delete' | 'live';
 
 const LIST_PROBLEMS: Record<Extract<ListResult, { ok: false }>['reason'], string> = { locked: NEEDS_UNLOCK, rate_limited: TOO_MANY_REQUESTS, failed: 'Could not list your account documents. Try again.' };
 
@@ -122,6 +125,7 @@ function chooseAccountDocument(
   returnFocus: HTMLElement,
   notice: string,
   focus?: { id: string; control: ListControl },
+  liveShare = false,
 ): Promise<{ doc: ListedDocument; control: ListControl } | undefined> {
   return new Promise((resolve) => {
     const dialog = document.createElement('dialog');
@@ -151,6 +155,11 @@ function chooseAccountDocument(
       choose('delete', remove, doc);
       const item = Object.assign(document.createElement('li'), { className: 'account-document' });
       item.append(choice, remove);
+      if (liveShare && !doc.stale) {
+        const live = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Live Share…' });
+        live.setAttribute('aria-label', `Manage Live Share for “${titleOf(doc)}”`);
+        choose('live', live, doc); item.append(live);
+      }
       list.append(item);
     }
     if (docs.length === 0) list.append(Object.assign(document.createElement('li'), { textContent: 'No documents in your account. Use Save to account to add this one.' }));
@@ -255,9 +264,16 @@ export function setupAccountDocuments(deps: AccountDocumentsDeps, slots: { docum
         if (notice) deps.announce(notice);
         return;
       }
-      const chosen = await chooseAccountDocument(docs, usage, opener, notice, focus);
+      const chosen = await chooseAccountDocument(docs, usage, opener, notice, focus, deps.liveShare?.enabled() === true);
       if (!chosen) return;
       const { doc, control } = chosen;
+      if (control === 'live') {
+        // Selection carries the key id from this exact account listing. The
+        // injected owner panel rechecks it against the unlocked account.
+        if (!deps.liveShare?.enabled() || !api.ready() || doc.stale) return deps.announce(NEEDS_UNLOCK);
+        if (!await deps.liveShare.manage({ id: doc.id, keyId: listed.keyId }, opener)) deps.announce('Live Share owner controls unavailable. Reopen the current account document list.');
+        return;
+      }
       if (control === 'open') {
         const opened = await api.open(doc.id);
         if (!opened.ok || !opened.stale || (await openAnyway(opened, opened.stale, opener))) return createCopy(api, opened);

@@ -16,11 +16,14 @@ import type { DocumentSignal } from './signals';
 
 export type RecoveryDeps = {
   viewMode: boolean;
+  /** Live host may journal its own mirror but never enumerate other backups. */
+  isolated?: boolean;
   autosave: HTMLInputElement;
   /** False while privateNow (#257). */
   mayWrite: () => boolean;
   field: HTMLTextAreaElement;
   draftTitle: HTMLInputElement;
+  titleValue?: () => string;
   search?: () => Pick<import('../editor/indexeddb').StoredDraft, 'find' | 'replace'>;
   /** The journal warning and recovery panel are inserted before this element. */
   anchor: Element;
@@ -94,7 +97,7 @@ export function createRecovery(state: EditorState, status: StatusLine, deps: Rec
       }
       return;
     }
-    const entry: RecoverySnapshot = { token: crypto.randomUUID(), tab: journalTab, documentId: state.active.id, revision: state.active.revision, format: state.active.format, timestamp: Date.now(), find: deps.search?.().find ?? state.active.find ?? '', replace: deps.search?.().replace ?? state.active.replace ?? '', title: deps.draftTitle.value.trim() || UNTITLED_TITLE, text: deps.field.value };
+    const entry: RecoverySnapshot = { token: crypto.randomUUID(), tab: journalTab, documentId: state.active.id, revision: state.active.revision, format: state.active.format, timestamp: Date.now(), find: deps.search?.().find ?? state.active.find ?? '', replace: deps.search?.().replace ?? state.active.replace ?? '', title: deps.titleValue?.() ?? (deps.draftTitle.value.trim() || UNTITLED_TITLE), text: deps.field.value };
     try {
       writeRecovery(localStorage, entry);
       currentJournal = entry;
@@ -120,6 +123,7 @@ export function createRecovery(state: EditorState, status: StatusLine, deps: Rec
     recoveryTimer = setTimeout(() => { recoveryTimer = undefined; void renderRecovery(); }, 1200);
   }
   async function renderRecovery(): Promise<void> {
+    if (deps.isolated) return;
     const version = ++recoveryRenderVersion;
     const generation = state.storageGeneration;
     const storageCurrent = (): boolean => generation === state.storageGeneration;
@@ -215,7 +219,7 @@ export function createRecovery(state: EditorState, status: StatusLine, deps: Rec
       group.append(button, discard); recoveryPanel.append(group);
     }
   }
-  if (!deps.viewMode) {
+  if (!deps.viewMode && !deps.isolated) {
     window.addEventListener('storage', event => { if (event.key?.startsWith(RECOVERY_PREFIX)) queueRecovery(); });
     setInterval(queueRecovery, 5000);
   }

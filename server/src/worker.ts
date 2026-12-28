@@ -5,6 +5,7 @@ import { jwksSource, parseAuthConfig, type KeySource } from './auth';
 import { parseAccountConfig } from './account-api';
 import { AccountStore } from './account-store';
 import { CloudflareStore, type D1Like, type R2Like } from './store';
+import { LiveShareStore } from './live-share-store';
 
 interface RateLimitBinding {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -15,9 +16,18 @@ export interface Env {
   BLOBS: R2Like;
   UPLOAD_LIMITER?: RateLimitBinding;
   READ_LIMITER?: RateLimitBinding;
+  /** Disabled local/proposed lightweight guest head lane: intended 240 per
+   * 60 seconds. Not present in deployed wrangler.toml; fallback is 120 reads. */
+  LIVE_HEAD_LIMITER?: RateLimitBinding;
   /** Account requests per signed-in user (#448); without it they are not limited. */
   ACCOUNT_LIMITER?: RateLimitBinding;
   ALLOWED_ORIGIN?: string;
+  /** Local #692 testing only. Intentionally absent from production configuration. */
+  LIVE_SHARE_ENABLED?: string;
+  /** Independent controlled-restore marker, intentionally absent from deployed config. */
+  LIVE_SHARE_INCARNATION?: string;
+  /** Local-only scheduled cleanup opt-in, absent from deployed config. */
+  LIVE_SHARE_CLEANUP_ENABLED?: string;
   FREE_EXPIRY_DAYS?: string;
   DEFAULT_EXPIRY_DAYS?: string;
   MAX_BLOB_BYTES?: string;
@@ -48,13 +58,16 @@ const ABANDONED_AFTER_MS = 3_600_000;
  */
 export const CLEANUP_ROUNDS = 10;
 export const ACCOUNT_CLEANUP_ROUNDS = 5;
+/** Live sweep costs at most 2 D1 statements each; 42 existing + 8 = 50. */
+export const LIVE_CLEANUP_ROUNDS = 4;
+export const LIVE_CLEANUP_BATCH = 100;
 
 const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 
 function limiter(env: Env): Limiter {
   return {
     async allow(kind, key) {
-      const binding = { upload: env.UPLOAD_LIMITER, read: env.READ_LIMITER, account: env.ACCOUNT_LIMITER }[kind];
+      const binding = { upload: env.UPLOAD_LIMITER, read: env.READ_LIMITER, account: env.ACCOUNT_LIMITER, 'live-head': env.LIVE_HEAD_LIMITER ?? env.READ_LIMITER }[kind];
       return binding ? (await binding.limit({ key })).success : true;
     },
   };
@@ -68,7 +81,10 @@ export default {
     const account = auth
       ? { store: new AccountStore(env.DB, env.BLOBS, () => Array.from(randomBytes(8), (b) => b.toString(16).padStart(2, '0')).join('')), config: parseAccountConfig(env as unknown as Record<string, unknown>) }
       : undefined;
-    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth, account });
+    const liveShare = env.LIVE_SHARE_ENABLED === '1' && account
+      ? new LiveShareStore(env.DB, env.BLOBS, () => crypto.randomUUID(), env.LIVE_SHARE_INCARNATION ?? '')
+      : undefined;
+    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth, account, liveShare });
   },
 
   /**
@@ -87,6 +103,17 @@ export default {
     const accounts = new AccountStore(env.DB, env.BLOBS, () => '');
     for (let round = 0; round < ACCOUNT_CLEANUP_ROUNDS; round++) {
       if ((await accounts.sweep(Date.now(), ABANDONED_AFTER_MS, CLEANUP_BATCH)) < CLEANUP_BATCH) break;
+    }
+    if (env.LIVE_SHARE_CLEANUP_ENABLED === '1') {
+      const live = new LiveShareStore(env.DB, env.BLOBS, () => crypto.randomUUID(), env.LIVE_SHARE_INCARNATION ?? '');
+      // Do not scan R2 or discard unresolved writer fences. Each round is
+      // independently bounded and restartable, even with the fetch API off.
+      // The flag is never set in deployed config.
+      for (let round = 0; round < LIVE_CLEANUP_ROUNDS; round++) {
+        // A failed delete reserves a retry delay, so the following bounded
+        // round may make progress on other eligible claims.
+        await live.sweep(Date.now(), ABANDONED_AFTER_MS, LIVE_CLEANUP_BATCH);
+      }
     }
   },
 };

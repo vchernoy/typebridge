@@ -16,6 +16,8 @@ import type { Workspace } from './workspace';
 export type DocumentSyncDeps = {
   captureFields?: () => Pick<StoredDraft, 'format' | 'find' | 'replace' | 'titleHistory' | 'findHistory' | 'replaceHistory'>;
   viewMode: boolean;
+  /** Remote transport owns an isolated live session's reads and identity. */
+  isolated?: boolean;
   field: HTMLTextAreaElement;
   draftTitle: HTMLInputElement;
   editor: Editor;
@@ -165,6 +167,7 @@ export function createDocumentSync(state: EditorState, status: StatusLine, deps:
     void rereadDisplayed();
   }
   async function rereadDisplayed(): Promise<void> {
+    if (deps.isolated) return;
     if (deps.field.disabled) { rereadAfterInit = true; return; }
     if (!state.db || state.loadingDraft) return;
     // A local commit may be mid-flight; wait so the displayed revision is current.
@@ -207,11 +210,12 @@ export function createDocumentSync(state: EditorState, status: StatusLine, deps:
   }
   let listRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   function scheduleListRefresh(): void {
-    if (!deps.viewMode || !state.db) return;
+    if (deps.isolated || !deps.viewMode || !state.db) return;
     clearTimeout(listRefreshTimer);
     listRefreshTimer = setTimeout(() => { void deps.refreshDrafts().catch(() => { /* The list is advisory in a read-only view. */ }); }, 250);
   }
   signalChannel?.addEventListener('message', event => {
+    if (deps.isolated) return;
     const signal = parseDocumentSignal(event.data);
     if (!signal) return;
     // While loading, `active` is not the represented document yet; reread once it is.
@@ -224,6 +228,7 @@ export function createDocumentSync(state: EditorState, status: StatusLine, deps:
     }
   });
   function reconcileSignals(): void {
+    if (deps.isolated) return;
     if (document.visibilityState !== 'visible') return;
     scheduleListRefresh();
     // Readers: single-flight reread+acquire. Owners/viewers: still reread so missed signals surface.
@@ -233,6 +238,7 @@ export function createDocumentSync(state: EditorState, status: StatusLine, deps:
   // #175 step 4: pointer on a read-only field runs cooperative handoff (steal only via Edit here).
   // Plain retry still runs for visibility/window focus when the lock was freed without a handoff.
   deps.field.addEventListener('focus', () => {
+    if (deps.isolated) return;
     if (deps.focusHandoff()?.pending()) return;
     if (state.editBlock === 'busy' || state.editBlock === 'lost' || state.editBlock === 'error') return;
     deps.retryOwnership();

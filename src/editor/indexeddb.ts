@@ -34,6 +34,8 @@ export type StoredDraft = {
   private?: boolean;
   /** Input-policy generation; changes on creation or entering document-private mode. */
   inputEpoch?: string;
+  /** Consented local working mirror, never a live capability or remote identity. */
+  localLiveMirror?: true;
 };
 /** Policy belongs to the document; stale source snapshots must not roll it back. */
 function withInputPolicy(next: StoredDraft, current?: StoredDraft): StoredDraft {

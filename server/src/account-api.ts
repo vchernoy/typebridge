@@ -21,6 +21,7 @@
  * otherwise 409 {error: wrong_key, keyId}. A browser that changed accounts while a write was
  * pending then cannot store, or delete, another account's documents with the wrong key.
  */
+import { matches, type LiveShareStore } from './live-share-store';
 import { TOTAL_DOCUMENTS_FACTOR, UNLOCK_METHODS, type AccountStore, type UnlockMethod } from './account-store';
 
 export interface AccountConfig {
@@ -46,6 +47,7 @@ export function parseAccountConfig(env: Record<string, unknown>): AccountConfig 
 
 export interface AccountContext {
   store: AccountStore;
+  liveShare?: LiveShareStore;
   config: AccountConfig;
   userId: string;
   /** Read when storage work starts, after the body has arrived. */
@@ -153,11 +155,12 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
     if (method === 'GET') {
       const found = await store.get(userId, item);
       if (!found) return ctx.reply(404, { error: 'not_found' });
-      const { doc, content } = found;
+      const { doc, content, fingerprint } = found;
       return ctx.reply(200, {
         id: doc.id,
         revision: doc.revision,
         updatedAt: doc.updatedAt,
+        ...(ctx.liveShare ? { fingerprint } : {}),
         wrappedKey: JSON.parse(doc.wrappedKey) as unknown,
         sealedTitle: JSON.parse(doc.sealedTitle) as unknown,
         content: JSON.parse(new TextDecoder().decode(content)) as unknown,
@@ -180,7 +183,24 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       if (!wrappedKey || !sealedTitle || !content) return ctx.reply(400, { error: 'bad_document' });
       const bytes = new TextEncoder().encode(content);
       const limits = unlimited ? { quotaBytes: null, maxDocuments: null } : { quotaBytes: ctx.config.quotaBytes, maxDocuments: ctx.config.maxDocuments };
-      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits, url.searchParams.get('keepDeleted') === '1');
+      let liveGuard;
+      if (body && Object.hasOwn(body, 'liveSaveBack')) {
+        if (!ctx.liveShare) return ctx.reply(404, { error: 'not_found' });
+        if (!(await ctx.liveShare.ready())) return ctx.reply(503, { error: 'live_unavailable' });
+        const g = body.liveSaveBack as Record<string, unknown> | null;
+        const hex = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v);
+        if (!g || !hex(g.id) || !hex(g.generation) || !hex(g.commitId) || typeof g.revision !== 'number' || !Number.isInteger(g.revision) || g.revision < 1 || g.revision > 4096 ||
+            typeof g.epoch !== 'number' || !Number.isInteger(g.epoch) || g.epoch < 1 || g.epoch > g.revision || typeof g.grantPresent !== 'boolean' ||
+            typeof g.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(g.fingerprint) || base < 1 || url.searchParams.get('keepDeleted') !== '1') return ctx.reply(400, { error: 'bad_original' });
+        const expected = { generation: g.generation, revision: g.revision, commitId: g.commitId, epoch: g.epoch };
+        const source = await ctx.liveShare.head(g.id, { owner: userId }, ctx.now());
+        if (!source || !matches(source, expected) || source.original_id !== item || (source.token_hash !== null) !== g.grantPresent)
+          return ctx.reply(409, { error: 'conflict' });
+        const objectKey = await store.resolveFence(userId, item, base, g.fingerprint);
+        if (!objectKey) return ctx.reply(409, { error: 'conflict' });
+        liveGuard = { incarnation: ctx.liveShare.incarnation, id: g.id, generation: g.generation, revision: g.revision, commitId: g.commitId, epoch: g.epoch, grantPresent: g.grantPresent, objectKey, keyId: url.searchParams.get('key')! };
+      }
+      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits, url.searchParams.get('keepDeleted') === '1', liveGuard);
       // Nothing was saved: the upload outlived its claim (over an hour) and was cleaned up, or a
       // limit refused it and another request has made room since.
       if (!result.ok && result.tryAgain) return ctx.reply(503, { error: 'try_again' });

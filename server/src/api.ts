@@ -26,6 +26,8 @@ import { bearerToken, verifySessionToken, type AuthConfig, type AuthResult, type
 import { handleAccount, type AccountConfig } from './account-api';
 import { planFor, shortLinkExpiries } from './plans';
 import type { AccountStore } from './account-store';
+import { handleLive } from './live-share-api';
+import type { LiveAuthority, LiveShareStore } from './live-share-store';
 
 export const BLOB_VERSION = 1;
 const IV_BYTES = 12;
@@ -51,7 +53,7 @@ export interface Config {
 
 export interface Limiter {
   /** Resolves true when the request may proceed. */
-  allow(kind: 'upload' | 'read' | 'account', key: string): Promise<boolean>;
+  allow(kind: 'upload' | 'read' | 'account' | 'live-head', key: string): Promise<boolean>;
 }
 
 export interface Deps {
@@ -64,6 +66,8 @@ export interface Deps {
   auth?: { config: AuthConfig; keys: KeySource };
   /** Account storage (#435); needs `auth`. */
   account?: { store: AccountStore; config: AccountConfig };
+  /** Experimental #692. Not constructed unless explicitly enabled. */
+  liveShare?: LiveShareStore;
 }
 
 const encoder = new TextEncoder();
@@ -295,6 +299,7 @@ async function account(deps: Deps, request: Request, url: URL, path: string[]): 
   return handleAccount(
     {
       store: deps.account.store,
+      liveShare: deps.liveShare,
       config: deps.account.config,
       userId: user.userId,
       now: deps.now,
@@ -305,6 +310,63 @@ async function account(deps: Deps, request: Request, url: URL, path: string[]): 
     path,
     url,
   );
+}
+
+/** Account owners authenticate with their normal session; anonymous participants present
+ * the document capability in Authorization, never in a URL or cookie. */
+async function liveShare(deps: Deps, request: Request, url: URL, path: string[]): Promise<Response> {
+  const { config, account: accounts, liveShare: store } = deps;
+  if (!store || !accounts || !deps.auth?.config.issuer) return fail(config, request, 404, 'not_found');
+  // Closed before guest token/rate processing or owner authentication; no
+  // restored metadata or ciphertext is consulted on a marker mismatch.
+  if (!(await store.ready())) return fail(config, request, 503, 'live_unavailable');
+  let authority: LiveAuthority;
+  const header = request.headers.get('Authorization') ?? '';
+  // Canonical unpadded base64url for 32 bytes; trailing padding bits must be zero.
+  const token = /^Live ([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$/.exec(header)?.[1];
+  // Isolate disabled live traffic from ordinary short-link/account limits.
+  // Metadata polling and expensive ciphertext fetches have distinct bounded
+  // lanes. Revocation is not charged to the automatically active poll/write lanes.
+  const headRead = request.method === 'GET' && path.length === 1;
+  const contentRead = request.method === 'GET' && path.length === 2 && path[1] === 'content';
+  const limited = () => {
+    const response = fail(config, request, 429, 'rate_limited');
+    response.headers.set('Retry-After', '60');
+    return response;
+  };
+  if (token) {
+    const kind = headRead ? 'live-head' : request.method === 'GET' ? 'read' : 'upload';
+    const lane = headRead ? 'head' : contentRead ? 'content' : 'other';
+    if (deps.limiter && !(await deps.limiter.allow(kind, 'live-guest-ip:' + lane + ':' + clientKey(request)))) return limited();
+    authority = { tokenHash: await sha256Hex(token) };
+    // Never send the raw capability into the limiter. The active token
+    // hash is unique per share grant; this scopes the budget across IPs.
+    // Do not charge invalid arbitrary tokens to a known share id: that
+    // would let an unauthorized caller exhaust a legitimate grant's lane.
+    if (deps.limiter && !(await deps.limiter.allow(kind, 'live-guest-grant:' + lane + ':' + authority.tokenHash))) return limited();
+  } else {
+    if (header.startsWith('Live ')) return fail(config, request, 404, 'not_found');
+    const user = await signedIn(deps, request);
+    if (user instanceof Response) return user;
+    const publish = request.method === 'PUT' && path.length === 1;
+    const revoke = request.method === 'POST' && path.length === 2 && path[1] === 'revoke';
+    const pollingHead = headRead && url.search === '?poll=1';
+    const kind = pollingHead || contentRead ? 'read' : publish ? 'upload' : 'account';
+    const lane = pollingHead ? 'head': headRead ? 'inspect' : contentRead ? 'content' : publish ? 'publish' : revoke ? 'revoke' : 'control';
+    if (deps.limiter && !(await deps.limiter.allow(kind, 'live-owner:' + lane + ':' + user.userId))) return limited();
+    authority = { owner: user.userId };
+  }
+  try {
+    return await handleLive({
+      store, authority, now: deps.now, readBody: (max) => readLimited(request, max),
+      reply: (status, body) => json(config, request, status, body),
+      originalFence: async (id, revision, fingerprint) => 'owner' in authority ? accounts.store.resolveFence(authority.owner, id, revision, fingerprint) : null,
+      ownerKeyId: async () => 'owner' in authority ? (await accounts.store.keys(authority.owner))[0]?.key_id ?? null : null,
+    }, request.method, path, url);
+  } catch {
+    // Never log a request, an envelope, a token or an exception supplied by its caller.
+    return fail(config, request, 503, 'try_again');
+  }
 }
 
 async function read(deps: Deps, request: Request, id: string): Promise<Response> {
@@ -451,6 +513,9 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     return new Response(null, { status: 204, headers });
   }
 
+  if (url.pathname.startsWith('/api/v1/live/')) {
+    return liveShare(deps, request, url, url.pathname.slice('/api/v1/live/'.length).split('/'));
+  }
   if (url.pathname.startsWith('/api/v1/account/')) {
     return account(deps, request, url, url.pathname.slice('/api/v1/account/'.length).split('/'));
   }

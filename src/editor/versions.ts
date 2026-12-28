@@ -20,9 +20,8 @@ export type VersionInfo = {
 export type StoredVersion = VersionInfo & Pick<StoredDraft, 'title' | 'text' | 'format'>;
 
 export const KEEP_EVERY_MS = 30 * 60 * 1000;
-export const NEWEST_KEPT = 10;
-export const VERSIONS_MAX = 30;
-export const VERSIONS_MAX_BYTES = 5 * 1024 * 1024;
+export { NEWEST_KEPT, VERSIONS_MAX, VERSIONS_MAX_BYTES, versionsToDrop } from './version-policy';
+import { versionsToDrop } from './version-policy';
 
 export const KEEP_HISTORY_KEY = 'typebridge.keepHistory.v1';
 /** Settings → Saving → Keep document history; on by default, off when it cannot be read. */
@@ -36,24 +35,6 @@ export function setKeepHistory(on: boolean): void {
 /** Within KEEP_EVERY_MS after `start`; a start in the future (the clock moved back) does not count. */
 function recent(start: number | undefined, now: number): boolean {
   return start !== undefined && now >= start && now - start < KEEP_EVERY_MS;
-}
-
-/**
- * The versions to drop, given all of one document's, newest first: keep the newest 10, then the
- * last of each day, at most 30 and 5 MB together. The newest is always kept.
- */
-export function versionsToDrop<T extends Pick<VersionInfo, 'savedAt' | 'size'>>(newestFirst: readonly T[]): T[] {
-  let count = 0, bytes = 0, day = '', full = false;
-  return newestFirst.filter((version, index) => {
-    const its = new Date(version.savedAt).toDateString();
-    const lastOfDay = its !== day;
-    day = its;
-    if (index >= NEWEST_KEPT && !lastOfDay) return true;
-    full ||= index > 0 && (count >= VERSIONS_MAX || bytes + version.size > VERSIONS_MAX_BYTES);
-    if (full) return true;
-    count++; bytes += version.size;
-    return false;
-  });
 }
 
 /** Newest first, without loading any text. */

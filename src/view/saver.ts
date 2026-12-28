@@ -23,6 +23,9 @@ export type SaverDeps = {
   /** False while privateNow() — the single write gate (#257). */
   mayWrite: () => boolean;
   draftTitle: HTMLInputElement;
+  titleValue?: () => string;
+  /** Ordinary save completed, after inFlight is cleared; not called for last-before-private. */
+  onSettled?: (result: SaveResult) => void;
   workspace: Workspace;
   writingPosition: { save: () => void };
   /** Text, title and history to save now. */
@@ -141,7 +144,7 @@ export function createSaver(state: EditorState, status: StatusLine, deps: SaverD
       // without bumping sessionGeneration mid-persist (same in-flight save stream).
       deps.workspace.setDocumentId(result.draft.id);
       // Retain new edits typed while the transaction was in flight.
-      if ((deps.draftTitle.value.trim() || UNTITLED_TITLE) === saved.title) {
+      if ((deps.titleValue?.() ?? (deps.draftTitle.value.trim() || UNTITLED_TITLE)) === saved.title) {
         deps.draftTitle.value = state.active.title;
         deps.syncTitleTooltip();
       }
@@ -311,13 +314,17 @@ export function createSaver(state: EditorState, status: StatusLine, deps: SaverD
         return { saved: false, conflict: createdConflict };
       }
     })();
-    try { return await saving; } finally {
+    let result: SaveResult | undefined;
+    try { result = await saving; return result; } finally {
       saving = undefined;
       // An edit can arrive while the post-commit draft list is loading.
       if (!state.deleting && deps.workspace.dirty() && deps.mayWrite() && !state.saveFailed && !state.editBlock) {
         clearTimeout(saveTimer);
         saveTimer = setTimeout(() => { void persist(); }, 300);
       }
+      // Separate remote sync (when explicitly installed) must never change the
+      // ordinary save result or wait inside its own promise.
+      if (result) try { deps.onSettled?.(result); } catch { /* Local save already resolved. */ }
     }
   }
 

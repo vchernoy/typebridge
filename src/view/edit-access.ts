@@ -22,6 +22,8 @@ export const OWNER_ONLY_CONTROLS = ['delete-draft', 'convert-cyrillic', 'convert
 export type EditAccessDeps = {
   viewMode: boolean;
   rendered?: () => boolean;
+  /** Isolated host can revoke editing independently of ordinary ownership. */
+  externalReadOnly?: () => boolean;
   instanceId: string;
   webLocks: LockManager | undefined;
   workspace: ReturnType<typeof createSinglePaneWorkspace>;
@@ -65,7 +67,7 @@ export function createEditAccess(state: EditorState, statusLine: StatusLine, dep
     for (const search of deps.searchEditors ?? []) search.setReadOnly(state.transferFrozen);
     // Must match readOnlyNow: stay frozen for the whole switch/delete interval even if
     // installOwnership runs before the handler finishes (e.g. refreshDrafts after delete).
-    const blocked = !!deps.rendered?.() || state.editBlock !== '' || state.transferFrozen;
+    const blocked = !!deps.rendered?.() || !!deps.externalReadOnly?.() || state.editBlock !== '' || state.transferFrozen;
     workspace.setPaneRole(blocked ? 'readonly' : 'editable');
     if (editor.readOnly !== blocked) editor.setReadOnly(blocked);
     if (titleEditor.readOnly !== blocked) titleEditor.setReadOnly(blocked);

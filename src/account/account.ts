@@ -5,6 +5,7 @@
  * is kept in memory only: closing or reloading the page locks the account again, and so does an
  * hour without account use (#448).
  */
+import { unlockStamp } from './unlock-identity';
 import { ACCOUNT_API, AccountClient, AccountError } from './client';
 import { createSignIn, type SignInProvider } from './sign-in';
 import { browserPasskeys, type PasskeyProvider } from './passkey';
@@ -46,6 +47,9 @@ export class AccountLockedError extends Error {
     this.name = 'AccountLockedError';
   }
 }
+
+/** Optional local-only cancellation for an explicitly isolated unlock UI. */
+export type UnlockGuard = { signal: AbortSignal; allowed?: () => boolean };
 
 export class Account {
   readonly client: AccountClient;
@@ -176,21 +180,29 @@ export class Account {
   }
 
   /** Re-reads which unlock methods exist. Keeps the key unlocked if the account still uses it. */
-  async refresh(): Promise<void> {
+  async refresh(guard?: () => boolean): Promise<void> {
+    // A guarded unlock's refresh belongs only to that exact installed stamp.
+    // A late response, including 401/403 or a different/empty key list, must
+    // never mutate the state of a newer independently unlocked session.
+    const current = () => { if (guard && !guard()) throw new AccountLockedError(); };
+    current();
     this.checkIdle();
+    current();
     if (!this.signIn.signedIn()) return this.expired();
     let keys;
     try {
-      keys = await this.client.keys();
+      keys = guard ? await this.client.keys(guard) : await this.client.keys();
     } catch (error) {
+      current();
       if (error instanceof AccountError && error.status === 403 && error.code === 'not_invited') return this.set({ kind: 'not-invited' });
       if (error instanceof AccountError && error.status === 401) return this.expired();
       throw error;
     }
+    current();
     const methods = keys.map((key) => key.method);
     if (keys.length === 0) return this.set({ kind: 'needs-setup' });
     // An earlier set-up from this page landed although its answer was lost.
-    if (this.pending && keys.every((key) => key.keyId === this.pending!.keyId)) {
+    if (!guard && this.pending && keys.every((key) => key.keyId === this.pending!.keyId)) {
       this.keep({ masterKey: this.pending.masterKey, keyId: this.pending.keyId });
       this.setPending(null);
       this.current = { kind: 'unlocked', methods };
@@ -232,21 +244,42 @@ export class Account {
   }
 
   /** Throws WrongKeyError when the secret does not match. */
-  async unlock(method: UnlockMethod, secret: string | Uint8Array): Promise<void> {
-    await this.unlockWith(() => unlock(this.client, method, secret));
+  async unlock(method: UnlockMethod, secret: string | Uint8Array, guard?: UnlockGuard): Promise<void> {
+    await this.unlockWith(() => unlock(this.client, method, secret), guard);
   }
 
   /** Asks the passkey; throws PasskeyCancelledError, PasskeyUnsupportedError or WrongKeyError. */
-  async unlockWithPasskey(): Promise<void> {
-    await this.unlockWith(() => unlockWithPasskey(this.client, this.passkeys));
+  async unlockWithPasskey(guard?: UnlockGuard): Promise<void> {
+    await this.unlockWith(() => unlockWithPasskey(this.client, this.passkeys), guard);
   }
 
-  private async unlockWith(open: () => Promise<Unlocked>): Promise<void> {
+  private async unlockWith(open: () => Promise<Unlocked>, guard?: UnlockGuard): Promise<void> {
     const known = this.current.kind === 'locked' ? this.current.methods : [];
-    this.keep(await open());
-    // Keep the methods already known in case the refresh below fails.
-    this.current = { kind: 'unlocked', methods: known };
-    await this.refresh();
+    const allowed = () => !guard?.signal.aborted && (guard?.allowed?.() ?? true);
+    if (!allowed()) throw new AccountLockedError();
+    let installed: ReturnType<typeof unlockStamp>;
+    const cancel = () => {
+      // Do not capture a master key in an abort listener or lock a later,
+      // independently installed unlock of the same account.
+      if (installed && unlockStamp(this.key) === installed) this.lock();
+    };
+    guard?.signal.addEventListener('abort', cancel, { once: true });
+    try {
+      {
+        const key = await open();
+        if (!allowed()) throw new AccountLockedError();
+        installed = unlockStamp(key);
+        this.keep(key);
+      }
+      // Keep methods already known in case the refresh below fails.
+      this.current = { kind: 'unlocked', methods: known };
+      if (guard) await this.refresh(() => allowed() && !!installed && unlockStamp(this.key) === installed);
+      else await this.refresh();
+      if (!allowed()) { cancel(); throw new AccountLockedError(); }
+    } finally {
+      if (!allowed()) cancel();
+      guard?.signal.removeEventListener('abort', cancel);
+    }
   }
 
   /** Adds a passkey, or replaces the account's passkey with a new one. */

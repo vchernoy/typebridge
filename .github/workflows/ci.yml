@@ -49,6 +49,18 @@ jobs:
           VITE_SHORT_LINK_API: https://api.typebridge.net/api/v1
           VITE_ACCOUNT_API: https://api.typebridge.net/api/v1
           VITE_ACCOUNT_SIGN_IN: clerk:pk_live_Y2xlcmsudHlwZWJyaWRnZS5uZXQk
+      - name: Verify disabled Live Share production build
+        if: github.event_name == 'pull_request' && (github.head_ref == 'dot/live-share-692-integrated' || contains(github.event.pull_request.body, '<!-- live-share-acceptance -->'))
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync, readdirSync } from 'node:fs';
+          assert(readFileSync('dist/editor.html', 'utf8').includes('const localRecipientLaunch = null;'));
+          for (const name of readdirSync('dist/assets').filter(name => name.endsWith('.js'))) {
+            const source = readFileSync('dist/assets/' + name, 'utf8');
+            assert(!source.includes('preview@example.invalid') && !source.includes('/__live-preview/token'), 'Local preview fixture included in production asset');
+          }
+          NODE
       - if: inputs.upload-pages-artifact
         uses: actions/upload-pages-artifact@v5
         with:
@@ -103,6 +115,40 @@ jobs:
             test-results/**/error-context.md
           retention-days: 7
           if-no-files-found: ignore
+  live-share-acceptance:
+    # Disabled #692 local preview. No production account, Worker, route, or deploy.
+    # One extra runner only on the approved isolated PR (or explicit opt-in for
+    # follow-up PRs). Keep all three ordinary production-build browser jobs.
+    if: github.event_name == 'pull_request' && (github.head_ref == 'dot/live-share-692-integrated' || contains(github.event.pull_request.body, '<!-- live-share-acceptance -->'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
+      options: --user 1001
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check Playwright matches the container image
+        run: test "$(node -p "require('@playwright/test/package.json').version")" = "1.66.1"
+      - name: Install the pinned local Worker tools in a scratch prefix
+        run: |
+          tools_dir=$(mktemp -d)
+          npm install --prefix "$tools_dir" --no-save --package-lock=false miniflare@4.20260730.0
+          echo "LIVE_SHARE_MINIFLARE_PREFIX=$tools_dir" >> "$GITHUB_ENV"
+      - name: Pinned real Worker integration and isolated HTTP preflight
+        run: |
+          node scripts/check-live-share-local.mjs "$LIVE_SHARE_MINIFLARE_PREFIX"
+          node scripts/serve-live-share-local.mjs "$LIVE_SHARE_MINIFLARE_PREFIX" --check
+      - name: Actual headed Chromium acceptance in independent visible windows
+        timeout-minutes: 7
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" npx playwright test --config=playwright.live-share.config.ts
+      # No traces/screenshots/videos/secret-bearing artifacts from this job.
   visual-evidence:
     # Opt-in before/after screenshots for UI PRs. Kept outside the container because the
     # capture script uses `git worktree` to build the base revision.

@@ -3,7 +3,7 @@
  * unlock it, manage unlock methods, and save, open and list encrypted documents. The master key
  * exists only in memory here; the server sees wrapped keys and ciphertext only.
  */
-import { AccountClient, ConflictError } from './client';
+import { AccountClient, ConflictError, type LiveAccountGuard, type StoredDoc, type AccountDispatchGuard } from './client';
 import {
   generateKey,
   generateRecoveryCode,
@@ -177,14 +177,14 @@ export async function removeUnlockMethod(client: AccountClient, method: UnlockMe
  * continues from the deleted revision, since nothing is there to overwrite. With `keepDeleted`
  * a deleted document is a ConflictError instead, for the person to decide (#616).
  */
-export async function saveDocument(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument, keepDeleted = false): Promise<number> {
+export async function saveDocument(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument, keepDeleted = false, liveSaveBack?: LiveAccountGuard, guard?: AccountDispatchGuard): Promise<number> {
   const seal = async (from: number) => {
     const documentKey = await generateKey();
     await client.put(id, from, unlocked.keyId, {
       wrappedKey: await wrapDocumentKey(unlocked.masterKey, documentKey, id),
       sealedTitle: await sealDocument(documentKey, id, from + 1, 'title', document.title),
       content: await sealDocument(documentKey, id, from + 1, 'content', document.content),
-    }, keepDeleted);
+    }, keepDeleted, liveSaveBack, guard);
     return from + 1; // What was sealed, whatever number the server answers (#446).
   };
   try {
@@ -198,7 +198,11 @@ export async function saveDocument(client: AccountClient, unlocked: Unlocked, id
 /** Opens a stored document, or returns null when there is none. Throws WrongKeyError if it was tampered with. */
 export async function openStoredDocument<T = unknown>(client: AccountClient, unlocked: Unlocked, id: string): Promise<(AccountDocument<T> & { revision: number }) | null> {
   const stored = await client.get(id);
-  if (!stored) return null;
+  return stored ? decryptStoredDocument<T>(unlocked, id, stored) : null;
+}
+
+/** Shared ordinary account decryption for a previously read exact snapshot. */
+export async function decryptStoredDocument<T = unknown>(unlocked: Unlocked, id: string, stored: StoredDoc): Promise<AccountDocument<T> & { revision: number }> {
   const documentKey = await unwrapDocumentKey(unlocked.masterKey, stored.wrappedKey, id);
   return {
     revision: stored.revision,

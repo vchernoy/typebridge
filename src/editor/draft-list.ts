@@ -284,11 +284,13 @@ export function draftBadges(params: {
   unsaved: boolean;
   openElsewhere: boolean;
   privateNotSaved: boolean;
+  localLiveMirror?: boolean;
 }): string[] {
   const badges: string[] = [];
   if (params.privateNotSaved) badges.push('Private · Not saved');
   else if (params.unsaved) badges.push('Unsaved');
   if (params.openElsewhere) badges.push('Open in another window');
+  if (params.localLiveMirror) badges.push('Local Live Share mirror');
   return badges;
 }
 

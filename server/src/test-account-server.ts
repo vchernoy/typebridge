@@ -13,6 +13,7 @@ import { MemoryR2, SqliteD1 } from './test-helpers';
 export const TEST_ISSUER = 'https://clerk.example.test';
 export const TEST_ORIGIN = 'https://typebridge.net';
 export const TEST_API = 'https://api.typebridge.net/api/v1';
+export const TEST_LIVE_INCARNATION = 'a'.repeat(32);
 
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const json = (value: unknown) => b64url(new TextEncoder().encode(JSON.stringify(value)));
@@ -37,6 +38,7 @@ export function accountTestServer(options: { now: number | (() => number); users
   const auth: AuthConfig = { issuer: TEST_ISSUER, authorizedParties: [origin], allowedUsers: options.users ?? ['user_a', 'user_b', 'user_owner'] };
   const r2 = new MemoryR2();
   const d1 = new SqliteD1();
+  d1.db.prepare('INSERT INTO live_share_incarnation(singleton,incarnation) VALUES (1,?)').run(TEST_LIVE_INCARNATION);
   let suffix = 0;
   const deps: Deps = {
     store: new MemoryStore(),
@@ -66,5 +68,5 @@ export function accountTestServer(options: { now: number | (() => number); users
       for (const [key, value] of objects) r2.objects.set(key, value);
     };
   };
-  return { deps, r2, store: deps.account!.store, fetch: fetchImpl as typeof fetch, backUp };
+  return { deps, d1, r2, store: deps.account!.store, fetch: fetchImpl as typeof fetch, backUp };
 }
