@@ -185,3 +185,20 @@ and count caps, concurrent claim reservations, history insert failure rolling ba
 head, and prune during an in-flight read. Lint, format check, typecheck, and build passed.
 The normal Playwright Chromium download failed with CDN HTTP 403, so no browser test
 was executed; browser verification remains required.
+
+### Ordinary editor session seam (disabled candidate)
+
+The shared session adapter works alongside the existing ordinary Workspace, Editor,
+StoredDraft and Saver, including the existing change-writer and recovery hooks. It
+has no alternate editor/storage implementation and is not mounted by production UI.
+Local persistence and remote CAS have distinct revisions; only title/text/format
+are projected into the shared store. Local search, Undo/Redo, and calculator state
+are not uploaded. The host must pass the normal autosave/private policy and a
+separately authenticated encrypted transport. A visible window polls about every two
+seconds; generation and content fences prevent delayed responses changing another
+document or overwriting in-flight typing/composition. Acknowledged remote snapshots
+do not clear newer local dirty edits. Conflicting/unknown writes require reread.
+When a new remote baseline would overwrite dirty local text or clear local Undo/Redo,
+adoption is deferred until explicit ordinary recovery copy of the complete StoredDraft
+succeeds and the host revalidates the same session and unchanged content. This uses
+ordinary Editor.load only on changed shared fields. View is independently read-only.
