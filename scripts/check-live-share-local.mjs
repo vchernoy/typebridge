@@ -87,12 +87,13 @@ const grant = (doc, gen, epoch, originalId, l, role, expiry = Date.now()+120000)
 const payload = (doc, h, l, text) => ({ nextCommitId: h.commitId, content: seal(l.key, Buffer.from(text), aad(doc,h)) });
 const params = h => new URLSearchParams(Object.entries(head(h)).map(([k,v])=>[k,String(v)])).toString();
 let mf;
-function setup(enabled, rateBudget=false) {
+function setup(enabled, rateBudget=false, cleanup=false) {
   return new Miniflare({
     modules: true, script: worker, compatibilityDate: '2026-08-06',
     d1Databases: { DB: 'local-live-share' }, r2Buckets: { BLOBS: 'local-live-share' },
     bindings: { ALLOWED_ORIGIN: origin, AUTH_ISSUER: issuer, AUTH_ALLOWED_USERS: 'owner,other',
-      ...(enabled ? { LIVE_SHARE_ENABLED: '1' } : {}) },
+      ...(enabled ? { LIVE_SHARE_ENABLED: '1' } : {}), ...(cleanup ? { LIVE_SHARE_CLEANUP_ENABLED:'1' } : {}) },
+    ...(cleanup?{unsafeTriggerHandlers:true}:{}),
     ...(rateBudget?{ratelimits:{
       LIVE_HEAD_LIMITER:{namespace_id:'6920',simple:{limit:240,period:60}},
       READ_LIMITER:{namespace_id:'6921',simple:{limit:120,period:60}},
@@ -424,6 +425,44 @@ try {
   await dispatch(ratePath,'GET',owner);
   await dispatch(ratePath+'/revoke','POST',owner,revokeScope(rateHead,originalId));
   eq((await dispatch(ratePath+'/content?'+params(rateHead),'GET',rateGuest,undefined,404)).error,'not_found');
+  // Isolated actual scheduled Worker invocation. The local-only option
+  // exposes Miniflare's built-in handler trigger; no deployed schedule.
+  await mf.dispose();mf=setup(true,false,true);
+  const cleanupDb=await mf.getD1Database('DB'),cleanupR2=await mf.getR2Bucket('BLOBS');
+  await migrate(cleanupDb);
+  await dispatch('/account/keys/recovery-code?base=0','PUT',owner,{keyId,wrapped:{method:'recovery-code',...wrappedMaster}});
+  await dispatch('/account/docs/'+originalId+'?base=0&key='+keyId,'PUT',owner,privatePayload(1,'private original','before'));
+  const cleanOriginal=await dispatch('/account/docs/'+originalId,'GET',owner);
+  const cleanDoc=id(),cleanKey=link(),cleanHead={id:cleanDoc,generation:id(),revision:1,commitId:id(),epoch:1},cleanPath='/live/'+cleanDoc;
+  await dispatch(cleanPath,'POST',owner,{generation:cleanHead.generation,
+    original:{id:originalId,revision:1,fingerprint:cleanOriginal.fingerprint},
+    ...grant(cleanDoc,cleanHead.generation,1,originalId,cleanKey,'edit'),
+    ...payload(cleanDoc,cleanHead,cleanKey,JSON.stringify(clientInitial))},201);
+  const cleanNext={...cleanHead,revision:2,commitId:id()};
+  await dispatch(cleanPath,'PUT','Live '+cleanKey.token,{...head(cleanHead),...payload(cleanDoc,cleanNext,cleanKey,JSON.stringify(clientEdited))});
+  await dispatch(cleanPath+'/revoke','POST',owner,revokeScope(cleanHead,originalId));
+  const cleanOld=Date.now()-3_600_001,wall=Date.now(),claim=cleanupDb.prepare('INSERT INTO live_share_orphans(object_key,owner_id,state,since) VALUES (?,?,?,?)');
+  const keys=Array.from({length:405},()=> 'live/'+id()+'/'+id());
+  for(let i=0;i<keys.length;i++){await claim.bind(keys[i],'synthetic-owner-'+Math.floor(i/50),'discard',0).run();await cleanupR2.put(keys[i],'synthetic orphan');}
+  const unknownKey='live/'+id()+'/'+id(),freshKey='live/'+id()+'/'+id();
+  await claim.bind(unknownKey,'owner','pending',cleanOld).run();await cleanupR2.put(unknownKey,'old uncertain object');
+  await claim.bind(freshKey,'owner','pending',wall).run();await cleanupR2.put(freshKey,'fresh object');
+  const retained=(await cleanupDb.prepare('SELECT object_key FROM live_share_docs UNION SELECT object_key FROM live_share_versions UNION SELECT object_key FROM account_docs').all()).results.map(row=>row.object_key);
+  for(const key of retained)await claim.bind(key,'wrong-owner','discard',0).run();
+  const runCleanup=async()=>{
+    const result=await mf.dispatchFetch('https://worker.typebridge.test/cdn-cgi/handler/scheduled?cron=17%20*%20*%20*%20*');
+    eq(result.status,200); await result.text();
+  };
+  await runCleanup();
+  eq((await cleanupDb.prepare("SELECT COUNT(*) AS n FROM live_share_orphans WHERE owner_id LIKE 'synthetic-owner-%'").first()).n,5);
+  await runCleanup();
+  eq((await cleanupDb.prepare("SELECT COUNT(*) AS n FROM live_share_orphans WHERE owner_id LIKE 'synthetic-owner-%'").first()).n,0);
+  eq(await cleanupR2.get(unknownKey),null);eq((await cleanupDb.prepare('SELECT state FROM live_share_orphans WHERE object_key=?').bind(unknownKey).first()).state,'fenced');
+  eq(await (await cleanupR2.get(freshKey)).text(),'fresh object');eq((await cleanupDb.prepare('SELECT state FROM live_share_orphans WHERE object_key=?').bind(freshKey).first()).state,'pending');
+  for(const key of retained)eq(!!await cleanupR2.get(key),true);
+  eq((await dispatch(cleanPath+'/history','GET',owner)).versions.map(v=>v.revision),[1]);
+  eq(JSON.parse(open(cleanKey.key,(await dispatch(cleanPath+'/content?'+params(cleanNext),'GET',owner)).content,aad(cleanDoc,cleanNext)).toString()),clientEdited);
+  eq((await dispatch('/account/docs/'+originalId,'GET',owner)).revision,1);
   process.stdout.write(`Miniflare ${version}: ${checks} actual local Worker/D1/R2 assertions passed\n`);
 } finally {
   await mf?.dispose();

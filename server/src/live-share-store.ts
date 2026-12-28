@@ -9,6 +9,9 @@ export const LIVE_MAX_DOCUMENTS = 16;
 export const LIVE_MAX_UPLOAD_CLAIMS = 64;
 export const LIVE_MAX_REVISION = 4096;
 export const LIVE_MAX_EXPIRY_MS = 7 * 86_400_000;
+/** Settled discard retry pacing; uncertain fences retry only after minAgeMs. */
+export const LIVE_SWEEP_RETRY_MS = 60_000;
+export const LIVE_MAX_SWEEP_KEYS = 500;
 export type LiveRole = 'view' | 'edit';
 export type LiveAuthority = { owner: string } | { tokenHash: string };
 export interface LiveBase {
@@ -276,32 +279,49 @@ export class LiveShareStore {
     return row;
   }
 
-  /** Bounded claim/fence cleanup. Unsettled fences remain durable even after R2 confirms
-   * deletion: a delayed/unknown writer could yet put that key. A future production recovery
-   * policy must establish quiescence before dropping permanently abandoned fences. */
+  /** Bounded claim/fence cleanup. Fresh pending/written uploads are untouched.
+   * Aged pending uploads are made permanently uncommittable before an R2
+   * delete; their durable fence remains even if a delayed put materializes
+   * afterwards. Only a known-settled discard can be forgotten after confirmed
+   * deletion. Concurrent sweeps reserve a retry window atomically, not a
+   * reusable object name (each upload uses a fresh CSPRNG-generated key).
+   * `since` is the last attempt/reservation time for pending/written/fenced,
+   * and the next eligible delete time for settled discard (zero = immediate).
+   * No bucket listing, expiry-history pruning, or account deletion is done. */
   async sweep(now: number, minAgeMs: number, limit: number): Promise<number> {
+    if (!Number.isSafeInteger(now) || now < 0 || now > Number.MAX_SAFE_INTEGER - LIVE_SWEEP_RETRY_MS ||
+        !Number.isSafeInteger(minAgeMs) || minAgeMs < 0 || !Number.isSafeInteger(limit) || limit < 1) return 0;
     try {
       const cutoff = minAgeMs === 0 ? 0 : now - minAgeMs;
+      const retryAfter = now + LIVE_SWEEP_RETRY_MS;
       const { results } = await this.db.prepare(`UPDATE live_share_orphans
         SET state = CASE state WHEN 'pending' THEN 'fenced' WHEN 'written' THEN 'discard' ELSE state END,
-            since = CASE WHEN state IN ('pending', 'fenced') THEN ? ELSE 0 END
+            since = CASE WHEN state IN ('pending', 'fenced') THEN ? ELSE ? END
         WHERE object_key IN (SELECT object_key FROM live_share_orphans
-          WHERE (state = 'discard' OR (? > 0 AND since <= ?))
+          WHERE ((state = 'discard' AND since <= ?) OR (state <> 'discard' AND ? > 0 AND since <= ?))
+            AND object_key GLOB 'live/*/*'
             AND object_key NOT IN (SELECT object_key FROM live_share_docs)
             AND object_key NOT IN (SELECT object_key FROM live_share_versions)
-          ORDER BY CASE state WHEN 'discard' THEN 0 WHEN 'written' THEN 1 ELSE 2 END, since, object_key LIMIT ?)
-        RETURNING object_key, state`).bind(now, minAgeMs, cutoff, limit).all<{ object_key: string; state: 'discard' | 'fenced' }>();
+            AND object_key NOT IN (SELECT object_key FROM account_docs)
+          ORDER BY since, CASE state WHEN 'discard' THEN 0 WHEN 'written' THEN 1 ELSE 2 END, object_key LIMIT ?)
+        RETURNING object_key, state`).bind(now, retryAfter, now, minAgeMs, cutoff, Math.min(limit, LIVE_MAX_SWEEP_KEYS)).all<{ object_key: string; state: 'discard' | 'fenced' }>();
       if (!results.length) return 0;
       const keys = results.map((row) => row.object_key);
       await this.objects.delete(keys);
-      // Only discard rows returned by the selection are known to have settled before this
-      // deletion. Never drop a fenced row, even if its writer meanwhile marks it discard:
-      // that writer may have completed its put after this R2 delete began.
+      // A fenced writer may settle after selection but before delete; never
+      // drop that claim merely because this attempt deleted the key. Match
+      // the discard retry stamp too, so an older sweep cannot finalize a
+      // newer attempt. All deletes remain scoped to reserved live keys.
       const settled = results.filter((row) => row.state === 'discard').map((row) => row.object_key);
-      if (settled.length) await this.db.prepare("DELETE FROM live_share_orphans WHERE state = 'discard' AND object_key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(settled)).run();
+      if (settled.length) await this.db.prepare(`DELETE FROM live_share_orphans
+        WHERE state = 'discard' AND since = ? AND object_key IN (SELECT value FROM json_each(?))
+          AND object_key NOT IN (SELECT object_key FROM live_share_docs)
+          AND object_key NOT IN (SELECT object_key FROM live_share_versions)
+          AND object_key NOT IN (SELECT object_key FROM account_docs)`).bind(retryAfter, JSON.stringify(settled)).run();
       return keys.length;
     } catch {
-      // Discards remain immediately eligible; fences will be retried on the next age sweep.
+      // Claims remain durable; subsequent runs select other eligible keys
+      // while this batch cools down, then retry when its time is due.
       return 0;
     }
   }

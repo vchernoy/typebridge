@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'vitest';
+import worker, { LIVE_CLEANUP_BATCH, LIVE_CLEANUP_ROUNDS, type Env } from './worker';
+import type { D1Like } from './store';
 import { randomBytes } from 'node:crypto';
 import { accountTestServer, TEST_API, testToken } from './test-account-server';
 import { sha256Hex } from './api';
 import { VERSIONS_MAX, VERSIONS_MAX_BYTES, versionsToDrop } from '../../src/editor/version-policy';
-import { LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_REVISION, LIVE_MAX_UPLOAD_CLAIMS, LiveShareStore } from './live-share-store';
+import { LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_REVISION, LIVE_MAX_UPLOAD_CLAIMS, LIVE_SWEEP_RETRY_MS, LiveShareStore } from './live-share-store';
 
 const ID = () => randomBytes(16).toString('hex');
 const TOKEN = () => randomBytes(32).toString('base64url');
@@ -286,6 +288,8 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(f.r2.objects.has(orphan?.object_key as string)).toBe(true);
     const restarted = new LiveShareStore(f.d1, f.r2, ID);
     f.r2.delete = originalDelete;
+    expect(await restarted.sweep(f.now(), 0, 10)).toBe(0);
+    f.advance(LIVE_SWEEP_RETRY_MS);
     expect(await restarted.sweep(f.now(), 0, 10)).toBe(1);
     expect(f.liveObjects()).toBe(1);
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(0);
@@ -306,6 +310,8 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(f.liveObjects()).toBe(12);
     expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(1);
     f.r2.delete = originalDelete;
+    expect(await f.deps.liveShare!.sweep(f.now(), 0, 10)).toBe(0);
+    f.advance(LIVE_SWEEP_RETRY_MS);
     expect(await f.deps.liveShare!.sweep(f.now(), 0, 10)).toBe(1);
     expect(f.liveObjects()).toBe(11);
     expect((await f.request(a.path + '/content?' + params(saved.body as Head), 'GET', a.auth)).status).toBe(200);
@@ -356,6 +362,86 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(await f.deps.liveShare!.sweep(f.now(), 3_600_000, LIVE_MAX_UPLOAD_CLAIMS)).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1);
     expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1); // no unsafe forgetting of unknown writers
     expect(f.liveObjects()).toBe(1); // live contents excluded from sweep
+  });
+
+  test('concurrent sweeps reserve each batch once, retain uncommittable writer fences and retry later settled claims', async () => {
+    const f = await fixture(), a = await f.create('edit', undefined, INITIAL + 10_800_000);
+    const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    expect(saved.status).toBe(200);
+    const before = new Map(f.r2.objects);
+    const seed = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key,owner_id,state,since) VALUES (?,?,?,?)");
+    const keys = Array.from({ length: 4 }, () => 'live/' + ID() + '/' + ID());
+    for (const key of keys) { seed.run(key, 'user_a', 'discard', 0); await f.r2.put(key, new Uint8Array([1])); }
+    const deleteOriginal = f.r2.delete.bind(f.r2), entered = deferred(), release = deferred();
+    let first = true, deleted: string[] = [];
+    f.r2.delete = async value => {
+      const batch = typeof value === 'string' ? [value] : value;
+      deleted.push(...batch);
+      if (first) { first = false; entered.resolve(); await release.promise; throw new Error('ambiguous delete'); }
+      await deleteOriginal(value);
+    };
+    const firstSweep = f.deps.liveShare!.sweep(f.now(), 3_600_000, 2);
+    await entered.promise;
+    const restarted = new LiveShareStore(f.d1, f.r2, ID);
+    expect(await restarted.sweep(f.now(), 3_600_000, 2)).toBe(2);
+    expect(new Set(deleted).size).toBe(4);
+    release.resolve(); expect(await firstSweep).toBe(0);
+    expect(await restarted.sweep(f.now(), 3_600_000, 2)).toBe(0);
+    f.advance(LIVE_SWEEP_RETRY_MS);
+    expect(await restarted.sweep(f.now(), 3_600_000, 2)).toBe(2);
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_orphans').get()?.n).toBe(0);
+    expect(f.r2.objects).toEqual(before);
+  });
+
+  test('scheduled live cleanup is opt-in, bounded with full existing backlog and preserves private/current/history/fresh claims', async () => {
+    const f = await fixture(), a = await f.create('edit', undefined, INITIAL + 10_800_000);
+    const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    expect(saved.status).toBe(200);
+    const head = saved.body as Head;
+    await f.request(a.path + '/revoke', 'POST', f.owner, scope(head, f.original.id));
+    const baseline = new Map(f.r2.objects);
+    const claim = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key,owner_id,state,since) VALUES (?,?,?,?)");
+    const wall = Date.now(), old = wall - 3_600_001, n = LIVE_CLEANUP_BATCH * LIVE_CLEANUP_ROUNDS + 13;
+    const settled = Array.from({ length: n }, () => 'live/' + ID() + '/' + ID());
+    for (let i = 0; i < n; i++) { claim.run(settled[i], 'owner_' + Math.floor(i / 50), 'discard', 0); await f.r2.put(settled[i], new Uint8Array([1])); }
+    const pending = 'live/' + ID() + '/' + ID(), written = 'live/' + ID() + '/' + ID(), fresh = 'live/' + ID() + '/' + ID();
+    claim.run(pending, 'user_a', 'pending', old); claim.run(written, 'user_b', 'written', old); claim.run(fresh, 'user_a', 'pending', wall);
+    for (const key of [pending, written, fresh]) await f.r2.put(key, new Uint8Array([2]));
+    // Simulated inconsistent/restored claims: never trust a claim alone if
+    // a current/history/private reference exists, even under another owner.
+    for (const key of baseline.keys()) claim.run(key, 'wrong_owner', 'discard', 0);
+    const stray = 's/NOTLIVE'; claim.run(stray, 'user_a', 'discard', 0); await f.r2.put(stray, new Uint8Array([3]));
+    const untracked = 'live/' + ID() + '/' + ID(); await f.r2.put(untracked, new Uint8Array([4]));
+    // Ordinary scheduled work must retain its existing behavior and bounds.
+    const addBlob = f.d1.db.prepare("INSERT INTO blobs(id,created_at,expires_at,size,delete_token_hash) VALUES (?,?,?,31,'x')");
+    const addAccount = f.d1.db.prepare('INSERT INTO account_orphans(object_key,since) VALUES (?,?)');
+    function backlog() {
+      for (let i = 0; i < 5000; i++) addBlob.run('expired' + i, old, old);
+      for (let i = 0; i < 2500; i++) addAccount.run('account/expired/' + i, old);
+      for (let i = 0; i < 500; i++) addAccount.run('p/expired' + i + '.png#claim', old);
+    }
+    let queries = 0, liveQueries = 0;
+    const counted: D1Like = { prepare(sql) { queries++; if (sql.includes('live_share_orphans')) liveQueries++; return f.d1.prepare(sql); } };
+    const env: Env = { DB: counted, BLOBS: f.r2 };
+    await worker.scheduled(undefined, env);
+    expect(liveQueries).toBe(0);
+    expect(settled.every(key => f.r2.objects.has(key))).toBe(true);
+    backlog(); queries = liveQueries = 0;
+    await worker.scheduled(undefined, { ...env, LIVE_SHARE_CLEANUP_ENABLED: '1' });
+    expect(queries).toBe(50); expect(liveQueries).toBe(8);
+    expect(settled.filter(key => !f.r2.objects.has(key))).toHaveLength(LIVE_CLEANUP_BATCH * LIVE_CLEANUP_ROUNDS);
+    await worker.scheduled(undefined, { ...env, LIVE_SHARE_CLEANUP_ENABLED: '1' });
+    expect(settled.every(key => !f.r2.objects.has(key))).toBe(true);
+    expect(f.r2.objects.has(written)).toBe(false);
+    expect(f.r2.objects.has(pending)).toBe(false);
+    expect(f.d1.db.prepare('SELECT state FROM live_share_orphans WHERE object_key=?').get(pending)?.state).toBe('fenced');
+    expect(f.d1.db.prepare('SELECT state FROM live_share_orphans WHERE object_key=?').get(fresh)?.state).toBe('pending');
+    expect(f.r2.objects.has(fresh)).toBe(true);
+    expect(f.r2.objects.has(stray)).toBe(true); expect(f.r2.objects.has(untracked)).toBe(true);
+    for (const [key, bytes] of baseline) expect(f.r2.objects.get(key)).toEqual(bytes);
+    expect((await f.request(a.path + '/content?' + params(head), 'GET', f.owner)).status).toBe(200);
+    expect((await f.request(a.path + '/history?' + params(a.head), 'GET', f.owner)).status).toBe(200);
+    expect((await f.request(a.path + '/history?' + params(a.head), 'GET', f.other)).status).toBe(404);
   });
 
   test('atomic retained snapshots match the ordinary retention policy at UTC day/count limits', async () => {

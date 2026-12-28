@@ -491,3 +491,134 @@ requested Keep local copy remain separate from remote authorization
 Ordinary temporary local pause, hidden windows and Rendered presentation
 do not end the outer lifetime. Already-dispatched mutations can still
 have committed; terminal access loss makes no rollback claim.
+
+### Scheduled orphan cleanup (disabled)
+
+The ordinary scheduled handler now has a separate local-only
+`LIVE_SHARE_CLEANUP_ENABLED=1` gate, deliberately absent from the deployed
+configuration. It can operate in a maintenance test with the live fetch API
+disabled. No existing schedule or deployment is changed. It reserves up
+to four batches of 100 tracked live objects per invocation; each batch
+uses at most two D1 statements and one R2 bulk delete. Existing worst case
+is 30 short-link statements + 2 unfinished preview + 10 account cleanup
+= 42; four live rounds add at most eight, totaling 50. Four rounds remain
+bounded even on failure and continue to other due claims after a failed
+delete. A local full-backlog test counts exactly 50 statements and 400
+settled live keys removed; the following invocation finishes the backlog.
+Ordinary cleanup stays unchanged when the live flag is absent. The pinned
+actual Workerd local scheduled-handler harness also drains a 405-object
+backlog in two invocations (400 then 5), retains a fresh claim, permanently
+fences an aged uncertain writer and preserves current/history/private bytes.
+
+The D1 selection/fence is atomic, with a retry timestamp so concurrent
+sweeps do not take the same due set. Fresh pending/written claims (under
+one hour) are not selected. An old pending upload becomes permanently
+uncommittable `fenced` before the R2 delete; a delayed put may still
+materialize, so its claim must survive this deletion and every retry until
+that writer reports settlement. A settled late put becomes a new immediate
+discard rather than a live revision. Aged settled `written` and already
+settled `discard` become retry-dated discards, with 60s delay before
+selection again after an ambiguous/failed delete. Drop a discard only
+after successful R2 deletion and matching retry stamp; never drop an
+uncertain fence. Code relies on fresh independently generated CSPRNG
+object names per upload (no intentional reuse). Under an external restore,
+no automatic cleanup is safe until quiescence/fence procedures below.
+
+Only tracked objects in the live namespace that have no current,
+retained historical or private document reference can be selected.
+The check protects references globally, independent of the claimed
+owner. Expiry, revoke and the revision cap do not delete current or
+retained history; ordinary account deletion semantics are unchanged.
+Untracked objects (for example, after an inconsistent external restore)
+are *not* automatically discovered/deleted by bucket listing: absence from
+the restored database alone does not prove that an object is orphaned.
+The per-account 64 unresolved claims bound remains fail-closed; a truly
+abandoned uncertain fence can reserve a slot indefinitely. To reclaim
+such slots, the operator must prove there can be no late R2 writer/delete
+from that incarnation (stop and drain all old traffic, retries and jobs,
+then verify protected references and object inventory). No age-only
+fence erasure, account-wide deletion or hidden archive behavior is
+implemented. Real operational monitoring and user-approved storage quota/
+deletion policy remain rollout gates.
+
+### External restore epoch fence: research only, release blocker
+
+Problem: D1's documented point-in-time restore can lose all data written
+after the chosen bookmark ([D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/),
+[restore API](https://developers.cloudflare.com/api/d1/time-travel/methods/restore/)).
+If a revoked epoch or newer accepted or private revision disappears from
+D1, restored rows can be byte-for-byte identical to an older valid state.
+The revision/commit/epoch/token ledgers, ordinary private CAS/fingerprint,
+and R2 claim fences are all in or derived from that same restored state.
+No SQL check, client fingerprint, cached head, or restored ledger can
+distinguish the two indistinguishable histories. A D1 bookmark is opaque
+and can advance with internal activity, not a stable application epoch.
+R2 itself supplies strongly consistent object operations and atomic
+conditional writes ([R2 consistency](https://developers.cloudflare.com/r2/reference/consistency/)),
+but does not make the D1/R2 pair a single atomic backup or transaction.
+
+Options for a future reviewed rollout:
+1. **Controlled restore incarnation** (smallest operational solution):
+   maintain an independently persisted monotonically advanced restore
+   incarnation outside the D1/R2 snapshot/restore scope. Each grant,
+   active owner/guest session, upload claim and guarded Save Back source
+   must bind to this incarnation. Check it fail-closed on every active
+   operation and before its final authorization/CAS; after an incarnation
+   mismatch, old capabilities cannot read/edit and old writers cannot
+   publish/reuse claims. Reopen old retained content only through explicit
+   owner recovery, then freshly issue credentials and keys for a current
+   incarnation. Store the authority in a separately managed control-plane
+   configuration or strongly consistent object with atomic conditional
+   update; never cache an older marker as valid during recovery. An
+   environment/config marker alone requires a traffic freeze and old
+   deployment drain (several Worker versions/isolates might otherwise
+   coexist). This protects **controlled** restores only; an out-of-band
+   rollback without advancing the marker is still indistinguishable.
+2. **Independent monotonic authorization/head ledger** (stronger
+   automatic rollback detection): an external authority records the
+   latest accepted generation/epoch/head and irrevocable revocations
+   outside the D1/R2 restore scope. A separately governed Durable Object
+   could serialize operations with transactional strongly consistent
+   storage ([Durable Object storage](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)).
+   Its own storage also supports point-in-time recovery, so it must not
+   be restored together with the protected state. D1/R2 become a
+   reconciled projection; never acknowledge a mutation until the external
+   authority durably records it. Design a fail-closed reservation/commit
+   protocol for a crash between marker/ledger writes and D1/R2 CAS; a
+   second database or external counter alone does not make these atomic.
+   This could detect uncoordinated rollback of D1 even without a planned
+   incarnation advance, provided the independent authority survives.
+   Per-share/request checks increase cost and operational complexity.
+3. **Independent R2 marker** is viable for an intentionally D1-only
+   restore if the marker is excluded from rollback and strongly read/
+   conditionally updated by a protected administrative authority. It
+   does not suffice if the bucket/marker and D1 can both be rolled back;
+   independent restore scope and an explicit controller are essential.
+
+Required controlled-restore procedure before consideration of activation:
+- Freeze Live Share reads/writes, guarded Save Back, cleanup/sweeps and any
+  other writers that can interact with restored state; block old routes/
+  credentials and prove old Worker/cron/in-flight R2 work is drained.
+  If quiescence cannot be established, do not discard unresolved fences.
+- Advance the independent incarnation (never move it backward; require
+  a recorded, authorized recovery operation). Restore D1/R2 from known
+  compatible points; verify current/history references, wrapper/key
+  bindings, private original fences, object inventory and integrity.
+  Treat unknown/pruned/missing objects and post-backup acknowledged edits
+  as potentially lost; don't infer they were never accepted. Keep
+  existing local drafts for explicit recovery.
+- Mark restored grants ineligible, stop all old sessions and stale
+  Save Back confirmations, isolate pre-restore upload namespaces/claims.
+  Never merely reset a revision counter or re-enable an old token.
+  Make owner recovery/history review explicit, reissue using fresh keys,
+  tokens and current incarnation only after source verification.
+- Validate restored access and failure cases (including identical
+  rollback, late writer/delete, missing authority, old isolate, owner
+  lock and divergent private original), then resume only new-version
+  clients/workers and bounded cleanup deliberately.
+
+No marker, new external service, credential, production route or restore
+operation is provisioned in this candidate. Both the automatic fence and
+the exact approved operational procedure must be independently designed,
+implemented and acceptance-tested before production. The current disabled
+tests and cleanup cannot claim external identical-rollback protection.

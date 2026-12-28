@@ -24,6 +24,8 @@ export interface Env {
   ALLOWED_ORIGIN?: string;
   /** Local #692 testing only. Intentionally absent from production configuration. */
   LIVE_SHARE_ENABLED?: string;
+  /** Local-only scheduled cleanup opt-in, absent from deployed config. */
+  LIVE_SHARE_CLEANUP_ENABLED?: string;
   FREE_EXPIRY_DAYS?: string;
   DEFAULT_EXPIRY_DAYS?: string;
   MAX_BLOB_BYTES?: string;
@@ -54,6 +56,9 @@ const ABANDONED_AFTER_MS = 3_600_000;
  */
 export const CLEANUP_ROUNDS = 10;
 export const ACCOUNT_CLEANUP_ROUNDS = 5;
+/** Live sweep costs at most 2 D1 statements each; 42 existing + 8 = 50. */
+export const LIVE_CLEANUP_ROUNDS = 4;
+export const LIVE_CLEANUP_BATCH = 100;
 
 const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 
@@ -96,6 +101,17 @@ export default {
     const accounts = new AccountStore(env.DB, env.BLOBS, () => '');
     for (let round = 0; round < ACCOUNT_CLEANUP_ROUNDS; round++) {
       if ((await accounts.sweep(Date.now(), ABANDONED_AFTER_MS, CLEANUP_BATCH)) < CLEANUP_BATCH) break;
+    }
+    if (env.LIVE_SHARE_CLEANUP_ENABLED === '1') {
+      const live = new LiveShareStore(env.DB, env.BLOBS, () => crypto.randomUUID());
+      // Do not scan R2 or discard unresolved writer fences. Each round is
+      // independently bounded and restartable, even with the fetch API off.
+      // The flag is never set in deployed config.
+      for (let round = 0; round < LIVE_CLEANUP_ROUNDS; round++) {
+        // A failed delete reserves a retry delay, so the following bounded
+        // round may make progress on other eligible claims.
+        await live.sweep(Date.now(), ABANDONED_AFTER_MS, LIVE_CLEANUP_BATCH);
+      }
     }
   },
 };

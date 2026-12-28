@@ -44,9 +44,11 @@ CREATE TABLE live_share_orphans (
   object_key TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('pending', 'written', 'fenced', 'discard')),
+  -- Pending/written/fenced reservation or last attempt; discard next retry time.
   since INTEGER NOT NULL
 );
 CREATE INDEX live_share_orphans_owner ON live_share_orphans(owner_id);
+CREATE INDEX live_share_orphans_due ON live_share_orphans(since, state, object_key);
 
 CREATE TRIGGER live_share_created AFTER INSERT ON live_share_docs BEGIN
   INSERT INTO live_share_commits(doc_id, commit_id) VALUES (new.id, new.commit_id);
