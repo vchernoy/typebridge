@@ -1037,9 +1037,16 @@ describe('owner independent child launcher: actual account and ordinary host', (
     const windowFor = (selection: import('./live-owner-descriptor').OwnerLaunchDescriptor, userToken = token, enabled = () => true) => {
       let signedIn = false;
       const requests: Request[] = [];
+      let held: { remaining: number; entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;
       const account = new Account({ signIn: async () => { signedIn = true; return true; }, signOut: async () => { signedIn = false; },
         signedIn: () => signedIn, token: async () => signedIn ? userToken : null }, origin + '/api/v1', async (u, init) => {
-        requests.push(new Request(u, init)); return server.fetch(u, init);
+        const request = new Request(u, init); requests.push(request);
+        const response = await server.fetch(u, init);
+        const pending = held;
+        if (pending && request.url.endsWith('/account/keys') && --pending.remaining === 0) {
+          held = undefined; pending.entered.resolve(); await pending.release.promise;
+        }
+        return response;
       });
       const root = new Node(), status = new Node(), fallback = new Node();
       const nodes: Record<string, Node> = { 'live-boot-status': root, 'live-boot-message': status, 'live-boot-close': fallback };
@@ -1062,7 +1069,7 @@ describe('owner independent child launcher: actual account and ordinary host', (
         await vi.waitFor(() => expect(field.value).toBe(''));
         await vi.waitFor(() => expect(account.unlocked?.keyId).toBe(unlocked.keyId));
       };
-      return { life, account, result, button, click, login, requests, mount, status, get ordinary() { return ordinary; } };
+      return { life, account, result, button, click, login, requests, mount, status, root, holdKeyRead(remaining: number) { const h = { remaining, entered: deferred<void>(), release: deferred<void>() }; held = h; return h; }, get ordinary() { return ordinary; } };
     };
     return { server, owner, client, unlocked, originalId, made, descriptor, windowFor };
   }
@@ -1091,8 +1098,33 @@ describe('owner independent child launcher: actual account and ordinary host', (
     expect(edit.ordinary!.fixture.field.value).toBe('local unsent before lock');
     expect(await b.session.save()).toBe(false);
     expect(await b.session.keepLocalCopy()).toBe(true);
+    await edit.account.unlock('recovery-code', f.unlocked.recoveryCode); // fresh same account, new stamp
+    const before = edit.requests.length;
+    expect(await b.session.save()).toBe(false); await b.session.poll();
+    expect(edit.requests).toHaveLength(before);
+    expect(edit.ordinary!.fixture.field.readOnly).toBe(true);
     expect(await openStoredDocument(f.client, f.unlocked, f.originalId)).toMatchObject({ revision: 1, content: { text: initial.content.text } });
     a.detach(); b.detach(); view.life.abort(); edit.life.abort();
+  });
+
+  it.each([1, 2])('closing during held unlock key read %s cannot leave a late master key or issue live requests', async waitingOn => {
+    const f = await fixture(), child = f.windowFor(f.descriptor);
+    await child.click('Sign in');
+    await vi.waitFor(() => expect(child.button('Unlock with recovery code')?.disabled).toBe(false));
+    const held = child.holdKeyRead(waitingOn);
+    child.root.querySelectorAll('input')[0]!.value = f.unlocked.recoveryCode;
+    await child.click('Unlock with recovery code'); await held.entered.promise;
+    if (waitingOn === 2) expect(child.account.unlocked?.keyId).toBe(f.unlocked.keyId); // key installed, refresh pending
+    else expect(child.account.unlocked).toBeNull();
+    await child.click('Close Live Share');
+    expect(await child.result).toEqual({ kind: 'disabled' });
+    expect(child.account.unlocked).toBeNull(); // while network response still withheld
+    expect(child.mount).not.toHaveBeenCalled();
+    held.release.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(child.account.unlocked).toBeNull());
+    expect(child.requests.some(r => r.url.includes('/api/v1/live/'))).toBe(false);
+    expect(child.mount).not.toHaveBeenCalled(); child.life.abort();
   });
 
   it('selected immutable original and epoch checked after independent account unlock; revoked or wrong copy never mounts', async () => {

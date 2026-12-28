@@ -3,6 +3,7 @@
  * correct fresh View/writable host only *after* a validated encrypted read.
  * No production entry point imports this yet; browser boot, renderer, ownership
  * and recovery UI still need explicit integration/acceptance. */
+import { unlockStamp } from '../account/unlock-identity';
 import { parseOwnerLaunchDescriptor, type OwnerLaunchDescriptor } from './live-owner-descriptor';
 import { isScrubbedLive } from '../live-route-scrub';
 import { consumeLiveLink, type LiveLinkIdentity } from '../account/live-share-link';
@@ -111,17 +112,17 @@ export async function openSelectedOwnerLiveHost(account: LiveOwnerAccount, descr
   const selected = parseOwnerLaunchDescriptor(descriptor);
   if (!selected || (selected.mode === 'edit' && !options.allowLocalMirror)) return { kind: 'invalid' };
   if (!options.enabled() || options.signal.aborted) return { kind: 'disabled' };
-  const unlocked = account.use();
+  const unlocked = unlockStamp(account.use());
   if (!unlocked || unlocked.keyId !== selected.keyId) return { kind: 'denied' };
-  const opening = () => options.enabled() && !options.signal.aborted && account.unlocked === unlocked;
+  const opening = () => options.enabled() && !options.signal.aborted && unlockStamp(account.unlocked) === unlocked;
   const store = createOwnerLiveStore(account, selected.identity, selected, () => options.enabled() && !options.signal.aborted);
   // Preserve the local document after lock, but immediately end remote
   // authorization. Opening itself remains fenced throughout awaited operations.
   let mounted = false;
   const holder: { session?: ReturnType<typeof createLiveDocumentSession> } = {};
-  const changed = () => { if (account.unlocked !== unlocked) holder.session?.endAccess(); };
+  const changed = () => { if (unlockStamp(account.unlocked) !== unlocked) holder.session?.endAccess(); };
   const unsubscribe = account.onChange(changed);
-  const result = await mountStore(store, { ...options, requestedMode: selected.mode, enabled: () => options.enabled() && (mounted || opening()),
+  const result = await mountStore(store, { ...options, requestedMode: selected.mode, enabled: () => { const enabled = options.enabled(); if (!enabled) store.dispose?.(); return enabled && (mounted || opening()); },
     onDetach: () => { unsubscribe(); options.onDetach?.(); } });
   if (result.kind !== 'mounted') { unsubscribe(); return result; }
   if (!opening()) { result.detach(); return { kind: 'denied' }; }

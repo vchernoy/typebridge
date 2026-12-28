@@ -2,6 +2,7 @@
  * Fresh page account sign-in/unlock is explicit, and View/Edit mounting uses
  * the same one-shot ordinary editor host as a recipient. */
 import { pageAccountOrNull, type Account } from '../account/account';
+import { unlockStamp } from '../account/unlock-identity';
 import { ACCOUNT_API } from '../account/client';
 import { parseOwnerLaunchDescriptor, type OwnerLaunchDescriptor } from './live-owner-descriptor';
 import { openSelectedOwnerLiveHost, type LiveHostResult, type LiveHostSeed, type OrdinaryLiveHost } from './live-document-host';
@@ -95,7 +96,7 @@ export function createOwnerWindowLauncher(deps: Dependencies) {
             button('Unlock with ' + label.toLowerCase(), async () => {
               const secret = field.value; field.value = '';
               if (!active()) return;
-              await account.unlock(method, secret);
+              await account.unlock(method, secret, { signal: life.signal, allowed: active });
               if (active()) say('Account unlocked. Confirm how to open the working copy.');
             });
           };
@@ -103,19 +104,19 @@ export function createOwnerWindowLauncher(deps: Dependencies) {
           if (state.methods.includes('passphrase')) addUnlock('passphrase', 'Passphrase');
           if (state.methods.includes('passkey-prf') && account.passkeys.supported()) button('Unlock with passkey', async () => {
             if (!active()) return;
-            await account.unlockWithPasskey();
+            await account.unlockWithPasskey({ signal: life.signal, allowed: active });
             if (active()) say('Account unlocked. Confirm how to open the working copy.');
           });
         } else if (state.kind === 'unlocked' && account.unlocked?.keyId === descriptor.keyId) {
           if (updateStatus) say('Account unlocked. Confirm how to open the working copy.');
           button(descriptor.mode === 'edit' ? 'Open owner Edit — allow plaintext local recovery and automatic publishing' : 'Open owner View (memory only)', async () => {
-            const unlock = account.unlocked;
+            const unlock = unlockStamp(account.unlocked);
             if (!active() || !unlock || unlock.keyId !== descriptor.keyId) return;
             const consent = descriptor.mode === 'edit';
             say('Verifying the selected working copy…');
             const result = await openSelectedOwnerLiveHost(account, descriptor, {
               enabled: active, signal: life.signal, allowLocalMirror: consent,
-              mountOrdinary: seed => deps.mountOrdinary(seed, life.signal, consent, () => active() && (mounted || account.unlocked === unlock)),
+              mountOrdinary: seed => deps.mountOrdinary(seed, life.signal, consent, () => active() && (mounted || unlockStamp(account.unlocked) === unlock)),
             });
             if (!active()) { if (result.kind === 'mounted') result.detach(); finish({ kind: 'disabled' }); return; }
             if (result.kind === 'mounted') { mounted = true; finish(result); }

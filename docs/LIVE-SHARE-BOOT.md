@@ -291,3 +291,16 @@ Synthetic exact-window message events, DOM controls, real Account
 sign-in/unlock, actual Worker route handlers, and ordinary Editor/Workspace/
 Saver/main mount gate tests cover this wiring. Real popup/opener behavior,
 Clerk/passkey UI and real Chromium/Firefox/WebKit acceptance remain required.
+
+Owner lifecycle fences retain only opaque unlock stamps (WeakMap identity,
+key ID and symbol), not the Unlocked object or master CryptoKey. Operation
+code obtains the key only for the immediate crypto operation; the store's
+epoch key cache is cleared on lock, observed disable, and disposal. A fresh
+unlock of the same account cannot revive the former bound session. The
+child's guarded unlock/passkey path checks cancellation before installing a
+key and locks its exact installed stamp immediately if the child closes
+while account refresh is in flight. A later independent unlock is not
+locked by an older cancellation. Ordinary account callers retain their
+existing unguarded behavior. Deferred actual Account/Worker tests cover
+closing before install and after install while refresh remains withheld,
+plus same-account fresh unlock, disable and disposal.

@@ -1,5 +1,6 @@
 /** Disabled owner discovery: no plaintext, keys or token are returned or
  * persisted. Each explicit original selection performs an authenticated read. */
+import { unlockStamp } from './unlock-identity';
 import { AccountLockedError } from './account';
 import type { AccountDispatchGuard } from './client';
 import { LiveSaveBackError, type OwnerAccount } from './live-share-document';
@@ -18,9 +19,9 @@ const validDate = (value: unknown): value is number => typeof value === 'number'
 
 export async function listOwnedLiveCopies(account: OwnerAccount, originalId: string, after?: string, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<OwnedLiveCopyPage> {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(originalId) || (after !== undefined && !/^[a-f0-9]{32}$/.test(after))) throw new LiveSaveBackError('invalid_source');
-  const unlocked = account.use();
+  const unlocked = unlockStamp(account.use());
   if (!unlocked) throw new AccountLockedError();
-  const active = () => account.unlocked === unlocked && !signal?.aborted && (guard?.() ?? true);
+  const active = () => unlockStamp(account.unlocked) === unlocked && !signal?.aborted && (guard?.() ?? true);
   if (!active()) throw new AccountLockedError();
   const reply = liveRecord(await account.client.liveOwnerCopies(originalId, after, signal, active));
   if (!active()) throw new AccountLockedError();

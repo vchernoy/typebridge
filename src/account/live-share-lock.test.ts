@@ -1,5 +1,6 @@
 import { liveTestLocation } from './live-share-test-location';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { unlockStamp } from './unlock-identity';
 import { Account, IDLE_LOCK_MS } from './account';
 import type { SignInProvider } from './sign-in';
 import { accountTestServer, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
@@ -87,6 +88,50 @@ describe('live owner account idle lock and actual network dispatch fencing', () 
     expect(await store.commit(f.made.identity, edited, signal())).toEqual({ kind: 'denied' });
     expect(f.serverHead()?.revision).toBe(1);
     store.dispose?.();
+  });
+
+  it('cancelling unlock while refresh is held clears that key, not a later independent unlock', async () => {
+    const f = await fixture();
+    f.account.lock();
+    let reads = 0;
+    f.armResponse(request => request.url.endsWith('/account/keys') && ++reads === 2);
+    const life = new AbortController();
+    const pending = f.account.unlock('recovery-code', f.recoveryCode, { signal: life.signal });
+    const rejection = expect(pending).rejects.toMatchObject({ name: 'AccountLockedError' });
+    await f.armed.entered.promise;
+    const old = unlockStamp(f.account.unlocked)!;
+    expect(old).toBeDefined(); expect(Object.keys(old).sort()).toEqual(['keyId', 'token']);
+    life.abort(); expect(f.account.unlocked).toBeNull();
+    await f.account.unlock('recovery-code', f.recoveryCode);
+    const fresh = unlockStamp(f.account.unlocked)!;
+    expect(fresh.keyId).toBe(old.keyId); expect(fresh.token).not.toBe(old.token);
+    f.armed.release.resolve(); await rejection;
+    expect(unlockStamp(f.account.unlocked)).toBe(fresh);
+  });
+
+  it('a bound owner store ends permanently on lock, observed disable or dispose; fresh same-key unlock cannot revive it', async () => {
+    const f = await fixture(), binding = { identity: f.made.identity, originalId: f.originalId, keyId: f.account.unlocked!.keyId, mode: 'edit' as const };
+    const store = createOwnerLiveStore(f.account, binding.identity, binding);
+    expect(await store.read(signal())).toMatchObject({ kind: 'snapshot' });
+    f.account.lock(); await f.account.unlock('recovery-code', f.recoveryCode);
+    const count = f.requests.length;
+    expect(await store.read(signal())).toEqual({ kind: 'denied' });
+    expect(await store.commit(binding.identity, edited, signal())).toEqual({ kind: 'denied' });
+    expect(f.requests).toHaveLength(count); store.dispose?.();
+    let enabled = true;
+    const disabled = createOwnerLiveStore(f.account, binding.identity, binding, () => enabled);
+    expect(await disabled.read(signal())).toMatchObject({ kind: 'snapshot' });
+    enabled = false; expect(await disabled.read(signal())).toEqual({ kind: 'denied' });
+    enabled = true;
+    const unchanged = f.requests.length;
+    expect(await disabled.read(signal())).toEqual({ kind: 'denied' });
+    expect(f.requests).toHaveLength(unchanged); disabled.dispose?.();
+    const disposed = createOwnerLiveStore(f.account, binding.identity, binding);
+    expect(await disposed.read(signal())).toMatchObject({ kind: 'snapshot' }); disposed.dispose?.();
+    const end = f.requests.length;
+    expect(await disposed.read(signal())).toEqual({ kind: 'denied' });
+    expect(await disposed.commit(binding.identity, edited, signal())).toEqual({ kind: 'denied' });
+    expect(f.requests).toHaveLength(end); expect(f.serverHead()?.revision).toBe(1);
   });
 
   it('automatic owner attempts with successful unchanged Worker reads and repeated 503 PUTs do not renew real idle lock', async () => {

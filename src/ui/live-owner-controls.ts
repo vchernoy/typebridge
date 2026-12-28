@@ -3,6 +3,7 @@
  * and a selected *saved account* original. No production code installs it.
  * A generated href exists only in this closure and is passed directly to the
  * clipboard on an explicit Copy action after revalidating the active grant. */
+import { unlockStamp } from '../account/unlock-identity';
 import { AccountError, LiveSaveBackAcknowledgementError } from '../account/client';
 import { listOwnedLiveCopies, type OwnedLiveCopyPage } from '../account/live-share-discovery';
 import { trustedLiveOrigin } from '../account/live-share-transport';
@@ -55,7 +56,7 @@ const originalIdValid = (id: string) => /^[A-Za-z0-9_-]{1,64}$/.test(id);
  * or account metadata. Tests can use the same buttons with synthetic DOM. */
 export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: () => void } | undefined {
   if (!deps.enabled() || deps.signal.aborted || !originalIdValid(deps.originalId)) return;
-  const ownerUnlock = deps.account.unlocked;
+  const ownerUnlock = unlockStamp(deps.account.unlocked);
   if (!ownerUnlock || ownerUnlock.keyId !== deps.expectedKeyId) return;
   let origin: string;
   try { origin = trustedLiveOrigin(deps.origin); } catch { return; }
@@ -84,7 +85,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   const status = doc.createElement('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   status.textContent = 'Links expire in 24 hours. A View or Edit link can be copied only in this owner session.';
   const active = () => !detached && deps.enabled() && !life.signal.aborted && !deps.signal.aborted &&
-    deps.account.unlocked === ownerUnlock;
+    unlockStamp(deps.account.unlocked) === ownerUnlock;
   const remember = (next: LiveIdentity) => { identity = { ...next }; refreshChoices(); };
   function refreshChoices() {
     if (!page) return;
@@ -106,7 +107,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
   const button = (label: string, action: (opener: HTMLButtonElement) => Promise<void>) => {
     const b = doc.createElement('button'); b.type = 'button'; b.textContent = label;
     b.addEventListener('click', () => {
-      if (busy || b.disabled || !active() || deps.account.use() !== ownerUnlock) return;
+      if (busy || b.disabled || !active() || unlockStamp(deps.account.use()) !== ownerUnlock) return;
       busy = true; refresh();
       void action(b).catch(() => tell('Could not confirm this owner action. Review the current saved state before trying again.'))
         .finally(() => { busy = false; refresh(); });
@@ -336,7 +337,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     deps.signal.removeEventListener('abort', detach); unsubscribe(); panel.replaceChildren(); panel.remove();
   };
   const unsubscribe = deps.account.onChange(state => {
-    if (state.kind !== 'unlocked' || deps.account.unlocked !== ownerUnlock) detach();
+    if (state.kind !== 'unlocked' || unlockStamp(deps.account.unlocked) !== ownerUnlock) detach();
   });
   deps.signal.addEventListener('abort', detach, { once: true });
   if (!active()) { detach(); return; }
@@ -351,11 +352,11 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
 export function createLiveOwnerPickerAction(deps: Omit<LiveOwnerControlsDeps, 'originalId' | 'expectedKeyId' | 'initialIdentity' | 'initialCopies' | 'returnFocus'>): NonNullable<AccountDocumentsDeps['liveShare']> & { detach: () => void } {
   let panel: ReturnType<typeof mountLiveOwnerControls>, detached = false;
   let pending: AbortController | undefined;
-  let unlocked = deps.account.unlocked;
+  let unlocked = unlockStamp(deps.account.unlocked);
   const enabled = () => !detached && deps.enabled() && !deps.signal.aborted && !!deps.account.unlocked;
   const clear = () => { pending?.abort(); pending = undefined; panel?.detach(); panel = undefined; };
   const unsubscribe = deps.account.onChange(state => {
-    const current = deps.account.unlocked;
+    const current = unlockStamp(deps.account.unlocked);
     if (state.kind !== 'unlocked' || current !== unlocked) { clear(); unlocked = current; }
   });
   const detach = () => {
@@ -369,9 +370,9 @@ export function createLiveOwnerPickerAction(deps: Omit<LiveOwnerControlsDeps, 'o
     async manage(selection, returnFocus) {
       if (!enabled() || deps.account.unlocked?.keyId !== selection.keyId) return false;
       clear();
-      const request = new AbortController(), capturedUnlock = deps.account.unlocked;
+      const request = new AbortController(), capturedUnlock = unlockStamp(deps.account.unlocked);
       pending = request;
-      const active = () => enabled() && pending === request && !request.signal.aborted && deps.account.unlocked === capturedUnlock;
+      const active = () => enabled() && pending === request && !request.signal.aborted && unlockStamp(deps.account.unlocked) === capturedUnlock;
       try {
         const copies = await listOwnedLiveCopies(deps.account, selection.id, undefined, request.signal, active);
         if (!active()) return false;
