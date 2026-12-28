@@ -117,13 +117,14 @@ export async function openSelectedOwnerLiveHost(account: LiveOwnerAccount, descr
   const store = createOwnerLiveStore(account, selected.identity, selected, () => options.enabled() && !options.signal.aborted);
   // Preserve the local document after lock, but immediately end remote
   // authorization. Opening itself remains fenced throughout awaited operations.
-  let mounted = false, session: ReturnType<typeof createLiveDocumentSession> | undefined;
-  const changed = () => { if (account.unlocked !== unlocked) session?.endAccess(); };
+  let mounted = false;
+  const holder: { session?: ReturnType<typeof createLiveDocumentSession> } = {};
+  const changed = () => { if (account.unlocked !== unlocked) holder.session?.endAccess(); };
   const unsubscribe = account.onChange(changed);
   const result = await mountStore(store, { ...options, requestedMode: selected.mode, enabled: () => options.enabled() && (mounted || opening()),
     onDetach: () => { unsubscribe(); options.onDetach?.(); } });
   if (result.kind !== 'mounted') { unsubscribe(); return result; }
   if (!opening()) { result.detach(); return { kind: 'denied' }; }
-  mounted = true; session = result.session; changed();
+  mounted = true; holder.session = result.session; changed();
   return result;
 }

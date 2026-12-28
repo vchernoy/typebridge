@@ -39,14 +39,14 @@ const clientBundle = await rolldown({
     name: 'client-entry',
     resolveId(id) { if (id === 'live-client-test-entry') return '\0live-client-test-entry'; },
     load(id) {
-      if (id === '\0live-client-test-entry') return `export { createRecipientLiveStore } from ${JSON.stringify(resolve('src/account/live-share-transport.ts'))}; export { liveShareHref, consumeLiveLink } from ${JSON.stringify(resolve('src/account/live-share-link.ts'))};`;
+      if (id === '\0live-client-test-entry') return `export { createRecipientLiveStore } from ${JSON.stringify(resolve('src/account/live-share-transport.ts'))}; export { liveShareHref, consumeLiveLink } from ${JSON.stringify(resolve('src/account/live-share-link.ts'))}; export { createOwnerLiveStore } from ${JSON.stringify(resolve('src/account/live-share-owner.ts'))}; export { AccountClient } from ${JSON.stringify(resolve('src/account/client.ts'))};`;
     },
   }],
 });
 const { output: clientOutput } = await clientBundle.generate({ format: 'esm' });
 await clientBundle.close();
 assert.equal(clientOutput.length, 1);
-const { createRecipientLiveStore, liveShareHref, consumeLiveLink } = await import('data:text/javascript;base64,' + Buffer.from(clientOutput[0].code).toString('base64'));
+const { createRecipientLiveStore, liveShareHref, consumeLiveLink, createOwnerLiveStore, AccountClient } = await import('data:text/javascript;base64,' + Buffer.from(clientOutput[0].code).toString('base64'));
 
 const issuer = 'https://typebridge.test';
 const origin = 'https://editor.typebridge.test';
@@ -253,7 +253,33 @@ try {
   eq(clientSaved.kind,'saved');
   eq((await clientB.commit(clientHead,{...clientInitial,text:'stale'},clientSignal())).kind,'conflict');
   eq((await clientB.read(clientSignal())).snapshot.content,clientEdited);
-  await dispatch('/live/'+clientDoc+'/revoke','POST',owner,head(clientSaved.identity));
+  // Selected owner transport uses the independently unlocked account, never
+  // the guest capability. Wrong original/revision and View commits fail.
+  const masterKey=await globalThis.crypto.subtle.importKey('raw',master,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const unlocked={masterKey,keyId};
+  const accountClient=new AccountClient(api,async()=>owner.slice(7),async(input,init)=>{
+    const request=new globalThis.Request(input,init);
+    return mf.dispatchFetch(request.url,{...init,headers:{...Object.fromEntries(request.headers),Origin:origin}});
+  });
+  const account={client:accountClient,unlocked,use:()=>unlocked,onChange:()=>()=>{}};
+  const selected={identity:clientSaved.identity,originalId,keyId,mode:'view'};
+  const boundView=createOwnerLiveStore(account,selected.identity,selected);
+  eq((await boundView.read(clientSignal())).snapshot.content,clientEdited);
+  eq((await boundView.commit(selected.identity,clientEdited,clientSignal())).kind,'denied');
+  const wrong={...selected,originalId:id()};
+  eq((await createOwnerLiveStore(account,wrong.identity,wrong).read(clientSignal())).kind,'denied');
+  const divergent={...selected,identity:{...selected.identity,commitId:id()}};
+  eq((await createOwnerLiveStore(account,divergent.identity,divergent).read(clientSignal())).kind,'denied');
+  const edit={...selected,mode:'edit'}, boundEdit=createOwnerLiveStore(account,edit.identity,edit);
+  eq((await boundEdit.read(clientSignal())).snapshot.content,clientEdited);
+  const ownerEdited={...clientEdited,text:'owner authenticated edit'};
+  const ownerSaved=await boundEdit.commit(edit.identity,ownerEdited,clientSignal());
+  eq(ownerSaved.kind,'saved');
+  eq((await clientB.read(clientSignal())).snapshot.content,ownerEdited);
+  eq((await dispatch('/account/docs/'+originalId,'GET',owner)).revision,savedOriginal.revision);
+  await dispatch('/live/'+clientDoc+'/revoke','POST',owner,head(ownerSaved.identity));
+  eq((await boundView.read(clientSignal())).kind,'denied');
+  boundView.dispose(); boundEdit.dispose();
   eq((await clientA.read(clientSignal())).kind,'denied');
   eq((await clientB.read(clientSignal())).kind,'denied');
   // Actual owner-only discovery and deterministic pagination. The existing
