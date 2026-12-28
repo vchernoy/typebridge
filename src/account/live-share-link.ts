@@ -6,11 +6,12 @@
  * handoff is a host decision. Browser history before the app boots/clipboard or
  * previously downloaded data are outside the app's erasure guarantees. */
 import { fromBase64Url, toBase64Url } from './keys';
+import { LIVE_EDITOR_PATH, scrubLiveRoute } from '../live-route-scrub';
 
 const ID = /^[a-f0-9]{32}$/;
 const SECRET = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/; // canonical 32-byte base64url
 const EPOCH = /^[1-9][0-9]{0,3}$/;
-const EDITOR_PATH = /^\/(?:[A-Za-z0-9_-]+\/)*editor\.html$/;
+
 
 export interface LiveLinkIdentity { id: string; generation: string; epoch: number }
 
@@ -37,21 +38,15 @@ type HistoryReplace = Pick<History, 'replaceState'>;
 export type LiveLinkRoute = { kind: 'ordinary' } | { kind: 'invalid' | 'missing' | 'scrub_failed' } | { kind: 'live'; capability: LiveLinkCapability };
 
 export function consumeLiveLink(location: LocationParts, history: HistoryReplace): LiveLinkRoute {
-  const { pathname, search, hash } = location;
-  const marked = new URLSearchParams(search).has('live');
-  if (!marked && !hash.startsWith('#live=')) return { kind: 'ordinary' };
-  // Refuse ordinary fallback after a live attempt. The sanitized marker survives
-  // reload without either secret, so a reload is an explicit missing-link view.
-  const validPath = EDITOR_PATH.test(pathname);
-  try { history.replaceState(null, '', (validPath ? pathname : '/editor.html') + '?live=1'); }
-  catch { return { kind: 'scrub_failed' }; }
-  return parseScrubbedLiveLink({ pathname, search, hash });
+  const result = scrubLiveRoute(location, history);
+  if (result.kind !== 'scrubbed') return { kind: result.kind };
+  return parseScrubbedLiveLink(result.captured);
 }
 
 /** Pure parse of captured parts. Caller must first verify the real address
  * was scrubbed. Never call on a live Location before history replacement. */
 export function parseScrubbedLiveLink({ pathname, search, hash }: LocationParts): LiveLinkRoute {
-  if (!EDITOR_PATH.test(pathname) || search !== '?live=1') return { kind: 'invalid' };
+  if (!LIVE_EDITOR_PATH.test(pathname) || search !== '?live=1') return { kind: 'invalid' };
   if (!hash) return { kind: 'missing' };
   const tuple = /^#live=1\.([a-f0-9]{32})\.([a-f0-9]{32})\.([1-9][0-9]{0,3})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/.exec(hash);
   if (!tuple || !EPOCH.test(tuple[3]!) || Number(tuple[3]) > 4096 || !SECRET.test(tuple[4]!) || !SECRET.test(tuple[5]!)) return { kind: 'invalid' };
@@ -60,7 +55,7 @@ export function parseScrubbedLiveLink({ pathname, search, hash }: LocationParts)
 
 /** Explicit owner's Share action. Path is a trusted app editor path, not user data. */
 export async function liveShareHref(editorPath: string, identity: LiveLinkIdentity, token: string, key: CryptoKey): Promise<string> {
-  if (!EDITOR_PATH.test(editorPath)) throw new Error('Invalid live editor path');
+  if (!LIVE_EDITOR_PATH.test(editorPath)) throw new Error('Invalid live editor path');
   const encodedKey = toBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', key)));
   // Reuse strict validation; no secret in any thrown error.
   const checked = new LiveLinkCapability(identity, token, encodedKey);

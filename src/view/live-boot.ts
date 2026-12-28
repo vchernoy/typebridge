@@ -4,17 +4,15 @@
  * capability is retained, no account import, no fetch. Future enabled boot
  * must replace this early disabled gate with a reviewed one-shot capability
  * handoff rather than reading secrets from storage or the scrubbed URL. */
+import { isAttemptedLive, isScrubbedLive, LIVE_EDITOR_PATH, scrubLiveRoute, type LiveLocationParts } from '../live-route-scrub';
+
 export type DisabledLiveBoot = 'disabled' | 'missing' | 'invalid' | 'scrub_failed';
 
-export interface EntryLocation {
-  pathname: string;
-  search: string;
-  hash: string;
-}
+export type EntryLocation = LiveLocationParts;
 
 function attemptedLive(location: EntryLocation, early: string | undefined): boolean {
   return early === 'disabled' || early === 'missing' || early === 'invalid' || early === 'scrub_failed'
-    || new URLSearchParams(location.search).has('live') || location.hash.startsWith('#live=');
+    || isAttemptedLive(location);
 }
 
 /** Ensure the live-only referrer policy even when the first inline script was
@@ -27,14 +25,16 @@ export function setLiveNoReferrer(doc: Pick<Document, 'head' | 'createElement'>)
 }
 
 export function disabledLiveBoot(location: EntryLocation, early: string | undefined, history: Pick<History, 'replaceState'>): DisabledLiveBoot | undefined {
-  // Never trust an arbitrary dataset value as permission to open a document.
-  if (early === 'disabled' || early === 'missing' || early === 'invalid' || early === 'scrub_failed') return early;
-  const { pathname, search, hash } = location;
-  if (!new URLSearchParams(search).has('live') && !hash.startsWith('#live=')) return undefined;
-  const validPath = /^\/(?:[A-Za-z0-9_-]+\/)*editor\.html$/.test(pathname);
-  try { history.replaceState(null, '', (validPath ? pathname : '/editor.html') + '?live=1'); }
-  catch { return 'scrub_failed'; }
-  return !validPath || search !== '?live=1' ? 'invalid' : hash ? 'disabled' : 'missing';
+  // A prior failed scrub is terminal. For a previously verified early marker,
+  // require the actual address still be sanitized; never fall back to ordinary.
+  if (early === 'scrub_failed') return early;
+  const earlyMarked = early === 'disabled' || early === 'missing' || early === 'invalid';
+  if (earlyMarked && isScrubbedLive(location)) return early;
+  const result = scrubLiveRoute(location, history);
+  if (result.kind === 'ordinary') return earlyMarked ? 'scrub_failed' : undefined;
+  if (result.kind === 'scrub_failed') return 'scrub_failed';
+  const { pathname, search, hash } = result.captured;
+  return !LIVE_EDITOR_PATH.test(pathname) || search !== '?live=1' ? 'invalid' : hash ? 'disabled' : 'missing';
 }
 
 const messages: Record<DisabledLiveBoot, string> = {

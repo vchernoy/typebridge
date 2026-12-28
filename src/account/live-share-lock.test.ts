@@ -1,3 +1,4 @@
+import { liveTestLocation } from './live-share-test-location';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Account, IDLE_LOCK_MS } from './account';
 import type { SignInProvider } from './sign-in';
@@ -187,7 +188,8 @@ describe('live owner account idle lock and actual network dispatch fencing', () 
     f.account.lock();
     f.armed.release.resolve();
     expect(await saving).toEqual({ kind: 'unavailable' });
-    const route = consumeLiveLink(new URL(f.made.href, TEST_ORIGIN), { replaceState: () => undefined });
+    const { location, history } = liveTestLocation(f.made.href, TEST_ORIGIN);
+    const route = consumeLiveLink(location, history);
     if (route.kind !== 'live') throw new Error('Fixture link failed');
     const guest = await createRecipientLiveStore(TEST_ORIGIN, route.capability, f.server.fetch);
     expect(await guest.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { content: edited, identity: { revision: 2 } } });

@@ -223,3 +223,10 @@ expired, mismatched, malformed and failed-scrub links and cancelled/disabled
 preflight cannot mount. This is not an executed real browser entry or deployed
 route; authenticated owner discovery and cross-window owner launch, official
 browser acceptance and production security/operational gates remain pending.
+
+Both the standalone recipient adapter and the disabled module fallback use
+the same lightweight scrub helper and verify the live Location after
+replaceState. A no-op or mismatched replacement with a surviving secret
+is scrub_failed; an old early-success marker cannot bypass this check.
+Direct adapter fetches are also gated on the address remaining sanitized.
+Tests model a mutable Location rather than treating a spy invocation as proof.

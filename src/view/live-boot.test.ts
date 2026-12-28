@@ -8,14 +8,15 @@ const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), match
 const secretLink = '#live=1.' + 'a'.repeat(32) + '.' + 'b'.repeat(32) + '.1.' + 'c'.repeat(42) + 'A.' + 'd'.repeat(42) + 'A';
 const base = 'https://typebridge.net';
 
-function actualHead(path: string, deny = false, runHead = true, runPalette = runHead) {
-  let location = new URL(path, base);
+function actualHead(path: string, deny: boolean | 'noop' = false, runHead = true, runPalette = runHead) {
+  const location = new URL(path, base);
   const root = { dataset: {} as Record<string, string> };
   const status = { textContent: 'Live Share is not available yet.' }, close = { hidden: false };
   const policy: Record<string, string>[] = [], storage = vi.fn(() => null);
   const replaceState = vi.fn((_state: unknown, _unused: string, path: string) => {
+    if (deny === 'noop') return;
     if (deny) throw new Error('blocked');
-    location = new URL(path, base);
+    location.href = new URL(path, base).href;
   });
   const history = { replaceState };
   const window = { get location() { return location; }, history };
@@ -75,6 +76,13 @@ describe('disabled Live Share actual editor entry and early fragment gate', () =
     expect(f.ordinary).not.toHaveBeenCalled();
     expect(f.root.dataset).toEqual({ liveBoot: 'disabled' });
     expect(f.policy).toEqual([{ name: 'referrer', content: 'no-referrer' }]);
+  });
+
+  it.each([true, 'noop'] as const)('module fallback verifies actual history replacement (%s)', async deny => {
+    const f = actualHead('/editor.html?live=1' + secretLink, deny, false, false);
+    expect(await f.boot()).toBe('scrub_failed');
+    expect(f.location.hash).toBe(secretLink);
+    expect(f.ordinary).not.toHaveBeenCalled(); expect(f.close.hidden).toBe(true);
   });
 
   it('if only the early inline script is blocked the palette still does not read storage and fallback sets no-referrer', async () => {

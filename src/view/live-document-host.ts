@@ -3,6 +3,7 @@
  * correct fresh View/writable host only *after* a validated encrypted read.
  * No production entry point imports this yet; browser boot, renderer, ownership
  * and recovery UI still need explicit integration/acceptance. */
+import { isScrubbedLive } from '../live-route-scrub';
 import { consumeLiveLink, type LiveLinkIdentity } from '../account/live-share-link';
 import { createRecipientLiveStore } from '../account/live-share-transport';
 import { createOwnerLiveStore, type LiveOwnerAccount } from '../account/live-share-owner';
@@ -77,12 +78,20 @@ export async function openRecipientLiveHost(options: HostOptions & {
   history: Pick<History, 'replaceState'>;
   fetchImpl?: typeof fetch;
 }): Promise<LiveHostResult> {
+  const origin = options.location.origin;
   const route = consumeLiveLink(options.location, options.history);
   if (route.kind !== 'live') return { kind: route.kind };
   if (!options.enabled() || options.signal.aborted) return { kind: 'disabled' };
   try {
-    const store = await createRecipientLiveStore(options.location.origin, route.capability, options.fetchImpl);
-    return mountStore(store, options);
+    if (options.location.origin !== origin) return { kind: 'scrub_failed' };
+    const path = options.location.pathname;
+    const active = () => options.enabled() && !options.signal.aborted && options.location.origin === origin &&
+      options.location.pathname === path && isScrubbedLive(options.location);
+    const store = await createRecipientLiveStore(origin, route.capability, (url, init) => {
+      if (!active()) return Promise.reject(new Error('Live request cancelled'));
+      return (options.fetchImpl ?? fetch)(url, init);
+    });
+    return mountStore(store, { ...options, enabled: active });
   } catch { return { kind: 'unavailable' }; }
 }
 

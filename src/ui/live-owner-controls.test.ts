@@ -1,3 +1,4 @@
+import { liveTestLocation } from '../account/live-share-test-location';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountTestServer, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
 import { LiveShareStore } from '../../server/src/live-share-store';
@@ -110,7 +111,8 @@ async function fixture() {
   const mutationCount = () => requests.filter(r => r.method !== 'GET').length;
   const original = () => openStoredDocument(account.client, account.unlocked!, originalId);
   const guest = async (href: string) => {
-    const route = consumeLiveLink(new URL(href), { replaceState: () => undefined });
+    const { location, history } = liveTestLocation(href, undefined);
+    const route = consumeLiveLink(location, history);
     if (route.kind !== 'live') throw new Error('Expected valid live link');
     return createRecipientLiveStore(TEST_ORIGIN, route.capability, server.fetch);
   };

@@ -1,3 +1,4 @@
+import { liveTestLocation } from '../account/live-share-test-location';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '../editor/editor';
 import type { StoredDraft } from '../editor/indexeddb';
@@ -728,15 +729,16 @@ describe('disabled actual shared-host mounting seam', () => {
       mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, ownerLife.signal, autoPublish); editor = mounted.fixture; return mounted.host; } });
     expect(own.kind).toBe('mounted');
     if (own.kind !== 'mounted') throw new Error('Owner did not mount');
-    const viewScrub = vi.fn(), editScrub = vi.fn();
+    const viewLocation = liveTestLocation(made.href, origin), editLocation = liveTestLocation(made.href, origin);
+    const viewScrub = vi.fn(viewLocation.history.replaceState), editScrub = vi.fn(editLocation.history.replaceState);
     const view = await openRecipientLiveHost({ enabled: () => true, requestedMode: 'view', signal: viewLife.signal,
-      location: new URL(made.href, origin), history: { replaceState: viewScrub }, fetchImpl: async (url, init) => {
-        expect(viewScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1'); return server.fetch(url, init);
+      location: viewLocation.location, history: { replaceState: viewScrub }, fetchImpl: async (url, init) => {
+        expect(viewScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1'); expect(viewLocation.location.hash).toBe(''); return server.fetch(url, init);
       },
       mountOrdinary: async seed => { const mounted = await mountThroughMainBoot(seed, viewLife.signal, autoPublish); rendered = mounted.fixture; return mounted.host; } });
     const anon = await openRecipientLiveHost({ enabled: () => true, requestedMode: 'edit', signal: editLife.signal,
-      location: new URL(made.href, origin), history: { replaceState: editScrub }, fetchImpl: async (url, init) => {
-        expect(editScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1');
+      location: editLocation.location, history: { replaceState: editScrub }, fetchImpl: async (url, init) => {
+        expect(editScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1'); expect(editLocation.location.hash).toBe('');
         const response = await server.fetch(url, init);
         if (init?.method === 'PUT') {
           guestPuts++; expect(response.status).toBe(200);
@@ -835,10 +837,10 @@ describe('disabled actual shared-host mounting seam', () => {
     await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
     const made = await createOwnedLiveShare(owner, await readConfirmedOriginal(owner, originalId), '/editor.html', 'view', now + 60_000);
     if (made.kind !== 'shared') throw new Error('Create did not succeed');
-    const life = new AbortController(), history = { replaceState: vi.fn() };
+    const life = new AbortController();
     let mounted!: ReturnType<typeof setup>;
-    const options = { enabled: () => true, requestedMode: 'edit' as const, signal: life.signal, history,
-      location: new URL(made.href, origin), fetchImpl: server.fetch };
+    const options = { enabled: () => true, requestedMode: 'edit' as const, signal: life.signal,
+      ...liveTestLocation(made.href, origin), fetchImpl: server.fetch };
     const view = await openRecipientLiveHost({ ...options, mountOrdinary: async seed => {
       expect(seed.mode).toBe('view');
       mounted = setup(seed.mode, seed.snapshot, seed.draft.id); return mounted.host;
@@ -851,7 +853,7 @@ describe('disabled actual shared-host mounting seam', () => {
 
     const conflicting = setup('edit');
     conflicting.type('existing unsaved ordinary document');
-    const wrong = await openRecipientLiveHost({ ...options, signal: new AbortController().signal,
+    const wrong = await openRecipientLiveHost({ ...options, ...liveTestLocation(made.href, origin), signal: new AbortController().signal,
       mountOrdinary: async () => conflicting.host });
     expect(wrong).toEqual({ kind: 'editor_conflict' });
     expect(conflicting.field.value).toBe('existing unsaved ordinary document');
@@ -860,16 +862,17 @@ describe('disabled actual shared-host mounting seam', () => {
 
   it('ordinary/invalid/disabled boot never fetches or mounts a writable ordinary host', async () => {
     const origin = 'https://typebridge.net', fetchImpl = vi.fn(), mountOrdinary = vi.fn();
-    const history = { replaceState: vi.fn() }, life = new AbortController();
-    const options = { requestedMode: 'edit' as const, enabled: () => false, signal: life.signal, history, fetchImpl, mountOrdinary };
-    expect(await openRecipientLiveHost({ ...options, location: new URL('/editor.html', origin) })).toEqual({ kind: 'ordinary' });
-    expect(await openRecipientLiveHost({ ...options, location: new URL('/editor.html?live=1#live=bad', origin) })).toEqual({ kind: 'invalid' });
-    expect(await openRecipientLiveHost({ ...options, location: new URL('/editor.html?live=1', origin) })).toEqual({ kind: 'missing' });
+    const life = new AbortController();
+    const options = { requestedMode: 'edit' as const, enabled: () => false, signal: life.signal, fetchImpl, mountOrdinary };
+    expect(await openRecipientLiveHost({ ...options, ...liveTestLocation('/editor.html', origin) })).toEqual({ kind: 'ordinary' });
+    expect(await openRecipientLiveHost({ ...options, ...liveTestLocation('/editor.html?live=1#live=bad', origin) })).toEqual({ kind: 'invalid' });
+    expect(await openRecipientLiveHost({ ...options, ...liveTestLocation('/editor.html?live=1', origin) })).toEqual({ kind: 'missing' });
     const key = await generateKey();
     const { liveShareHref, newLiveToken } = await import('../account/live-share-link');
     const valid = await liveShareHref('/editor.html', initial.identity, newLiveToken(), key);
-    expect(await openRecipientLiveHost({ ...options, location: new URL(valid, origin) })).toEqual({ kind: 'disabled' });
+    expect(await openRecipientLiveHost({ ...options, ...liveTestLocation(valid, origin) })).toEqual({ kind: 'disabled' });
     expect(await openRecipientLiveHost({ ...options, enabled: () => true, location: new URL(valid, origin), history: { replaceState: () => { throw new Error('blocked'); } } })).toEqual({ kind: 'scrub_failed' });
+    expect(await openRecipientLiveHost({ ...options, enabled: () => true, location: new URL(valid, origin), history: { replaceState: vi.fn() } })).toEqual({ kind: 'scrub_failed' });
     expect(fetchImpl).not.toHaveBeenCalled(); expect(mountOrdinary).not.toHaveBeenCalled();
   });
 });

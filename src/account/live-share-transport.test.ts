@@ -11,6 +11,8 @@ import type { LiveIdentity } from './live-share-protocol';
 import { readConfirmedOriginal, readOwnedLiveRevision, saveReviewedLiveRevisionBack } from './live-share-document';
 import { createOwnedLiveShare, createOwnerLiveStore, revokeOwnedLiveShare, reissueOwnedLiveShare } from './live-share-owner';
 
+import { liveTestLocation } from './live-share-test-location';
+
 const NOW = 1_700_000_000_000;
 const initial = { title: 'Document', text: 'secret original 👋', format: 'markdown' } as const;
 const edited = { ...initial, text: 'secret remote edit' };
@@ -39,8 +41,8 @@ async function fixture(role: 'view' | 'edit' = 'edit') {
 }
 
 function consume(href: string) {
-  const url = new URL(href, TEST_ORIGIN), replaced = vi.fn();
-  const result = consumeLiveLink(url, { replaceState: replaced });
+  const { location, history } = liveTestLocation(href, TEST_ORIGIN), replaced = vi.fn(history.replaceState);
+  const result = consumeLiveLink(location, { replaceState: replaced });
   expect(result.kind).toBe('live');
   if (result.kind !== 'live') throw new Error('Unexpected route');
   expect(replaced).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1');
@@ -64,12 +66,13 @@ describe('strict live link fragment lifecycle', () => {
   it('malformed, wrong route, duplicate query or failed scrub exposes no capability', async () => {
     const f = await fixture();
     for (const href of [f.href + '.garbage', f.href.replace('?live=1', '?live=1&live=1'), f.href.replace('/editor.html', '/other'), f.href.replace('?live=1', ''), f.href.replace(f.key, f.key.slice(0, -1) + 'B')]) {
-      const replaceState = vi.fn();
-      const result = consumeLiveLink(new URL(href, TEST_ORIGIN), { replaceState });
+      const { location, history } = liveTestLocation(href, TEST_ORIGIN), replaceState = vi.fn(history.replaceState);
+      const result = consumeLiveLink(location, { replaceState });
       expect(result).toEqual({ kind: 'invalid' });
       expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1');
     }
     expect(consumeLiveLink(new URL(f.href, TEST_ORIGIN), { replaceState: () => { throw new Error('blocked'); } })).toEqual({ kind: 'scrub_failed' });
+    expect(consumeLiveLink(new URL(f.href, TEST_ORIGIN), { replaceState: vi.fn() })).toEqual({ kind: 'scrub_failed' });
     expect(() => trustedLiveOrigin('https://trusted.test/evil')).toThrow();
     expect(() => trustedLiveOrigin('http://remote.test')).toThrow();
   });
