@@ -102,7 +102,6 @@ export function setupMarkdownView(deps: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stop = (): void => {
     generation++; clearTimeout(timer); stopDiagnostics(); renderer?.cancel();
-    acceptedSource = undefined;
     attachment?.destroy(); attachment = undefined; live?.destroy(); live = undefined;
     pendingHost?.remove(); pendingHost = undefined;
     if (visibleStage) {
