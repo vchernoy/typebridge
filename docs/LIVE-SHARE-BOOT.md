@@ -140,3 +140,48 @@ manual publication, a Rendered window receiving both edits, exact title,
 lost-response reconciliation and revoke recovery. Real browsers, production
 rollout and rate budgets remain gated. The shipped entry still has no active
 Live Share launch or owner controls.
+
+
+## Disabled owner management controls
+
+An optional owner action is now available to the existing account-document
+picker **only if an explicit local caller supplies it**; default production
+picker behavior is unchanged. It carries the selected saved account document
+ID and listed account key ID into owner controls, which recheck the unlocked
+account and immutable original binding. Stale restored account picker rows
+do not offer the action. The panel creates a separate encrypted working copy
+with a View or Edit capability and a 24-hour expiry. Only an explicit Copy
+button, after a fresh authenticated check of generation, epoch, role and
+grant, passes the full href to the clipboard; it is never rendered as a
+DOM value, logged or stored. Closing/locking loses the copyable capability.
+A transient picker map remembers only verified or attempted non-secret share
+identity while the same account remains unlocked. An owner listing/discovery
+API remains a production requirement so shares (including unknown create
+outcomes after lock/reload) can be managed later.
+
+Revoke all and reissue are explicit confirmed operations. The existing Worker
+requires a closed or expired epoch for reissue; the active-link replacement
+flow therefore revokes first and only after confirmed revocation reissues a
+fresh token/key. A lost revocation response stops the flow, while a failed
+second step clearly says the previous link was revoked and no new link was
+confirmed. Both operations rely on the existing atomic full-head CAS.
+
+Owner history uses the same ordinary History dialog, bounded text-only diff
+and Open-as-new recovery content as local documents. Encrypted metadata is
+not misrepresented as plaintext size; no in-place restore or shared history
+deletion is exposed. The account lock closes and clears decrypted dialogs.
+Save Back shows the exact reviewed published shared revision and original
+revision with the ordinary diff (bounded previews for oversized text).
+Changes during confirmation cause atomic rejection; a lost acknowledgement
+requires reread, and an already-matching original causes no duplicate write.
+No unpublished local or guest edits automatically write the original.
+Opening a fresh owner Edit/View window is an optional explicitly injected
+launcher hook; the deployed account picker/route and cross-window account
+handoff are not enabled.
+
+Synthetic DOM tests click the existing optional account picker, View/Edit
+creation/copy and rotation, actual shared History dialog, recovery, explicit
+Save Back, revoke, unknown responses and account-lock/stale confirmations
+through real Account and Worker handlers. No real-browser or production
+authorization claim. Recipient capability handoff and explicit local mirror
+consent remain a separate next slice.

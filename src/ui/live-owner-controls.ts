@@ -1,0 +1,321 @@
+/** Disabled owner-only Live Share management panel. The caller must be an
+ * explicitly enabled administrative/editor surface with an authenticated owner
+ * and a selected *saved account* original. No production code installs it.
+ * A generated href exists only in this closure and is passed directly to the
+ * clipboard on an explicit Copy action after revalidating the active grant. */
+import { AccountError, LiveSaveBackAcknowledgementError } from '../account/client';
+import { trustedLiveOrigin } from '../account/live-share-transport';
+import { createOwnedLiveShare, reissueOwnedLiveShare, revokeOwnedLiveShare, type LiveOwnerAccount, type LiveOwnerResult } from '../account/live-share-owner';
+import { listOwnedLiveHistory, readOwnedLiveHistoryVersion, readConfirmedOriginal, readOwnedLiveRevision, saveReviewedLiveRevisionBack, LiveSaveBackError, type ReviewedLiveRevision } from '../account/live-share-document';
+import { liveRecord, parseLiveIdentity, sameLiveIdentity, type LiveIdentity } from '../account/live-share-protocol';
+import { recoveryVersionContent } from '../editor/version-policy';
+import type { StoredVersion, VersionInfo } from '../editor/versions';
+import type { LiveMode } from '../view/live-document-session';
+import { askConfirmChoice, type ConfirmChoiceOptions } from './confirm-dialog';
+import { documentVersionComparison, showOwnedLiveHistoryComparison } from './history-dialog';
+import type { AccountDocumentsDeps } from './account-documents';
+
+type OwnerGrant = { identity: LiveIdentity; href: string; role: LiveMode };
+type Inspected = { reviewed: ReviewedLiveRevision; role: LiveMode | null };
+type RecoveryContent = ReturnType<typeof recoveryVersionContent>;
+
+export interface LiveOwnerControlsDeps {
+  document: Document;
+  container: Element;
+  account: LiveOwnerAccount;
+  /** Explicitly chosen existing private account document, never a local draft ID. */
+  originalId: string;
+  /** Account identity captured alongside the explicitly selected original. */
+  expectedKeyId: string;
+  /** Optional transient owner-picker continuity, never receives a capability. */
+  rememberIdentity?: (identity: LiveIdentity) => void;
+  returnFocus?: HTMLElement;
+  initialIdentity?: LiveIdentity;
+  origin: string;
+  enabled: () => boolean;
+  signal: AbortSignal;
+  now?: () => number;
+  /** Actual ordinary Open-as-new path; no shared/original overwrite. */
+  recover: (content: RecoveryContent, signal: AbortSignal) => Promise<boolean>;
+  /** Fresh independent owner host, never an existing ordinary editor replacement. */
+  openOwner?: (identity: LiveIdentity, mode: LiveMode, signal: AbortSignal) => Promise<boolean>;
+  confirm?: (options: ConfirmChoiceOptions) => Promise<boolean>;
+  history?: typeof showOwnedLiveHistoryComparison;
+  clipboard?: (value: string) => Promise<void>;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const originalIdValid = (id: string) => /^[A-Za-z0-9_-]{1,64}$/.test(id);
+
+/** The only state returned is the panel and a teardown capability, no secret
+ * or account metadata. Tests can use the same buttons with synthetic DOM. */
+export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: () => void } | undefined {
+  if (!deps.enabled() || deps.signal.aborted || !originalIdValid(deps.originalId)) return;
+  const ownerUnlock = deps.account.unlocked;
+  if (!ownerUnlock || ownerUnlock.keyId !== deps.expectedKeyId) return;
+  let origin: string;
+  try { origin = trustedLiveOrigin(deps.origin); } catch { return; }
+  let identity = deps.initialIdentity && parseLiveIdentity(deps.initialIdentity);
+  if (deps.initialIdentity && !identity) return;
+  let link: OwnerGrant | undefined, detached = false, busy = false;
+  const life = new AbortController(), confirm = deps.confirm ?? askConfirmChoice, history = deps.history ?? showOwnedLiveHistoryComparison;
+  const clipboard = deps.clipboard ?? (value => navigator.clipboard.writeText(value));
+  const now = deps.now ?? Date.now;
+  const doc = deps.document;
+  const panel = doc.createElement('section'); panel.setAttribute('aria-label', 'Owner Live Share');
+  const headline = doc.createElement('h3'); headline.textContent = 'Live Share (owner)';
+  const explanation = doc.createElement('p');
+  explanation.textContent = 'Share an encrypted working copy of the selected saved account document. The original changes only if you explicitly Save Back. Creating a new link or changing permission invalidates the previous link for everyone.';
+  const roleLabel = doc.createElement('label'); roleLabel.textContent = 'Link permission ';
+  const role = doc.createElement('select');
+  for (const [value, label] of [['view', 'View only'], ['edit', 'Can edit']] as const) {
+    const option = doc.createElement('option'); option.value = value; option.textContent = label; role.append(option);
+  }
+  role.value = 'view'; roleLabel.append(role);
+  const status = doc.createElement('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  status.textContent = 'Links expire in 24 hours. A View or Edit link can be copied only in this owner session.';
+  const active = () => !detached && deps.enabled() && !life.signal.aborted && !deps.signal.aborted &&
+    deps.account.unlocked === ownerUnlock;
+  const remember = (next: LiveIdentity) => { identity = { ...next }; deps.rememberIdentity?.({ ...next }); };
+  const tell = (text: string) => { if (active()) status.textContent = text; };
+  const ensure = () => { if (!active()) throw new Error('Owner controls unavailable'); };
+  const selectedRole = (): LiveMode => role.value === 'edit' ? 'edit' : 'view';
+  const button = (label: string, action: (opener: HTMLButtonElement) => Promise<void>) => {
+    const b = doc.createElement('button'); b.type = 'button'; b.textContent = label;
+    b.addEventListener('click', () => {
+      if (busy || b.disabled || !active() || deps.account.use() !== ownerUnlock) return;
+      busy = true; refresh();
+      void action(b).catch(() => tell('Could not confirm this owner action. Review the current saved state before trying again.'))
+        .finally(() => { busy = false; refresh(); });
+    });
+    return b;
+  };
+  async function ask(opener: HTMLElement, title: string, message: string | Node, confirmLabel: string): Promise<boolean> {
+    ensure();
+    const accepted = await confirm({ title, message, confirmLabel, cancelLabel: 'Cancel', returnFocus: opener, signal: life.signal });
+    return accepted && active();
+  }
+  function knownHead(next: LiveIdentity): boolean {
+    return !identity || (next.id === identity.id && next.generation === identity.generation &&
+      next.revision >= identity.revision && next.epoch >= identity.epoch && (next.revision !== identity.revision || sameLiveIdentity(next, identity)));
+  }
+  /** Explicit owner request. Latest head must still belong to the chosen
+   * original; never follow an arbitrary returned id, rollback or generation. */
+  async function inspect(): Promise<Inspected> {
+    ensure();
+    if (!identity) throw new Error('Missing shared identity');
+    const expected = { ...identity };
+    const raw = liveRecord(await deps.account.client.liveOwnerHead(expected.id, life.signal, active));
+    ensure();
+    const head = parseLiveIdentity(raw);
+    if (!head || !knownHead(head) || raw?.originalId !== deps.originalId ||
+        typeof raw.grantPresent !== 'boolean' || (raw.role !== null && raw.role !== 'view' && raw.role !== 'edit') ||
+        (!raw.grantPresent && raw.role !== null)) throw new Error('Invalid shared head');
+    const reviewed = await readOwnedLiveRevision(deps.account, head);
+    ensure();
+    if (reviewed.originalId !== deps.originalId || reviewed.grantPresent !== raw.grantPresent || !sameLiveIdentity(reviewed.identity, head)) throw new Error('Changed shared head');
+    remember(head);
+    if (link && (link.identity.generation !== head.generation || link.identity.epoch !== head.epoch || raw.role !== link.role || !reviewed.grantPresent)) link = undefined;
+    return { reviewed, role: raw.role };
+  }
+  function shareResult(result: LiveOwnerResult, permission: LiveMode) {
+    ensure();
+    if (result.kind === 'shared') {
+      remember(result.identity); link = { identity: { ...result.identity }, href: result.href, role: permission };
+      tell(`${permission === 'edit' ? 'Edit' : 'View'} link created. Copy it only for recipients you trust. The original is unchanged.`);
+    } else if (result.kind === 'unavailable') {
+      // No capability is returned on ambiguous acceptance. Preserve only
+      // non-secret attempted identity, for explicit owner read/reissue/revoke.
+      if (result.attemptedIdentity && !identity) remember(result.attemptedIdentity);
+      link = undefined;
+      tell('Link creation or change could not be confirmed. It may have committed; check the shared state before another action.');
+    } else if (result.kind === 'conflict') tell('Saved source changed before the action. Check and review it again.');
+    else tell('Owner access unavailable. Unlock your account and reopen these controls.');
+  }
+
+  const create = button('Create link', async opener => {
+    if (identity) return;
+    const original = await readConfirmedOriginal(deps.account, deps.originalId); ensure();
+    const permission = selectedRole();
+    if (!await ask(opener, 'Create Live Share link?', `Create a separate working copy of “${original.content.title}” at saved revision ${original.revision}. Anyone with the link can ${permission === 'edit' ? 'edit' : 'view'} that copy for 24 hours. The original remains unchanged.`, 'Create link')) return;
+    shareResult(await createOwnedLiveShare(deps.account, original, '/editor.html', permission, now() + DAY_MS, life.signal), permission);
+  });
+  const check = button('Check shared state', async () => {
+    const latest = await inspect();
+    tell(`Shared revision ${latest.reviewed.identity.revision}. ${latest.role ? 'Current link: ' + (latest.role === 'edit' ? 'Edit' : 'View') : 'No active link.'}${latest.role && !link ? ' Reissue to get a new copyable link.' : ''}`);
+  });
+  const copy = button('Copy link', async () => {
+    const grant = link;
+    if (!grant) return;
+    const latest = await inspect(); ensure();
+    if (link !== grant || latest.role !== grant.role || latest.reviewed.identity.epoch !== grant.identity.epoch) {
+      tell('This link is no longer active. Reissue a fresh one.'); return;
+    }
+    const url = new URL(grant.href, origin);
+    if (url.origin !== origin || url.pathname !== '/editor.html' || url.search !== '?live=1' || !url.hash.startsWith('#live=1.')) {
+      link = undefined; tell('Link could not be verified. Reissue it.'); return;
+    }
+    // The clipboard is the only destination for the href; never a DOM value.
+    ensure(); await clipboard(url.href); ensure();
+    tell('Link copied. Anyone holding it has the selected access until expiry or revoke.');
+  });
+  const revoke = button('Revoke access for everyone', async opener => {
+    const latest = await inspect();
+    if (!latest.reviewed.grantPresent) { link = undefined; tell('There is no link to revoke.'); return; }
+    if (!await ask(opener, 'Revoke all access?', `Stop future access through the current link at shared revision ${latest.reviewed.identity.revision}. People may retain any content already downloaded. The original remains unchanged.`, 'Revoke access')) return;
+    // Never offer an old capability after an unknown mutation.
+    link = undefined;
+    const result = await revokeOwnedLiveShare(deps.account, latest.reviewed, life.signal); ensure();
+    if (result.kind === 'revoked') { remember(result.identity); tell('Link revoked for everyone. The owner retains the shared copy and history.'); }
+    else shareResult(result, selectedRole());
+  });
+  const reissue = button('Reissue / change permission', async opener => {
+    const latest = await inspect(), permission = selectedRole();
+    if (!await ask(opener, 'Replace Live Share link?', `Reissue revision ${latest.reviewed.identity.revision} with a fresh encryption key and ${permission === 'edit' ? 'Edit' : 'View'} link for 24 hours. An active link will first be revoked for everyone. If issuing the new link fails, there may be no active link. The copied content and original binding are preserved.`, 'Reissue link')) return;
+    link = undefined;
+    // The Worker deliberately permits reissue only after revoke/expiry. Do
+    // not broaden that policy; these are two explicit reviewed CAS actions.
+    let reviewed = latest.reviewed, revoked = false;
+    if (latest.role !== null) {
+      const result = await revokeOwnedLiveShare(deps.account, reviewed, life.signal); ensure();
+      if (result.kind !== 'revoked') {
+        tell('Could not confirm revocation. No new link was issued; check the shared state first.'); return;
+      }
+      revoked = true; remember(result.identity);
+      try { reviewed = await readOwnedLiveRevision(deps.account, result.identity); ensure(); }
+      catch { tell('Old link revoked. The new link was not issued; check the shared state.'); return; }
+      if (reviewed.grantPresent || reviewed.originalId !== deps.originalId) {
+        tell('Old link revoked. The shared state changed; review it before reissuing.'); return;
+      }
+    }
+    const result = await reissueOwnedLiveShare(deps.account, reviewed, '/editor.html', permission, now() + DAY_MS, life.signal); ensure();
+    if (revoked && result.kind !== 'shared') { tell('Old link revoked. New link not confirmed; check the shared state before trying again.'); return; }
+    shareResult(result, permission);
+  });
+  const historyButton = button('Shared history…', async opener => {
+    const latest = await inspect();
+    const versions = (await listOwnedLiveHistory(deps.account, latest.reviewed.identity.id)).filter(info =>
+      info.generation === latest.reviewed.identity.generation && info.revision < latest.reviewed.identity.revision);
+    ensure();
+    const infoByRevision = new Map(versions.map(info => [info.revision, info]));
+    const displayed: VersionInfo[] = versions.map(info => ({ documentId: info.id, revision: info.revision,
+      savedAt: info.savedAt, keptAt: info.keptAt, size: info.sealedBytes }));
+    const version = await history({ id: latest.reviewed.identity.id, ...latest.reviewed.content, private: false }, displayed,
+      async revision => {
+        if (!active()) return;
+        const info = infoByRevision.get(revision);
+        if (!info) return;
+        const value = await readOwnedLiveHistoryVersion(deps.account, info); ensure(); return value;
+      }, opener, life.signal);
+    if (!version || !active()) return;
+    // Only the selected exact server-backed version can be recovered.
+    const info = infoByRevision.get(version.revision);
+    if (!info || version.documentId !== info.id) throw new Error('History selection changed');
+    const verified: StoredVersion = await readOwnedLiveHistoryVersion(deps.account, info); ensure();
+    tell(await deps.recover(recoveryVersionContent(verified), life.signal) ? 'Version saved as a separate recovery document.' : 'Could not confirm the recovery copy. Shared copy and original are unchanged.');
+  });
+  const saveBack = button('Save Back to original…', async opener => {
+    const latest = await inspect();
+    const original = await readConfirmedOriginal(deps.account, deps.originalId); ensure();
+    if (original.content.title === latest.reviewed.content.title && original.content.text === latest.reviewed.content.text && original.content.format === latest.reviewed.content.format) {
+      tell(`Original already matches published shared revision ${latest.reviewed.identity.revision}. No write needed.`); return;
+    }
+    const comparison = documentVersionComparison(doc, original.content, latest.reviewed.content);
+    const message = doc.createElement('div');
+    const detail = doc.createElement('p');
+    detail.textContent = `Replace the saved original “${original.content.title}”, revision ${original.revision}, with published shared revision ${latest.reviewed.identity.revision} (“${latest.reviewed.content.title}”). Local unpublished edits are not included. Struck through is original text; underlined is shared text.`;
+    const summary = doc.createElement('p'); summary.textContent = comparison.summary;
+    const diff = doc.createElement('div'); diff.className = 'history-text'; diff.append(...comparison.nodes);
+    message.append(detail, summary, diff);
+    if (!comparison.highlighted) {
+      const warning = doc.createElement('p');
+      warning.textContent = 'These documents are too large for a full highlighted comparison. Here is the beginning of the reviewed shared revision. Cancel if you have not inspected the full document.';
+      const sharedPreview = doc.createElement('div'); sharedPreview.className = 'history-text';
+      sharedPreview.textContent = latest.reviewed.content.text.slice(0, 100_000);
+      message.append(warning, sharedPreview);
+    }
+    if (!await ask(opener, 'Save reviewed shared revision back?', message, 'Save Back')) return;
+    try {
+      const revision = await saveReviewedLiveRevisionBack(deps.account, latest.reviewed, original, life.signal); ensure();
+      tell(`Original saved as revision ${revision}. Only the reviewed shared revision was applied.`);
+    } catch (e) {
+      if (e instanceof LiveSaveBackAcknowledgementError) tell('Save Back acknowledgement unknown. The original may already be updated; reread it before any new Save Back.');
+      else if (e instanceof LiveSaveBackError || (e instanceof AccountError && e.status === 409)) tell('Shared copy or original changed. No stale revision will be retried; review both again.');
+      else tell('Could not confirm Save Back. Reread the original before trying again.');
+    }
+  });
+  const ownerEdit = button('Open owner Edit window', async () => {
+    const current = await inspect(); ensure();
+    if (deps.openOwner) tell(await deps.openOwner(current.reviewed.identity, 'edit', life.signal) ? 'Owner Edit window opened.' : 'Owner Edit window could not be opened.');
+  });
+  const ownerView = button('Open owner View window', async () => {
+    const current = await inspect(); ensure();
+    if (deps.openOwner) tell(await deps.openOwner(current.reviewed.identity, 'view', life.signal) ? 'Owner View window opened.' : 'Owner View window could not be opened.');
+  });
+  ownerEdit.hidden = ownerView.hidden = !deps.openOwner;
+  const all = [create, check, copy, revoke, reissue, historyButton, saveBack, ownerEdit, ownerView];
+  function refresh() {
+    const blocked = busy || !active();
+    for (const control of all) control.disabled = blocked;
+    create.disabled ||= !!identity;
+    check.disabled ||= !identity; copy.disabled ||= !link;
+    revoke.disabled ||= !identity; reissue.disabled ||= !identity;
+    historyButton.disabled ||= !identity; saveBack.disabled ||= !identity;
+    ownerEdit.disabled ||= !identity || !deps.openOwner; ownerView.disabled ||= !identity || !deps.openOwner;
+    role.disabled = blocked;
+    copy.textContent = link ? 'Copy ' + (link.role === 'edit' ? 'Edit' : 'View') + ' link' : 'Copy link';
+  }
+  const close = doc.createElement('button'); close.type = 'button'; close.textContent = 'Close owner controls';
+  close.addEventListener('click', () => { detach(); if (deps.returnFocus?.isConnected) deps.returnFocus.focus({ preventScroll: true }); });
+  panel.append(headline, explanation, roleLabel, status, ...all, close);
+  const detach = () => {
+    if (detached) return;
+    detached = true; link = undefined; identity = undefined; life.abort();
+    deps.signal.removeEventListener('abort', detach); unsubscribe(); panel.replaceChildren(); panel.remove();
+  };
+  const unsubscribe = deps.account.onChange(state => {
+    if (state.kind !== 'unlocked' || deps.account.unlocked !== ownerUnlock) detach();
+  });
+  deps.signal.addEventListener('abort', detach, { once: true });
+  if (!active()) { detach(); return; }
+  deps.container.append(panel); refresh();
+  return { detach };
+}
+
+
+/** Disabled injection for the existing Open from account picker. It holds only
+ * non-secret identity metadata while the same account remains unlocked.
+ * Closing the panel always loses the copyable capability; reopening can check,
+ * revoke or reissue. No persisted management index is invented here. */
+export function createLiveOwnerPickerAction(deps: Omit<LiveOwnerControlsDeps, 'originalId' | 'expectedKeyId' | 'initialIdentity' | 'rememberIdentity' | 'returnFocus'>): NonNullable<AccountDocumentsDeps['liveShare']> & { detach: () => void } {
+  const known = new Map<string, LiveIdentity>();
+  let panel: ReturnType<typeof mountLiveOwnerControls>, detached = false;
+  let unlocked = deps.account.unlocked;
+  const enabled = () => !detached && deps.enabled() && !deps.signal.aborted && !!deps.account.unlocked;
+  const unsubscribe = deps.account.onChange(state => {
+    const current = deps.account.unlocked;
+    if (state.kind !== 'unlocked' || current !== unlocked) {
+      panel?.detach(); panel = undefined; known.clear();
+      unlocked = current;
+    }
+  });
+  const detach = () => {
+    if (detached) return;
+    detached = true; panel?.detach(); panel = undefined; known.clear();
+    unsubscribe(); deps.signal.removeEventListener('abort', detach);
+  };
+  deps.signal.addEventListener('abort', detach, { once: true });
+  if (deps.signal.aborted) detach();
+  return {
+    enabled,
+    async manage(selection, returnFocus) {
+      if (!enabled() || deps.account.unlocked?.keyId !== selection.keyId) return false;
+      panel?.detach();
+      const key = selection.keyId + ':' + selection.id;
+      panel = mountLiveOwnerControls({ ...deps, originalId: selection.id, expectedKeyId: selection.keyId, returnFocus, initialIdentity: known.get(key),
+        rememberIdentity: value => { if (enabled() && deps.account.unlocked?.keyId === selection.keyId) known.set(key, value); } });
+      return !!panel;
+    },
+    detach,
+  };
+}

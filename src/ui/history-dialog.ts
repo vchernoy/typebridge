@@ -52,20 +52,39 @@ function historyNote(shown: Shown, count: number): string {
   return count ? intro : `${intro} While you edit a saved document, an older version is kept at most every 30 minutes.`;
 }
 
-function renderParts(parts: readonly DiffPart[]): Node[] {
+function renderParts(parts: readonly DiffPart[], doc: Document): Node[] {
   return parts.flatMap(({ kind, text }, index): Node[] => {
-    if (kind !== 'same') return [Object.assign(document.createElement(kind === 'old' ? 'del' : 'ins'), { textContent: text })];
+    if (kind !== 'same') return [Object.assign(doc.createElement(kind === 'old' ? 'del' : 'ins'), { textContent: text })];
     const folded = parts.length > 1 ? foldSame(text, index === 0, index === parts.length - 1) : undefined;
-    if (!folded) return [document.createTextNode(text)];
-    const gap = Object.assign(document.createElement('span'), { className: 'history-gap', textContent: `${folded.hidden.toLocaleString()} unchanged lines` });
-    return [document.createTextNode(folded.head), gap, document.createTextNode(folded.tail)];
+    if (!folded) return [doc.createTextNode(text)];
+    const gap = Object.assign(doc.createElement('span'), { className: 'history-gap', textContent: `${folded.hidden.toLocaleString()} unchanged lines` });
+    return [doc.createTextNode(folded.head), gap, doc.createTextNode(folded.tail)];
   });
 }
 
+/** Shared bounded text comparison for local History, owner History and the
+ * explicit Save Back confirmation. Content is always text nodes, never HTML. */
+export function documentVersionComparison(doc: Document, version: Pick<StoredVersion, 'title' | 'text' | 'format'>, shown: Pick<Shown, 'title' | 'text' | 'format'>): { summary: string; nodes: Node[]; highlighted: boolean } {
+  const parts = diffText(version.text, shown.text);
+  const then = [
+    ...(version.title === shown.title ? [] : [`Title then: “${version.title}”.`]),
+    ...((version.format ?? 'plain') === shown.format ? [] : [`Format then: ${version.format === 'markdown' ? 'Markdown' : 'Plain text'}.`]),
+  ];
+  const cut = !parts && version.text.length > PLAIN_MAX_CHARS;
+  return {
+    summary: [parts ? changeSummary(parts) : `The texts are too large to compare, so this is the version without highlighting.${cut ? ' Only its beginning is shown; open it as a new document to see all of it.' : ''}`, ...then].join(' '),
+    highlighted: !!parts,
+    nodes: parts ? renderParts(parts, doc) : [doc.createTextNode(version.text.slice(0, PLAIN_MAX_CHARS))],
+  };
+}
+
 type Choice = { open: StoredVersion } | 'delete' | undefined;
+type HistoryPresentation = { note: string; versionLabel: (version: VersionInfo) => string; signal: AbortSignal };
+
 
 /** Resolves with the version to open, 'delete', or undefined when closed (Close or Escape). */
-function showHistory(shown: Shown, versions: readonly VersionInfo[], read: (revision: number) => Promise<StoredVersion | undefined>, returnFocus: HTMLElement, focusDelete: boolean): Promise<Choice> {
+function showHistory(shown: Shown, versions: readonly VersionInfo[], read: (revision: number) => Promise<StoredVersion | undefined>, returnFocus: HTMLElement, focusDelete: boolean, owner?: HistoryPresentation): Promise<Choice> {
+  if (owner?.signal.aborted) return Promise.resolve(undefined);
   return new Promise(resolve => {
     let choice: Choice;
     const button = (id: string, label: string, choose: () => Choice): HTMLButtonElement => {
@@ -77,7 +96,7 @@ function showHistory(shown: Shown, versions: readonly VersionInfo[], read: (revi
     dialog.setAttribute('aria-labelledby', 'history-title');
     dialog.setAttribute('aria-describedby', 'history-note');
     const title = Object.assign(document.createElement('h2'), { id: 'history-title', textContent: 'History' });
-    const note = Object.assign(document.createElement('p'), { id: 'history-note', textContent: historyNote(shown, versions.length) });
+    const note = Object.assign(document.createElement('p'), { id: 'history-note', textContent: owner?.note ?? historyNote(shown, versions.length) });
     const actions = Object.assign(document.createElement('div'), { className: 'template-actions history-actions' });
     const close = button('history-close', 'Close', () => undefined);
     dialog.append(title, note);
@@ -101,21 +120,12 @@ function showHistory(shown: Shown, versions: readonly VersionInfo[], read: (revi
           if (current !== request || !dialog.isConnected) return;
         }
         const version = await read(info.revision).catch(() => undefined);
-        if (current !== request || !dialog.isConnected) return;
+        if (current !== request || !dialog.isConnected || owner?.signal.aborted) return;
         text.hidden = !version;
         if (!version) { summary.textContent = 'This version could not be read.'; return; }
         selected = version; open.disabled = false;
-        const parts = diffText(version.text, shown.text);
-        const then = [
-          ...(version.title === shown.title ? [] : [`Title then: “${version.title}”.`]),
-          ...((version.format ?? 'plain') === shown.format ? [] : [`Format then: ${version.format === 'markdown' ? 'Markdown' : 'Plain text'}.`]),
-        ];
-        const cut = !parts && version.text.length > PLAIN_MAX_CHARS;
-        summary.textContent = [
-          parts ? changeSummary(parts) : `The texts are too large to compare, so this is the version without highlighting.${cut ? ' Only its beginning is shown; open it as a new document to see all of it.' : ''}`,
-          ...then,
-        ].join(' ');
-        text.replaceChildren(...(parts ? renderParts(parts) : [document.createTextNode(version.text.slice(0, PLAIN_MAX_CHARS))]));
+        const comparison = documentVersionComparison(document, version, shown);
+        summary.textContent = comparison.summary; text.replaceChildren(...comparison.nodes);
         text.scrollTop = 0;
       };
       versions.forEach((info, index) => {
@@ -125,26 +135,43 @@ function showHistory(shown: Shown, versions: readonly VersionInfo[], read: (revi
         label.append(
           radio,
           Object.assign(document.createElement('strong'), { textContent: when(info.savedAt) }),
-          Object.assign(document.createElement('span'), { textContent: sizeText(info, versions[index + 1]) }),
+          Object.assign(document.createElement('span'), { textContent: owner ? owner.versionLabel(info) : sizeText(info, versions[index + 1]) }),
         );
         list.append(label);
       });
-      actions.append(remove, close, open);
+      if (!owner) actions.append(remove);
+      actions.append(close, open);
       dialog.append(list, summary, text);
       void select(versions[0]!);
     } else actions.append(close);
     dialog.append(actions);
     // Keep keys inside the modal, like the template chooser: Escape stays the dialog's own.
     dialog.addEventListener('keydown', event => event.stopPropagation());
+    // Lock/logout/cancel must dismiss any decrypted owner comparison immediately.
+    const abort = () => { choice = undefined; dialog.replaceChildren(); dialog.close(); };
+    owner?.signal.addEventListener('abort', abort, { once: true });
     dialog.addEventListener('close', () => {
+      owner?.signal.removeEventListener('abort', abort);
       dialog.remove();
       resolve(choice);
       if (returnFocus.isConnected) returnFocus.focus({ preventScroll: true });
     }, { once: true });
     document.body.append(dialog);
     dialog.showModal();
+    if (owner?.signal.aborted) { abort(); return; }
     ((focusDelete ? dialog.querySelector<HTMLElement>('#history-delete') : dialog.querySelector<HTMLElement>('input')) ?? close).focus();
   });
+}
+
+/** Owner-only retained encrypted history: same comparison and Open as new
+ * document UI as ordinary history, no deletion/restore-in-place action or
+ * misleading plaintext character count for ciphertext metadata. */
+export async function showOwnedLiveHistoryComparison(shown: Shown, versions: readonly VersionInfo[], read: (revision: number) => Promise<StoredVersion | undefined>, returnFocus: HTMLElement, signal: AbortSignal): Promise<StoredVersion | undefined> {
+  const result = await showHistory(shown, versions, read, returnFocus, false, {
+    note: 'Retained shared revisions. Open as new document preserves a separate recovery copy; it does not change the shared document or original.',
+    versionLabel: version => `Shared revision ${version.revision}`, signal,
+  });
+  return result && result !== 'delete' && !signal.aborted ? result.open : undefined;
 }
 
 export function setupHistoryDialog(deps: HistoryDialogDeps): void {

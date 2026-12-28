@@ -149,9 +149,10 @@ export async function readConfirmedOriginal(account: OwnerAccount, id: string): 
  * A full rollback of every row and object to an identical state needs an external fence.
  * Unconnected and disabled until the remaining #692 gates are complete.
  */
-export async function saveReviewedLiveRevisionBack(account: OwnerAccount, reviewed: ReviewedLiveRevision, original: ConfirmedOriginal): Promise<number> {
+export async function saveReviewedLiveRevisionBack(account: OwnerAccount, reviewed: ReviewedLiveRevision, original: ConfirmedOriginal, signal?: AbortSignal): Promise<number> {
   const source = { identity: { ...reviewed.identity }, content: documentContent(reviewed.content), keyId: reviewed.keyId, originalId: reviewed.originalId, grantPresent: reviewed.grantPresent };
   const target = { ...original, content: documentContent(original.content) };
+  if (signal?.aborted) throw new LiveSaveBackError('wrong_account');
   const unlocked = account.use();
   if (!unlocked || unlocked.keyId !== source.keyId || unlocked.keyId !== target.keyId) throw new LiveSaveBackError('wrong_account');
   if (target.id !== source.originalId || !/^[a-f0-9]{64}$/.test(target.fingerprint) || !Number.isSafeInteger(target.revision) || target.revision < 1 || target.id === source.identity.id) throw new LiveSaveBackError('original_changed');
@@ -161,6 +162,6 @@ export async function saveReviewedLiveRevisionBack(account: OwnerAccount, review
   if (stored.revision !== target.revision || stored.fingerprint !== target.fingerprint || !sameContent(stored.content, target.content)) {
     throw new LiveSaveBackError('original_changed');
   }
-  if (account.unlocked !== unlocked) throw new AccountLockedError();
-  return saveDocument(account.client, unlocked, target.id, target.revision, { title: source.content.title, content: { text: source.content.text, format: source.content.format } }, true, { ...source.identity, grantPresent: source.grantPresent, fingerprint: target.fingerprint }, () => account.unlocked === unlocked);
+  if (account.unlocked !== unlocked || signal?.aborted) throw new AccountLockedError();
+  return saveDocument(account.client, unlocked, target.id, target.revision, { title: source.content.title, content: { text: source.content.text, format: source.content.format } }, true, { ...source.identity, grantPresent: source.grantPresent, fingerprint: target.fingerprint }, () => account.unlocked === unlocked && !signal?.aborted);
 }

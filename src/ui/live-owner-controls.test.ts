@@ -1,0 +1,344 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { accountTestServer, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
+import { LiveShareStore } from '../../server/src/live-share-store';
+import { Account } from '../account/account';
+import type { SignInProvider } from '../account/sign-in';
+import { newLiveId, consumeLiveLink } from '../account/live-share-link';
+import { createRecipientLiveStore } from '../account/live-share-transport';
+import { createOwnedLiveShare } from '../account/live-share-owner';
+import { readConfirmedOriginal } from '../account/live-share-document';
+import { saveDocument, openStoredDocument } from '../account/session';
+import type { ConfirmChoiceOptions } from './confirm-dialog';
+import { createLiveOwnerPickerAction, mountLiveOwnerControls } from './live-owner-controls';
+import { setupAccountDocuments } from './account-documents';
+import { accountDocuments } from '../account/documents';
+
+const NOW = 1_700_000_000_000;
+const initial = { title: 'Original', text: 'original text <script>not HTML</script>', format: 'markdown' } as const;
+const edited = { title: 'Shared edit', text: 'guest changed this', format: 'markdown' } as const;
+const signal = () => new AbortController().signal;
+
+class ElementNode extends EventTarget {
+  children: ElementNode[] = [];
+  parent?: ElementNode;
+  attributes = new Map<string, string>();
+  disabled = false; hidden = false; checked = false;
+  id = ''; className = ''; type = ''; value = ''; scrollTop = 0;
+  private text = '';
+  constructor(readonly tagName: string) { super(); }
+  get textContent(): string { return this.text + this.children.map(child => child.textContent).join(''); }
+  set textContent(text: string) { this.text = text; this.replaceChildren(); }
+  get isConnected(): boolean { return this.tagName === 'body' || this.parent?.isConnected === true; }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  append(...nodes: ElementNode[]) { for (const node of nodes) { node.remove(); this.children.push(node); node.parent = this; } }
+  replaceChildren(...nodes: ElementNode[]) { for (const child of this.children) child.parent = undefined; this.children = []; this.append(...nodes); }
+  after(node: ElementNode) { const parent = this.parent; if (!parent) return; node.remove(); parent.children.splice(parent.children.indexOf(this) + 1, 0, node); node.parent = parent; }
+  remove() { if (this.parent) { const p = this.parent; this.parent = undefined; p.children = p.children.filter(child => child !== this); } }
+  all(): ElementNode[] { return [this, ...this.children.flatMap(child => child.all())]; }
+  querySelector(selector: string): ElementNode | undefined { return this.all().find(node => selector.startsWith('#') ? node.id === selector.slice(1) : node.tagName === selector); }
+  focus() {}
+  showModal() {}
+  close() { this.dispatchEvent(new Event('close')); }
+  click() { if (!this.disabled && this.isConnected) this.dispatchEvent(new Event('click')); }
+}
+
+function fakeDocument() {
+  const body = new ElementNode('body');
+  const document = { body, querySelector: (selector: string) => body.querySelector(selector), createElement: (tag: string) => new ElementNode(tag), createTextNode: (text: string) => { const node = new ElementNode('#text'); node.textContent = text; return node; } };
+  vi.stubGlobal('document', document);
+  const container = new ElementNode('div'); body.append(container);
+  return { document: document as unknown as Document, body, container, button: (label: string) => {
+    const button = container.all().find(node => node.tagName === 'button' && node.textContent === label);
+    if (!button) throw new Error('Missing control: ' + label);
+    return button;
+  }, status: () => container.all().find(node => node.attributes.get('role') === 'status')?.textContent ?? '' };
+}
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] }); vi.setSystemTime(NOW); });
+afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+async function fixture() {
+  const server = accountTestServer({ now: () => Date.now() });
+  server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId);
+  let token: string | null = null;
+  let loseCreate = false, loseSaveBack = false, loseRevoke = false;
+  const requests: Request[] = [];
+  const signIn: SignInProvider = {
+    signIn: async () => { token = await testToken('user_a', NOW, { seconds: 20_000 }); return true; },
+    signOut: async () => { token = null; },
+    signedIn: () => token !== null, token: async () => token,
+  };
+  const account = new Account(signIn, TEST_ORIGIN + '/api/v1', async (url, init) => {
+    const req = new Request(url, init); requests.push(req.clone());
+    const response = await server.fetch(url, init);
+    if (loseCreate && req.method === 'POST' && /\/live\/[a-f0-9]{32}$/.test(new URL(req.url).pathname)) {
+      loseCreate = false; expect(response.status).toBe(201); return new Response('{}', { status: 201 });
+    }
+    if (loseRevoke && req.method === 'POST' && req.url.endsWith('/revoke')) {
+      loseRevoke = false; expect(response.status).toBe(200); return new Response('{}', { status: 200 });
+    }
+    if (loseSaveBack && req.method === 'PUT' && req.url.includes('/account/docs/')) {
+      loseSaveBack = false; expect(response.status).toBe(200); return new Response('{}', { status: 200 });
+    }
+    return response;
+  });
+  await account.signInAndLoad();
+  const setup = await account.startSetUp(); await account.finishSetUp(setup);
+  const originalId = newLiveId();
+  await saveDocument(account.client, account.unlocked!, originalId, 0, { title: initial.title, content: { text: initial.text, format: initial.format } });
+  const dom = fakeDocument(), life = new AbortController(), clipboard: string[] = [], recovered: { title: string; text: string; format: string }[] = [];
+  const confirm = vi.fn(async (_options: ConfirmChoiceOptions) => { void _options; return true; });
+  const openOwner = vi.fn(async () => true);
+  const mount = (extra: Partial<Parameters<typeof mountLiveOwnerControls>[0]> = {}) => mountLiveOwnerControls({
+    document: dom.document, container: dom.container as unknown as Element, account, originalId, expectedKeyId: account.unlocked!.keyId, origin: TEST_ORIGIN,
+    enabled: () => true, signal: life.signal, confirm, clipboard: async href => { clipboard.push(href); },
+    recover: async content => { recovered.push(content); return true; }, openOwner, ...extra,
+  });
+  const mutationCount = () => requests.filter(r => r.method !== 'GET').length;
+  const original = () => openStoredDocument(account.client, account.unlocked!, originalId);
+  const guest = async (href: string) => {
+    const route = consumeLiveLink(new URL(href), { replaceState: () => undefined });
+    if (route.kind !== 'live') throw new Error('Expected valid live link');
+    return createRecipientLiveStore(TEST_ORIGIN, route.capability, server.fetch);
+  };
+  const click = async (label: string, expected: string) => {
+    dom.button(label).click();
+    await vi.waitFor(() => expect(dom.status()).toContain(expected));
+  };
+  return { account, server, originalId, original, dom, mount, life, clipboard, recovered, requests, mutationCount,
+    guest, click, confirm, openOwner, unknownCreate: () => { loseCreate = true; }, unknownSaveBack: () => { loseSaveBack = true; }, unknownRevoke: () => { loseRevoke = true; } };
+}
+
+describe('disabled owner UI controls with actual Account and Worker/D1/R2', () => {
+  it('creates a View link, copies only via explicit clipboard, rotates to Edit, shares edits, uses ordinary history comparison and explicit Save Back, revokes all', async () => {
+    const f = await fixture();
+    expect(f.mount()).toBeDefined();
+    expect(f.clipboard).toHaveLength(0);
+    await f.click('Create link', 'View link created');
+    expect(f.clipboard).toHaveLength(0);
+    await f.click('Copy View link', 'Link copied');
+    const first = f.clipboard[0]!;
+    expect(f.dom.body.textContent).not.toContain(first);
+    const viewer = await f.guest(first);
+    const shown = await viewer.read(signal());
+    expect(shown).toMatchObject({ kind: 'snapshot', snapshot: { role: 'view', content: initial } });
+    if (shown.kind !== 'snapshot') throw new Error('Fixture View failed');
+    expect(await viewer.commit(shown.snapshot.identity, edited, signal())).toEqual({ kind: 'denied' });
+
+    f.dom.container.querySelector('select')!.value = 'edit';
+    await f.click('Reissue / change permission', 'Edit link created');
+    expect(await viewer.read(signal())).toEqual({ kind: 'denied' });
+    await f.click('Copy Edit link', 'Link copied');
+    const second = f.clipboard[1]!;
+    const firstSecrets = new URL(first).hash.split('.').slice(-2), secondSecrets = new URL(second).hash.split('.').slice(-2);
+    expect(firstSecrets[0]).not.toBe(secondSecrets[0]); expect(firstSecrets[1]).not.toBe(secondSecrets[1]);
+    for (const secret of [...firstSecrets, ...secondSecrets]) {
+      expect(f.dom.body.textContent).not.toContain(secret);
+      expect(f.requests.map(r => r.url).join(' ')).not.toContain(secret);
+    }
+    const guest = await f.guest(second), current = await guest.read(signal());
+    expect(current).toMatchObject({ kind: 'snapshot', snapshot: { role: 'edit', content: initial } });
+    if (current.kind !== 'snapshot') throw new Error('Fixture Edit failed');
+    const saved = await guest.commit(current.snapshot.identity, edited, signal());
+    expect(saved).toMatchObject({ kind: 'saved', identity: { revision: 3 } });
+    expect(await f.original()).toMatchObject({ revision: 1, title: initial.title });
+
+    // Actual common ordinary History dialog (synthetic DOM); older encrypted
+    // revision is read exactly and exposed as a text-only diff, not HTML.
+    f.dom.button('Shared history…').click();
+    await vi.waitFor(() => expect(f.dom.body.querySelector('#history-open')?.disabled).toBe(false));
+    const dialog = f.dom.body.querySelector('#history-dialog')!;
+    expect(dialog.textContent).toContain('Shared revision 2');
+    expect(dialog.querySelector('#history-delete')).toBeUndefined();
+    expect(dialog.all().some(node => node.tagName === 'script')).toBe(false);
+    expect(dialog.all().some(node => node.tagName === 'del' || node.tagName === 'ins')).toBe(true);
+    dialog.querySelector('#history-open')!.click();
+    await vi.waitFor(() => expect(f.recovered).toHaveLength(1));
+    expect(f.recovered[0]).toMatchObject({ text: initial.text, format: initial.format });
+    expect(await f.original()).toMatchObject({ revision: 1 });
+
+    await f.click('Save Back to original…', 'Original saved as revision 2');
+    expect(await f.original()).toMatchObject({ revision: 2, title: edited.title, content: { text: edited.text } });
+    const confirmation = f.confirm.mock.calls.find(([options]) => options.confirmLabel === 'Save Back')?.[0];
+    expect((confirmation?.message as unknown as ElementNode).textContent).toContain('revision 1');
+    expect((confirmation?.message as unknown as ElementNode).textContent).toContain('revision 3');
+    await f.click('Open owner View window', 'Owner View window opened');
+    expect(f.openOwner).toHaveBeenCalledWith(expect.objectContaining({ revision: 3 }), 'view', expect.any(AbortSignal));
+
+    await f.click('Revoke access for everyone', 'Link revoked for everyone');
+    expect(await guest.read(signal())).toEqual({ kind: 'denied' });
+    expect(f.dom.button('Copy link').disabled).toBe(true);
+    expect(await f.original()).toMatchObject({ revision: 2 });
+    f.life.abort();
+    expect(f.dom.container.children).toHaveLength(0);
+  });
+
+  it('existing account document picker opt-in passes exact selected account key/id; close/reopen retains identity only, not capability', async () => {
+    const f = await fixture();
+    const ownApiRecords = new Map<string, string>();
+    const api = accountDocuments(f.account, {
+      getItem: key => ownApiRecords.get(key) ?? null,
+      setItem: (key, value) => { ownApiRecords.set(key, value); },
+    });
+    const picker = createLiveOwnerPickerAction({ document: f.dom.document, container: f.dom.container as unknown as Element,
+      account: f.account, signal: f.life.signal, origin: TEST_ORIGIN, enabled: () => true, confirm: f.confirm,
+      clipboard: async href => { f.clipboard.push(href); }, recover: async () => false });
+    const firstSlot = new ElementNode('section'), secondSlot = new ElementNode('div');
+    const opener = new ElementNode('button'); f.dom.container.append(firstSlot, secondSlot, opener);
+    const setup = { api: () => api, current: () => undefined, createDocument: async () => undefined,
+      openAccountSettings: vi.fn(), announce: vi.fn(), returnFocus: () => opener as unknown as HTMLElement };
+    // Default existing account picker does not install new controls.
+    setupAccountDocuments(setup, { document: firstSlot as unknown as Element, shared: secondSlot as unknown as Element });
+    f.dom.button('Open from account…').click();
+    await vi.waitFor(() => expect(f.dom.body.querySelector('#account-open-dialog')).toBeDefined());
+    expect(f.dom.body.querySelector('#account-open-dialog')!.all().some(node => node.textContent === 'Live Share…')).toBe(false);
+    f.dom.body.querySelector('#account-open-cancel')!.click();
+    await vi.waitFor(() => expect(f.dom.button('Open from account…').disabled).toBe(false));
+    firstSlot.replaceChildren(); f.dom.button('Open from account…').remove();
+
+    setupAccountDocuments({ ...setup, liveShare: picker }, { document: firstSlot as unknown as Element, shared: secondSlot as unknown as Element });
+    const choose = async () => {
+      f.dom.button('Open from account…').click();
+      await vi.waitFor(() => expect(f.dom.body.querySelector('#account-open-dialog')).toBeDefined());
+      const manage = f.dom.body.querySelector('#account-open-dialog')!.all().find(node => node.tagName === 'button' && node.textContent === 'Live Share…');
+      expect(manage).toBeDefined(); manage!.click();
+      await vi.waitFor(() => expect(f.dom.button('Create link')).toBeDefined());
+    };
+    await choose();
+    await f.click('Create link', 'View link created'); await f.click('Copy View link', 'Link copied');
+    const first = f.clipboard[0]!;
+    f.dom.button('Close owner controls').click();
+    await choose();
+    expect(f.dom.button('Create link').disabled).toBe(true);
+    expect(f.dom.button('Copy link').disabled).toBe(true);
+    await f.click('Check shared state', 'Shared revision 1');
+    expect(f.dom.status()).toContain('Reissue to get a new copyable link');
+    expect(f.clipboard).toEqual([first]);
+    expect(f.server.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(1);
+    f.account.lock();
+    expect(f.dom.container.all().some(node => node.textContent === 'Create link')).toBe(false);
+    f.life.abort();
+  });
+
+  it('actual Worker accepted create with malformed reply retains identity only and recovers by owner reissue', async () => {
+    const f = await fixture(); f.unknownCreate(); f.mount();
+    await f.click('Create link', 'could not be confirmed');
+    expect(f.clipboard).toEqual([]);
+    expect(f.dom.button('Create link').disabled).toBe(true);
+    expect(f.dom.button('Copy link').disabled).toBe(true);
+    expect(f.server.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(1);
+    await f.click('Check shared state', 'Shared revision 1');
+    await f.click('Reissue / change permission', 'View link created');
+    expect(f.server.d1.db.prepare('SELECT COUNT(*) AS n FROM live_share_docs').get()?.n).toBe(1);
+    await f.click('Copy View link', 'Link copied');
+    expect(f.clipboard).toHaveLength(1);
+    expect(await (await f.guest(f.clipboard[0]!)).read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { identity: { epoch: 2, revision: 2 } } });
+    f.life.abort();
+  });
+
+  it('lock during explicit confirmation dismisses owner surface and prohibits mutation after stale consent', async () => {
+    const f = await fixture();
+    let approve!: (accepted: boolean) => void, shown!: () => void;
+    const entered = new Promise<void>(resolve => { shown = resolve; });
+    const confirm = vi.fn((options: ConfirmChoiceOptions) => {
+      expect(options.signal?.aborted).toBe(false); shown(); return new Promise<boolean>(resolve => { approve = resolve; });
+    });
+    f.mount({ confirm });
+    const before = f.mutationCount();
+    f.dom.button('Create link').click();
+    await entered;
+    f.account.lock();
+    expect(confirm.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    expect(f.dom.container.children).toHaveLength(0);
+    approve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.mutationCount()).toBe(before);
+    expect(f.clipboard).toEqual([]);
+  });
+
+  it('unknown successful Save Back reports ambiguity and reread sees matching original without duplicate write', async () => {
+    const f = await fixture(); f.mount();
+    f.dom.container.querySelector('select')!.value = 'edit';
+    await f.click('Create link', 'Edit link created'); await f.click('Copy Edit link', 'Link copied');
+    const guest = await f.guest(f.clipboard[0]!);
+    const head = await guest.read(signal()); if (head.kind !== 'snapshot') throw new Error('Fixture read failed');
+    expect(await guest.commit(head.snapshot.identity, edited, signal())).toMatchObject({ kind: 'saved' });
+    f.unknownSaveBack();
+    await f.click('Save Back to original…', 'acknowledgement unknown');
+    expect(await f.original()).toMatchObject({ revision: 2, title: edited.title });
+    const before = f.mutationCount();
+    await f.click('Save Back to original…', 'Original already matches');
+    expect(f.mutationCount()).toBe(before);
+    f.life.abort();
+  });
+
+  it('uncertain revoke stops the two-step reissue before the new grant and permits explicit owner reconciliation', async () => {
+    const f = await fixture(); f.mount();
+    await f.click('Create link', 'View link created'); await f.click('Copy View link', 'Link copied');
+    const previous = await f.guest(f.clipboard[0]!);
+    f.unknownRevoke();
+    await f.click('Reissue / change permission', 'Could not confirm revocation');
+    expect(f.requests.filter(r => r.url.endsWith('/reissue'))).toHaveLength(0);
+    expect(f.dom.button('Copy link').disabled).toBe(true);
+    expect(await previous.read(signal())).toEqual({ kind: 'denied' });
+    await f.click('Check shared state', 'No active link');
+    await f.click('Reissue / change permission', 'View link created');
+    expect(f.requests.filter(r => r.url.endsWith('/reissue'))).toHaveLength(1);
+    f.life.abort();
+  });
+
+  it('locking while rendered owner History is open removes decrypted comparison and cannot recover stale selection', async () => {
+    const f = await fixture(); f.mount(); f.dom.container.querySelector('select')!.value = 'edit';
+    await f.click('Create link', 'Edit link created'); await f.click('Copy Edit link', 'Link copied');
+    const guest = await f.guest(f.clipboard[0]!); const read = await guest.read(signal());
+    if (read.kind !== 'snapshot') throw new Error('Fixture read failed');
+    expect(await guest.commit(read.snapshot.identity, edited, signal())).toMatchObject({ kind: 'saved' });
+    f.dom.button('Shared history…').click();
+    await vi.waitFor(() => expect(f.dom.body.querySelector('#history-open')?.disabled).toBe(false));
+    const open = f.dom.body.querySelector('#history-open')!;
+    f.account.lock();
+    expect(f.dom.body.querySelector('#history-dialog')).toBeUndefined();
+    expect(f.dom.body.textContent).not.toContain(initial.text);
+    open.click(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.recovered).toEqual([]);
+  });
+
+  it('Save Back confirmation cannot overwrite original when another participant commits while it is open', async () => {
+    const f = await fixture();
+    let approve!: (ok: boolean) => void, openConfirm!: () => void;
+    const opened = new Promise<void>(resolve => { openConfirm = resolve; });
+    f.mount({ confirm: options => {
+      if (options.confirmLabel !== 'Save Back') return Promise.resolve(true);
+      openConfirm(); return new Promise<boolean>(resolve => { approve = resolve; });
+    } });
+    f.dom.container.querySelector('select')!.value = 'edit';
+    await f.click('Create link', 'Edit link created'); await f.click('Copy Edit link', 'Link copied');
+    const guest = await f.guest(f.clipboard[0]!); const first = await guest.read(signal());
+    if (first.kind !== 'snapshot') throw new Error('Fixture read failed');
+    expect(await guest.commit(first.snapshot.identity, edited, signal())).toMatchObject({ kind: 'saved' });
+    f.dom.button('Save Back to original…').click(); await opened;
+    const current = await guest.read(signal()); if (current.kind !== 'snapshot') throw new Error('Fixture read failed');
+    expect(await guest.commit(current.snapshot.identity, { ...edited, text: 'newer edit during confirmation' }, signal())).toMatchObject({ kind: 'saved' });
+    approve(true);
+    await vi.waitFor(() => expect(f.dom.status()).toContain('Shared copy or original changed'));
+    expect(await f.original()).toMatchObject({ revision: 1, title: initial.title });
+    f.life.abort();
+  });
+
+  it('wrong same-owner original binding cannot manage another share; disabled panel does not install', async () => {
+    const f = await fixture();
+    expect(f.mount({ enabled: () => false })).toBeUndefined();
+    expect(f.mount({ expectedKeyId: 'wrong-key' })).toBeUndefined();
+    expect(f.dom.container.children).toHaveLength(0);
+    const differentId = newLiveId();
+    await saveDocument(f.account.client, f.account.unlocked!, differentId, 0, { title: initial.title, content: { text: initial.text, format: initial.format } });
+    const other = await createOwnedLiveShare(f.account, await readConfirmedOriginal(f.account, differentId), '/editor.html', 'edit', NOW + 60_000);
+    if (other.kind !== 'shared') throw new Error('Fixture failed');
+    f.mount({ initialIdentity: other.identity });
+    const before = f.mutationCount();
+    await f.click('Revoke access for everyone', 'Could not confirm');
+    expect(f.mutationCount()).toBe(before);
+    expect(await (await f.guest(new URL(other.href, TEST_ORIGIN).href)).read(signal())).toMatchObject({ kind: 'snapshot' });
+    f.life.abort();
+  });
+});

@@ -15,7 +15,8 @@ import type { Unlocked } from './session';
 export type LiveOwnerResult =
   | { kind: 'shared'; identity: LiveIdentity; href: string }
   | { kind: 'revoked'; identity: LiveIdentity }
-  | { kind: 'conflict' | 'denied' | 'unavailable' };
+  | { kind: 'conflict' | 'denied' }
+  | { kind: 'unavailable'; attemptedIdentity?: LiveIdentity };
 
 const contentEquals = (a: AccountDocumentContent, b: AccountDocumentContent) => a.title === b.title && a.text === b.text && a.format === b.format;
 const checkedAccount = (account: OwnerAccount, keyId: string): Unlocked | null => {
@@ -55,17 +56,19 @@ function acceptedShare(answer: unknown, expected: LiveIdentity, originalId: stri
 export async function createOwnedLiveShare(account: OwnerAccount, original: ConfirmedOriginal, editorPath: string, role: LiveMode, expiresAt: number, signal?: AbortSignal): Promise<LiveOwnerResult> {
   const unlocked = checkedAccount(account, original.keyId);
   if (!unlocked) return { kind: 'denied' };
+  let attemptedIdentity: LiveIdentity | undefined;
   try {
     const fresh = await readConfirmedOriginal(account, original.id);
     if (!sameOriginal(original, fresh)) return { kind: 'conflict' };
     const identity: LiveIdentity = { id: newLiveId(), generation: newLiveId(), revision: 1, commitId: newLiveId(), epoch: 1 };
     const { href, grant } = await createGrant(unlocked, identity, fresh.id, fresh.content, role, expiresAt, editorPath);
     if (!active(account, unlocked, signal)) return { kind: 'denied' };
+    attemptedIdentity = identity;
     const response = await account.client.liveOwnerCreate(identity.id, { ...grant, generation: identity.generation,
       original: { id: fresh.id, revision: fresh.revision, fingerprint: fresh.fingerprint } }, signal, () => active(account, unlocked, signal));
-    if (!active(account, unlocked, signal) || !acceptedShare(response, identity, fresh.id, role)) return { kind: 'unavailable' };
+    if (!active(account, unlocked, signal) || !acceptedShare(response, identity, fresh.id, role)) return { kind: 'unavailable', attemptedIdentity };
     return { kind: 'shared', identity, href };
-  } catch (e) { return failure(e); }
+  } catch (e) { const result = failure(e); return result.kind === 'unavailable' && attemptedIdentity ? { ...result, attemptedIdentity } : result; }
 }
 
 /** Explicit owner action, current full-head CAS; conflict requires review/retry. */
