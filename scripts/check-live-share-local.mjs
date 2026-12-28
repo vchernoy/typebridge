@@ -265,7 +265,7 @@ try {
   eq(beforeDiscovery.next,null);
   for (const c of beforeDiscovery.copies) {
     eq(Object.keys(c).sort(),['id','originalId','generation','revision','commitId','epoch','role','expiresAt','updatedAt','grantPresent'].sort());
-    eq(c.originalId,originalId); eq(c.role,null); eq(c.grantPresent,false);
+    eq(c.originalId,originalId); eq(c.role,c.id===doc?'view':null); eq(c.grantPresent,c.id===doc);
   }
   await dispatch(discover,'GET',newGuest,undefined,404);
   await dispatch(discover,'GET',undefined,undefined,401);
