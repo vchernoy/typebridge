@@ -1,0 +1,169 @@
+/** Live Share API (#692), available only in a separately opted-in local Worker. */
+import {
+  LIVE_MAX_DOC_BYTES, LIVE_MAX_EXPIRY_MS, LIVE_MAX_REVISION, matches,
+  type LiveAuthority, type LiveBase, type LiveGrant, type LiveRevision, type LiveRow, type LiveShareStore,
+} from './live-share-store';
+
+export interface LiveContext {
+  store: LiveShareStore;
+  authority: LiveAuthority;
+  now: () => number;
+  readBody: (max: number) => Promise<Uint8Array | 'too-large'>;
+  reply: (status: number, body: unknown) => Response;
+  /** Only owner requests consult their own existing account key id; no document access. */
+  ownerKeyId: () => Promise<string | null>;
+}
+
+const ID = /^[a-f0-9]{32}$/; // browser CSPRNG, 128 bits, independent of the link secret
+const TOKEN_HASH = /^[a-f0-9]{64}$/;
+const MAX_BODY = LIVE_MAX_DOC_BYTES + 4096;
+const B64URL = /^[A-Za-z0-9_-]+$/;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const object = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const id = (value: unknown): value is string => typeof value === 'string' && ID.test(value);
+const int = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value);
+
+function canonicalBase64url(value: string): boolean {
+  if (!B64URL.test(value) || value.length % 4 === 1) return false;
+  // Unused trailing bits must be zero; don't allocate a second large decoded payload.
+  const last = value[value.length - 1];
+  if (value.length % 4 === 2) return 'AQgw'.includes(last);
+  if (value.length % 4 === 3) return 'AEIMQUYcgkosw048'.includes(last);
+  return true;
+}
+
+function envelope(value: unknown, wrapped: boolean): string | undefined {
+  const body = object(value);
+  if (!body || Object.keys(body).length !== 3 || body.v !== 1 || typeof body.iv !== 'string' || typeof body.ct !== 'string') return undefined;
+  if (body.iv.length !== 16 || !canonicalBase64url(body.iv) || !canonicalBase64url(body.ct)) return undefined;
+  // A wrapped 256-bit live key + GCM tag is exactly 48 bytes. A content ciphertext must
+  // contain at least the GCM tag (16 bytes). The server never has the decryption key.
+  if (wrapped ? body.ct.length !== 64 : body.ct.length < 22) return undefined;
+  const compact = JSON.stringify({ v: 1, iv: body.iv, ct: body.ct });
+  return compact.length <= LIVE_MAX_DOC_BYTES ? compact : undefined;
+}
+
+function base(body: Record<string, unknown>): LiveBase | undefined {
+  if (!id(body.generation) || !id(body.commitId) || !int(body.revision) || body.revision < 1 || body.revision > LIVE_MAX_REVISION ||
+      !int(body.epoch) || body.epoch < 1 || body.epoch > body.revision) return undefined;
+  return { generation: body.generation, revision: body.revision, commitId: body.commitId, epoch: body.epoch };
+}
+
+const queryNumber = (raw: string | null) => raw !== null && /^[1-9][0-9]{0,3}$/.test(raw) ? Number(raw) : undefined;
+function baseQuery(url: URL): LiveBase | undefined {
+  return base({
+    generation: url.searchParams.get('generation'), commitId: url.searchParams.get('commitId'),
+    revision: queryNumber(url.searchParams.get('revision')), epoch: queryNumber(url.searchParams.get('epoch')),
+  });
+}
+
+function revision(body: Record<string, unknown>): LiveRevision | undefined {
+  const content = envelope(body.content, false);
+  if (!content || !id(body.nextCommitId)) return undefined;
+  return { commitId: body.nextCommitId, content: encoder.encode(content) };
+}
+
+function grant(body: Record<string, unknown>, now: number): LiveGrant | undefined {
+  const wrappedKey = envelope(body.wrappedKey, true);
+  if (!wrappedKey || typeof body.tokenHash !== 'string' || !TOKEN_HASH.test(body.tokenHash) ||
+      (body.role !== 'view' && body.role !== 'edit') || !int(body.expiresAt) ||
+      body.expiresAt <= now || body.expiresAt > now + LIVE_MAX_EXPIRY_MS) return undefined;
+  return { tokenHash: body.tokenHash, role: body.role, expiresAt: body.expiresAt, wrappedKey };
+}
+
+function publicHead(row: LiveRow, owner: boolean, now: number) {
+  return {
+    id: row.id, generation: row.generation, revision: row.revision, commitId: row.commit_id, epoch: row.epoch,
+    role: row.expires_at !== null && row.expires_at > now ? row.role : null,
+    expiresAt: row.expires_at, updatedAt: row.updated_at, size: row.size,
+    ...(owner ? { wrappedKey: JSON.parse(row.wrapped_key) as unknown } : {}),
+  };
+}
+
+async function readJson(ctx: LiveContext, max: number): Promise<Record<string, unknown> | 'too-large' | null> {
+  const bytes = await ctx.readBody(max);
+  if (bytes === 'too-large') return bytes;
+  try {
+    return object(JSON.parse(decoder.decode(bytes)));
+  } catch {
+    return null;
+  }
+}
+
+export async function handleLive(ctx: LiveContext, method: string, path: string[], url: URL): Promise<Response> {
+  const [doc, operation, extra] = path;
+  const fail = (status: number, error: string) => ctx.reply(status, { error });
+  const hidden = () => fail(404, 'not_found');
+  const owner = 'owner' in ctx.authority ? ctx.authority.owner : null;
+  const head = (write = false) => ctx.store.head(doc, ctx.authority, ctx.now(), write);
+  const replyHead = (status: number, row: LiveRow) => ctx.reply(status, publicHead(row, owner !== null, ctx.now()));
+  const conflict = async () => {
+    const current = await head();
+    return current ? ctx.reply(409, { error: 'conflict', head: publicHead(current, owner !== null, ctx.now()) }) : hidden();
+  };
+  if (!id(doc) || extra !== undefined || (operation !== undefined && !['content', 'revoke', 'reissue'].includes(operation))) return hidden();
+  if (operation === 'content') {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    const expected = baseQuery(url);
+    if (!expected) return fail(400, 'bad_revision');
+    const result = await ctx.store.content(doc, ctx.authority, expected, ctx.now);
+    return result ? ctx.reply(200, { head: publicHead(result.row, owner !== null, ctx.now()), content: JSON.parse(decoder.decode(result.bytes)) as unknown }) : conflict();
+  }
+  if (url.search !== '') return fail(400, 'bad_query'); // no credentials, ciphertext or grants in URLs
+  if (operation === undefined && method === 'GET') {
+    const row = await head();
+    return row ? replyHead(200, row) : hidden();
+  }
+
+  const creating = operation === undefined && method === 'POST';
+  const saving = operation === undefined && method === 'PUT';
+  const revoking = operation === 'revoke' && method === 'POST';
+  const reissuing = operation === 'reissue' && method === 'POST';
+  if (!creating && !saving && !revoking && !reissuing) return fail(405, 'method_not_allowed');
+  if (!saving && owner === null) return hidden();
+
+  // Check existing authorization and read-only state before the request body/upload. The
+  // store independently rechecks authorization, expiry and expected head in its atomic CAS.
+  const current = creating ? null : await head();
+  if (!creating && !current) return hidden();
+  if (saving && owner === null && current?.role !== 'edit') return fail(403, 'read_only');
+  if (saving && (!current?.role || (current.expires_at ?? 0) <= ctx.now())) return conflict();
+
+  const body = await readJson(ctx, revoking ? 512 : MAX_BODY);
+  if (body === 'too-large') return fail(413, 'too_large');
+  if (!body) return fail(400, 'bad_document');
+
+  const expected = creating ? undefined : base(body);
+  if (!creating && !expected) return fail(400, 'bad_revision');
+  if (expected && current && !matches(current, expected)) return conflict();
+  if (revoking && owner !== null && expected) {
+    const row = await ctx.store.revoke(doc, owner, expected, ctx.now());
+    return row ? replyHead(200, row) : conflict();
+  }
+
+  const next = revision(body);
+  if (!next) return fail(400, 'bad_ciphertext');
+  if (creating || reissuing) {
+    const newGrant = grant(body, ctx.now());
+    if (!newGrant) return fail(400, 'bad_grant');
+    // Avoid wrapping a key under a different account's master key during an account switch.
+    const keyId = await ctx.ownerKeyId();
+    if (!keyId || body.keyId !== keyId) return fail(409, 'wrong_key');
+
+    if (creating && owner !== null && id(body.generation)) {
+      const row = await ctx.store.create(doc, owner, body.generation, next, newGrant, ctx.now);
+      return row ? replyHead(201, row) : fail(409, 'cannot_create');
+    }
+    if (reissuing && owner !== null && expected) {
+      const row = await ctx.store.reissue(doc, owner, expected, next, newGrant, ctx.now);
+      return row ? replyHead(200, row) : conflict();
+    }
+    return fail(400, 'bad_generation');
+  }
+
+  if (!expected) return fail(400, 'bad_revision');
+  const row = await ctx.store.save(doc, ctx.authority, expected, next, ctx.now);
+  return row ? replyHead(200, row) : conflict();
+}

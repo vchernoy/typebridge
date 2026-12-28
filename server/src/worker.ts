@@ -5,6 +5,7 @@ import { jwksSource, parseAuthConfig, type KeySource } from './auth';
 import { parseAccountConfig } from './account-api';
 import { AccountStore } from './account-store';
 import { CloudflareStore, type D1Like, type R2Like } from './store';
+import { LiveShareStore } from './live-share-store';
 
 interface RateLimitBinding {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -18,6 +19,8 @@ export interface Env {
   /** Account requests per signed-in user (#448); without it they are not limited. */
   ACCOUNT_LIMITER?: RateLimitBinding;
   ALLOWED_ORIGIN?: string;
+  /** Local #692 testing only. Intentionally absent from production configuration. */
+  LIVE_SHARE_ENABLED?: string;
   FREE_EXPIRY_DAYS?: string;
   DEFAULT_EXPIRY_DAYS?: string;
   MAX_BLOB_BYTES?: string;
@@ -68,7 +71,10 @@ export default {
     const account = auth
       ? { store: new AccountStore(env.DB, env.BLOBS, () => Array.from(randomBytes(8), (b) => b.toString(16).padStart(2, '0')).join('')), config: parseAccountConfig(env as unknown as Record<string, unknown>) }
       : undefined;
-    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth, account });
+    const liveShare = env.LIVE_SHARE_ENABLED === '1' && account
+      ? new LiveShareStore(env.DB, env.BLOBS, () => crypto.randomUUID())
+      : undefined;
+    return handle(request, { store: new CloudflareStore(env.DB, env.BLOBS), config, now: Date.now, randomBytes, limiter: limiter(env), auth, account, liveShare });
   },
 
   /**
