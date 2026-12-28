@@ -60,6 +60,15 @@ export class AccountError extends Error {
   }
 }
 
+/** Guarded Save Back may have committed, but its success acknowledgement cannot
+ * establish that. Reread the bound original; never retry the stale confirmation. */
+export class LiveSaveBackAcknowledgementError extends Error {
+  constructor() {
+    super('Save Back acknowledgement unknown; reread the original before deciding');
+    this.name = 'LiveSaveBackAcknowledgementError';
+  }
+}
+
 /** A compare-and-set write lost: someone else changed it first. */
 export class ConflictError extends AccountError {
   constructor(body: Record<string, unknown>) {
@@ -195,7 +204,12 @@ export class AccountClient {
    * again from the revision it was deleted at, unless `keepDeleted` makes that a conflict too.
    */
   async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }, keepDeleted = false, liveSaveBack?: LiveAccountGuard, guard?: AccountDispatchGuard): Promise<number> {
-    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, { ...body, ...(liveSaveBack ? { liveSaveBack } : {}) }, undefined, guard)).revision;
+    const ack = await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, { ...body, ...(liveSaveBack ? { liveSaveBack } : {}) }, undefined, guard);
+    // Ordinary #446 saves use their locally sealed revision even if an ACK's
+    // number is wrong. The explicit guarded Save Back has a stricter contract.
+    if (liveSaveBack && (!ack || typeof ack !== 'object' || Array.isArray(ack) || Object.keys(ack).length !== 1 ||
+        !Number.isSafeInteger(ack.revision) || ack.revision !== base + 1)) throw new LiveSaveBackAcknowledgementError();
+    return ack.revision;
   }
 
   /** Owner-only exact live working-copy read; the caller validates/decrypts the response. */

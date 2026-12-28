@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { accountTestServer, TEST_API, TEST_ORIGIN, testToken } from '../../server/src/test-account-server';
 import { LiveShareStore } from '../../server/src/live-share-store';
-import { AccountClient } from './client';
+import { AccountClient, LiveSaveBackAcknowledgementError } from './client';
 import { generateKey, sealLiveDocument, wrapLiveKey, toBase64Url } from './keys';
 import { newLiveId, newLiveToken, liveTokenHash, liveShareHref, consumeLiveLink } from './live-share-link';
 import { createRecipientLiveStore, readLiveJson, trustedLiveOrigin } from './live-share-transport';
@@ -230,5 +230,81 @@ describe('explicit owner sharing controls and real owner transport', () => {
     expect(await store.commit(f.identity, edited, signal())).toEqual({ kind: 'denied' });
     const guest = await createRecipientLiveStore(TEST_ORIGIN, consume(f.href).capability, f.server.fetch);
     expect(await guest.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { content: initial, identity: f.identity } });
+  });
+});
+
+
+describe('ambiguous successful write acknowledgements from actual Worker', () => {
+  it.each(['recipient', 'owner'] as const)('%s preserves verified baseline across invalid success ACKs and reconciles exact saved content', async role => {
+    const f = await fixture();
+    let badAck: 'missing' | 'malformed' | 'wrong-id' | 'wrong-revision' | 'wrong-commit' | undefined;
+    let puts = 0;
+    const fetcher: typeof fetch = async (url, init) => {
+      const response = await f.server.fetch(url, init);
+      if (init?.method !== 'PUT') return response;
+      puts++;
+      expect(response.status).toBe(200); // Worker really committed first
+      const good = await response.json() as Record<string, unknown>;
+      const body = badAck === 'missing' ? '{}' : badAck === 'malformed' ? 'not JSON'
+        : JSON.stringify({ ...good, ...(badAck === 'wrong-id' ? { id: newLiveId() }
+          : badAck === 'wrong-revision' ? { revision: Number(good.revision) + 1 } : { commitId: newLiveId() }) });
+      return new Response(body, { status: 200 });
+    };
+    const ownerClient = new AccountClient(TEST_API, async () => f.auth, fetcher);
+    const store = role === 'owner'
+      ? createOwnerLiveStore({ client: ownerClient, unlocked: f.unlocked, use: () => f.unlocked, onChange: () => () => undefined }, f.identity)
+      : await createRecipientLiveStore(TEST_ORIGIN, consume(f.href).capability, fetcher);
+    let base = f.identity;
+    for (const [i, kind] of (['missing', 'malformed', 'wrong-id', 'wrong-revision', 'wrong-commit'] as const).entries()) {
+      badAck = kind;
+      expect(await store.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { identity: base } });
+      const content = { ...edited, text: edited.text + i };
+      expect(await store.commit(base, content, signal())).toEqual({ kind: 'unavailable' });
+      expect(puts).toBe(i + 1);
+      const read = await store.read(signal());
+      expect(read).toMatchObject({ kind: 'snapshot', snapshot: { identity: { revision: base.revision + 1 }, content } });
+      if (read.kind !== 'snapshot') throw new Error('Cannot reconcile');
+      expect(await store.commit(base, content, signal())).toEqual({ kind: 'conflict' });
+      expect(puts).toBe(i + 1); // stale retry not transmitted, no duplicate revision
+      base = read.snapshot.identity;
+    }
+    store.dispose?.();
+  });
+
+  it.each(['{}', 'not JSON', 'null', '[]', '{"revision":"2"}', '{"revision":99}', '{"revision":2,"id":"unrelated"}'])('guarded Save Back treats malformed success %s as unknown commit, not success or denial', async body => {
+    const f = await fixture();
+    let puts = 0;
+    const client = new AccountClient(TEST_API, async () => f.auth, async (url, init) => {
+      const actual = await f.server.fetch(url, init);
+      if (init?.method === 'PUT' && String(url).includes('/account/docs/')) {
+        expect(actual.status).toBe(200);
+        puts++;
+        return new Response(body, { status: 200 });
+      }
+      return actual;
+    });
+    const owner = { client, unlocked: f.unlocked, use: () => f.unlocked, onChange: () => () => undefined };
+    const store = createOwnerLiveStore(owner, f.identity);
+    expect(await store.read(signal())).toMatchObject({ kind: 'snapshot' });
+    const saved = await store.commit(f.identity, edited, signal());
+    if (saved.kind !== 'saved') throw new Error('Setup failed');
+    const source = await readOwnedLiveRevision(owner, saved.identity), original = await readConfirmedOriginal(owner, f.originalId);
+    await expect(saveReviewedLiveRevisionBack(owner, source, original)).rejects.toBeInstanceOf(LiveSaveBackAcknowledgementError);
+    expect(puts).toBe(1);
+    expect(await readConfirmedOriginal(owner, f.originalId)).toMatchObject({ revision: 2, content: edited });
+    await expect(saveReviewedLiveRevisionBack(owner, source, original)).rejects.toMatchObject({ reason: 'original_changed' });
+    expect(puts).toBe(1);
+    store.dispose?.();
+  });
+
+  it('ordinary #446 save still returns the locally sealed revision, not the wrong server ACK number', async () => {
+    const f = await fixture();
+    const client = new AccountClient(TEST_API, async () => f.auth, async (url, init) => {
+      const actual = await f.server.fetch(url, init);
+      if (init?.method === 'PUT') { expect(actual.status).toBe(200); return new Response('{"revision":99}', { status: 200 }); }
+      return actual;
+    });
+    expect(await saveDocument(client, f.unlocked, f.originalId, 1, { title: edited.title, content: { text: edited.text, format: edited.format } })).toBe(2);
+    expect(await openStoredDocument(f.client, f.unlocked, f.originalId)).toMatchObject({ revision: 2, content: { text: edited.text } });
   });
 });

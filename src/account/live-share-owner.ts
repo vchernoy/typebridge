@@ -159,7 +159,9 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
       // The server might already have accepted the write. After-dispatch lock
       // means unknown acknowledgement, never 'the server refused/rolled back'.
       if (!active(account, unlocked, signal)) { cached = undefined; return { kind: 'unavailable' }; }
-      if (!ack || !sameLiveIdentity(next, ack.identity) || metadata?.originalId !== prior.originalId) return denied();
+      // An invalid success reply is not an authorization denial. Keep the last
+      // verified baseline so a subsequent authenticated read can reconcile.
+      if (!ack || !sameLiveIdentity(next, ack.identity) || metadata?.originalId !== prior.originalId) return { kind: 'unavailable' };
       cached = { ...prior, identity: next };
       return { kind: 'saved', identity: next };
     } catch (e) {

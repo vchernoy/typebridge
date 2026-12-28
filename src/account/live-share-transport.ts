@@ -98,7 +98,9 @@ export async function createRecipientLiveStore(origin: string, capability: LiveL
       if (!r.ok || signal.aborted) return { kind: 'unavailable' };
       const ack = parseActiveLiveHead(await readLiveJson(r));
       if (!currentRequest()) return { kind: 'unavailable' };
-      if (!ack || !sameLiveIdentity(ack.identity, identity) || ack.role !== 'edit') return denied();
+      // The Worker may have committed before a malformed or misrouted ACK.
+      // Preserve the verified head and require reconciliation, not denial.
+      if (!ack || !sameLiveIdentity(ack.identity, identity) || ack.role !== 'edit') return { kind: 'unavailable' };
       if (signal.aborted) return { kind: 'unavailable' };
       head = ack;
       return { kind: 'saved', identity };

@@ -201,7 +201,7 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
       if (response.kind === 'conflict') { tell('conflict'); return false; }
       if (response.kind === 'unavailable') { tell('unavailable'); return false; }
       const next = response.identity;
-      if (!sameCopy(expected, next) || next.revision !== expected.revision + 1 || next.commitId === expected.commitId) { rejectAccess(); return false; }
+      if (!sameCopy(expected, next) || next.revision !== expected.revision + 1 || next.commitId === expected.commitId) { tell('unavailable'); return false; }
       base = { identity: { ...next }, role: base.role, content: { ...frozen } }; reconcileBeforeSave = false;
       tell(remoteDirty() ? 'local-unsent' : 'synced'); return true;
     } catch { if (!controller.signal.aborted && permitted() && samePane(started)) tell('unavailable'); return false; }

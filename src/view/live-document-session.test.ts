@@ -445,7 +445,15 @@ describe('disabled actual shared-host mounting seam', () => {
     const now = 1_700_000_000_000, server = accountTestServer({ now });
     server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
     const token = await testToken('user_a', now), origin = 'https://typebridge.net';
-    const client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
+    let dropOwnerAck = true, dropGuestAck = true, ownerPuts = 0, guestPuts = 0;
+    const client = new AccountClient(origin + '/api/v1', async () => token, async (url, init) => {
+      const response = await server.fetch(url, init);
+      if (init?.method === 'PUT' && String(url).includes('/live/')) {
+        ownerPuts++; expect(response.status).toBe(200);
+        if (dropOwnerAck) { dropOwnerAck = false; return new Response('{}', { status: 200 }); }
+      }
+      return response;
+    });
     const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
     const originalId = ID(90);
     await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
@@ -467,7 +475,13 @@ describe('disabled actual shared-host mounting seam', () => {
       mountOrdinary: async seed => { rendered = setup(seed.mode, seed.snapshot, seed.draft.id); return rendered.host; } });
     const anon = await openRecipientLiveHost({ enabled: () => true, requestedMode: 'edit', signal: editLife.signal,
       location: new URL(made.href, origin), history: { replaceState: editScrub }, fetchImpl: async (url, init) => {
-        expect(editScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1'); return server.fetch(url, init);
+        expect(editScrub).toHaveBeenCalledExactlyOnceWith(null, '', '/editor.html?live=1');
+        const response = await server.fetch(url, init);
+        if (init?.method === 'PUT') {
+          guestPuts++; expect(response.status).toBe(200);
+          if (dropGuestAck) { dropGuestAck = false; return new Response('not JSON', { status: 200 }); }
+        }
+        return response;
       },
       mountOrdinary: async seed => { guest = setup(seed.mode, seed.snapshot, seed.draft.id); return guest.host; } });
     expect(view.kind).toBe('mounted'); expect(anon.kind).toBe('mounted');
@@ -478,14 +492,32 @@ describe('disabled actual shared-host mounting seam', () => {
     expect(rendered.field.readOnly).toBe(true);
     expect(view.session.setMode('edit')).toBe(false);
     editor.type('owner edit');
+    expect(await own.session.save()).toBe(false);
+    expect(editor.notify).toHaveBeenLastCalledWith('unavailable');
+    expect(editor.field.value).toBe('owner edit');
+    expect(editor.editor.canUndo).toBe(true);
+    expect(await own.session.save()).toBe(false);
+    expect(ownerPuts).toBe(1);
+    await vi.waitFor(async () => { await own.session.poll(); expect(own.session.base().identity.revision).toBe(2); });
+    expect(own.session.remoteDirty()).toBe(false);
     expect(await own.session.save()).toBe(true);
+    expect(ownerPuts).toBe(1);
     await vi.waitFor(async () => { await view.session.poll(); expect(rendered.field.value).toBe('owner edit'); });
     await vi.waitFor(async () => { await anon.session.poll(); expect(guest.field.value).toBe('owner edit'); });
     // A remote baseline was loaded through normal editor, not a native undo record.
     expect(guest.editor.canUndo).toBe(false);
     await guest.saver.persist(); // normal local mirror save, never a remote publish by itself
     guest.type('anonymous edit');
+    expect(await anon.session.save()).toBe(false);
+    expect(guest.notify).toHaveBeenLastCalledWith('unavailable');
+    expect(guest.field.value).toBe('anonymous edit');
+    expect(guest.editor.canUndo).toBe(true);
+    expect(await anon.session.save()).toBe(false);
+    expect(guestPuts).toBe(1);
+    await vi.waitFor(async () => { await anon.session.poll(); expect(anon.session.base().identity.revision).toBe(3); });
+    expect(anon.session.remoteDirty()).toBe(false);
     expect(await anon.session.save()).toBe(true);
+    expect(guestPuts).toBe(1);
     await vi.waitFor(async () => { await view.session.poll(); expect(rendered.field.value).toBe('anonymous edit'); });
     await vi.waitFor(async () => { await own.session.poll(); expect(own.session.pending()?.content.text).toBe('anonymous edit'); });
     expect(editor.field.value).toBe('owner edit'); // own saved undo remains available
