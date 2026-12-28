@@ -353,6 +353,116 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect((await f.request(a.path + '/content?' + params(head), 'GET', f.owner)).status).toBe(200);
   });
 
+  test('history is owner-only, exact, and pruning during R2 fetch denies the stale response', async () => {
+    const f = await fixture(), a = await f.create();
+    const path = a.path + '/history';
+    expect((await f.request(path, 'GET', f.owner)).body.versions).toEqual([]);
+    expect((await f.request(path, 'GET', a.auth)).status).toBe(404);
+    let head = a.head;
+    for (let i = 0; i < 10; i++) {
+      const result = await f.request(a.path, 'PUT', a.auth, { ...fields(head), ...next() });
+      expect(result.status).toBe(200);
+      head = result.body as Head;
+    }
+    const list = (await f.request(path, 'GET', f.owner)).body.versions as Array<Head & Record<string, unknown>>;
+    expect(list).toHaveLength(10);
+    expect(list[9]).toMatchObject(fields(a.head));
+    for (const version of list) {
+      expect(version).not.toHaveProperty('originalId');
+      expect(version).not.toHaveProperty('wrappedKey');
+      expect(version).not.toHaveProperty('object_key');
+    }
+    const old = path + '?' + params(a.head);
+    expect((await f.request(old, 'GET', a.auth)).status).toBe(404);
+    expect((await f.request(old, 'GET', f.other)).status).toBe(404);
+    expect((await f.request(path + '?' + params(head), 'GET', f.owner)).status).toBe(404);
+    expect((await f.request(path + '?' + params({ ...a.head, commitId: ID() }), 'GET', f.owner)).status).toBe(404);
+    expect((await f.request(old + '&token=secret', 'GET', f.owner)).status).toBe(400);
+    const found = await f.request(old, 'GET', f.owner);
+    expect(found.body.content).toEqual(a.encrypted.content);
+    expect(found.body.head).toMatchObject({ originalId: f.original.id, wrappedKey: a.grant.value.wrappedKey });
+
+    const originalGet = f.r2.get.bind(f.r2), arrived = deferred(), release = deferred();
+    const snapshotKey = f.d1.db.prepare('SELECT object_key FROM live_share_versions WHERE doc_id=? AND revision=1').get(a.doc)?.object_key;
+    f.r2.get = async key => {
+      const value = await originalGet(key);
+      if (key === snapshotKey) { arrived.resolve(); await release.promise; }
+      return value;
+    };
+    const pending = f.request(old, 'GET', f.owner);
+    await arrived.promise;
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(head), ...next() })).status).toBe(200);
+    release.resolve();
+    expect((await pending).status).toBe(404);
+    expect((await f.request(old, 'GET', f.owner)).status).toBe(404);
+    expect(f.liveObjects()).toBe(11);
+  });
+
+  test('a commit that could exceed the prune claim budget fails without changing the head or history', async () => {
+    const f = await fixture(), a = await f.create();
+    let head = a.head;
+    for (let i = 0; i < 10; i++) {
+      const result = await f.request(a.path, 'PUT', a.auth, { ...fields(head), ...next() });
+      expect(result.status).toBe(200);
+      head = result.body as Head;
+    }
+    const count = () => f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count;
+    const seed = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (?, 'user_a', 'fenced', ?)");
+    for (let i = 0; i < LIVE_MAX_UPLOAD_CLAIMS - 9; i++) seed.run('live/fenced/' + i, INITIAL);
+    const history = (await f.request(a.path + '/history', 'GET', f.owner)).body;
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(head), ...next() })).status).toBe(409);
+    expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 9);
+    expect((await f.request(a.path, 'GET', f.owner)).body).toMatchObject(fields(head));
+    expect((await f.request(a.path + '/history', 'GET', f.owner)).body).toEqual(history);
+    expect(f.liveObjects()).toBe(11);
+  });
+
+  test('two concurrent owners edits at the prune budget cannot overbook durable claims', async () => {
+    const f = await fixture(), a = await f.create(), b = await f.create();
+    let headA = a.head, headB = b.head;
+    for (let i = 0; i < 10; i++) {
+      const ra = await f.request(a.path, 'PUT', a.auth, { ...fields(headA), ...next() });
+      const rb = await f.request(b.path, 'PUT', b.auth, { ...fields(headB), ...next() });
+      expect(ra.status).toBe(200); expect(rb.status).toBe(200);
+      headA = ra.body as Head; headB = rb.body as Head;
+    }
+    const seed = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (?, 'user_a', 'fenced', ?)");
+    for (let i = 0; i < LIVE_MAX_UPLOAD_CLAIMS - 10; i++) seed.run('live/fenced/' + i, INITIAL);
+    const count = () => Number(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count);
+    const originalPut = f.r2.put.bind(f.r2), arrivedA = deferred(), arrivedB = deferred(), releaseA = deferred(), releaseB = deferred();
+    f.r2.put = async (key, bytes) => {
+      if (key.startsWith('live/' + a.doc + '/')) { arrivedA.resolve(); await releaseA.promise; }
+      if (key.startsWith('live/' + b.doc + '/')) { arrivedB.resolve(); await releaseB.promise; }
+      await originalPut(key, bytes);
+    };
+    const pendingA = f.request(a.path, 'PUT', a.auth, { ...fields(headA), ...next() });
+    const pendingB = f.request(b.path, 'PUT', b.auth, { ...fields(headB), ...next() });
+    await Promise.all([arrivedA.promise, arrivedB.promise]);
+    expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 8);
+    releaseA.resolve();
+    expect((await pendingA).status).toBe(409);
+    expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 9);
+    releaseB.resolve();
+    expect((await pendingB).status).toBe(200);
+    expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 10);
+    expect(f.liveObjects()).toBe(22);
+    expect((await f.request(a.path, 'GET', f.owner)).body).toMatchObject(fields(headA));
+    expect((await f.request(b.path + '/history', 'GET', f.owner)).body.versions).toHaveLength(10);
+  });
+
+  test('a failed history transaction cannot acknowledge or replace the live head', async () => {
+    const f = await fixture(), a = await f.create();
+    f.d1.db.exec("CREATE TRIGGER synthetic_history_failure BEFORE INSERT ON live_share_versions BEGIN SELECT RAISE(ABORT, 'synthetic history failure'); END");
+    expect((await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() })).status).toBe(503);
+    expect((await f.request(a.path, 'GET', f.owner)).body).toMatchObject(fields(a.head));
+    expect((await f.request(a.path + '/history', 'GET', f.owner)).body.versions).toEqual([]);
+    expect((await f.request(a.path + '/content?' + params(a.head), 'GET', f.owner)).body.content).toEqual(a.encrypted.content);
+    expect(f.d1.db.prepare('SELECT state FROM live_share_orphans').get()?.state).toBe('written');
+    f.advance(3_600_001);
+    expect(await f.deps.liveShare!.sweep(f.now(), 3_600_000, 10)).toBe(1);
+    expect(f.liveObjects()).toBe(1);
+  });
+
   test('uses existing account and IP read/upload rate gates without using document secrets as keys', async () => {
     const f = await fixture(), a = await f.create();
     const seen: Array<[string, string]> = [];

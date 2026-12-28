@@ -169,6 +169,18 @@ try {
   const inspected=await dispatch(path+'/content?'+params(h3),'GET',owner);
   eq(inspected.head.originalId,originalId);
   eq(open(master,inspected.head.wrappedKey,wrappedAAD(doc,h3.generation,h3.epoch,originalId)).toString('hex'),fresh.key.toString('hex'));
+  await dispatch(path+'/history','GET',guest,undefined,404);
+  await dispatch(path+'/history','GET',newGuest,undefined,404);
+  await dispatch(path+'/history','GET',other,undefined,404);
+  const history=await dispatch(path+'/history','GET',owner);
+  eq(history.versions.map(v=>[v.revision,v.epoch]),[[2,1],[1,1]]);
+  eq(Object.hasOwn(history.versions[0],'wrappedKey'),false);
+  const first=await dispatch(path+'/history?'+params(h1),'GET',owner);
+  const oldEpochKey=open(master,first.head.wrappedKey,wrappedAAD(doc,h1.generation,1,originalId));
+  eq(oldEpochKey.toString('hex'),l.key.toString('hex'));
+  eq(open(oldEpochKey,first.content,aad(doc,h1)).toString(),initial);
+  await dispatch(path+'/history?'+params(h1),'GET',newGuest,undefined,404);
+  await dispatch(path+'/history?'+params(h3),'GET',owner,undefined,404);
   const guard={id:doc,...head(h3),grantPresent:true,fingerprint:original.fingerprint};
   const privatePath='/account/docs/'+originalId+'?base=1&key='+keyId+'&keepDeleted=1';
   const privateSaved={...privatePayload(2,'reviewed','retained view'),liveSaveBack:guard};

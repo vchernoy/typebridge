@@ -5,9 +5,11 @@ import { sha256Hex } from '../../server/src/api';
 import { LiveShareStore } from '../../server/src/live-share-store';
 import { AccountClient } from './client';
 import { generateKey, sealLiveDocument, wrapLiveKey, WrongKeyError } from './keys';
-import { readConfirmedOriginal, readOwnedLiveRevision, saveReviewedLiveRevisionBack, type LiveIdentity } from './live-share-document';
+import { listOwnedLiveHistory, readOwnedLiveHistoryVersion, readConfirmedOriginal, readOwnedLiveRevision, saveReviewedLiveRevisionBack, type LiveIdentity } from './live-share-document';
 import { deleteStoredDocument, openStoredDocument, saveDocument, setUpAccount } from './session';
 import type { AccountDocumentContent } from './documents';
+import { diffText } from '../editor/text-diff';
+import { recoveryVersionContent } from '../editor/version-policy';
 
 const ID = () => randomBytes(16).toString('hex');
 const NOW = 1_700_000_000_000;
@@ -209,5 +211,40 @@ describe('durable original binding, source and restore ABA fences', () => {
       return new Response(JSON.stringify(body), { status: response.status });
     });
     await expect(readOwnedLiveRevision({ ...f.owner, client: tampered }, f.identity)).rejects.toBeInstanceOf(WrongKeyError);
+  });
+});
+
+describe('owner-only historical snapshots with ordinary recovery semantics', () => {
+  it('authenticates old epoch ciphertext, reuses ordinary diff and opens it as a separate document', async () => {
+    const f = await fixture();
+    expect(await listOwnedLiveHistory(f.owner, f.identity.id)).toEqual([]);
+    await f.edit();
+    await f.revoke();
+    const h3 = await f.reissue();
+    await f.revoke();
+    const h4 = await f.reissue();
+    const versions = await listOwnedLiveHistory(f.owner, f.identity.id);
+    expect(versions.map(v => [v.revision, v.epoch])).toEqual([[h3.revision, h3.epoch], [2, 1], [1, 1]]);
+    expect(versions.every(v => Object.keys(v).includes('sealedBytes') && !Object.keys(v).includes('wrappedKey'))).toBe(true);
+    const initial = await readOwnedLiveHistoryVersion(f.owner, versions[2]!);
+    expect(initial).toMatchObject({ revision: 1, text: shared.text, title: shared.title, format: shared.format, size: shared.text.length * 2 });
+    const prior = await readOwnedLiveHistoryVersion(f.owner, versions[1]!);
+    expect(prior.text).toBe('Later');
+    expect(diffText(prior.text, initial.text)).toEqual([{ kind: 'old', text: 'Later' }, { kind: 'new', text: shared.text }]);
+    const modern = await readOwnedLiveHistoryVersion(f.owner, versions[0]!);
+    expect(modern.text).toBe(shared.text);
+    const recovery = recoveryVersionContent(initial), recoveryId = ID();
+    await saveDocument(f.client, f.unlocked, recoveryId, 0, accountPayload(recovery));
+    expect(await openStoredDocument(f.client, f.unlocked, recoveryId)).toEqual({ revision: 1, ...accountPayload(recovery) });
+    expect(await f.stored()).toEqual({ revision: 1, ...accountPayload(original) });
+    expect((await readOwnedLiveRevision(f.owner, h4)).content).toEqual(shared);
+    await expect(readOwnedLiveHistoryVersion(f.owner, { ...versions[2]!, commitId: ID() })).rejects.toMatchObject({ status: 404 });
+    await expect(readOwnedLiveHistoryVersion(f.owner, { ...versions[2]!, savedAt: versions[2]!.savedAt + 1 })).rejects.toMatchObject({ reason: 'source_changed' });
+    // Old-epoch bearer capability remains revoked; keys do not accompany list metadata.
+    const denied = await f.server.fetch(TEST_API + '/live/' + f.identity.id + '/history', { headers: { Authorization: 'Live ' + f.grant } });
+    expect(denied.status).toBe(404);
+    const otherToken = await testToken('user_b', NOW);
+    const other = new AccountClient(TEST_API, async () => otherToken, f.server.fetch);
+    await expect(listOwnedLiveHistory({ ...f.owner, client: other }, f.identity.id)).rejects.toMatchObject({ status: 404 });
   });
 });

@@ -9,6 +9,8 @@ import { AccountLockedError } from './account';
 import type { AccountDocumentContent } from './documents';
 import { openLiveDocument, unwrapLiveKey } from './keys';
 import { decryptStoredDocument, saveDocument } from './session';
+import type { StoredVersion } from '../editor/versions';
+import { VERSIONS_MAX, VERSIONS_MAX_BYTES } from '../editor/version-policy';
 
 export interface LiveIdentity {
   id: string;
@@ -72,20 +74,70 @@ function envelope(value: unknown) {
 
 type OwnerAccount = Pick<Account, 'client' | 'use' | 'unlocked'>;
 
-/** Read exactly the inspected revision using the owner's account, never the share token. */
-export async function readOwnedLiveRevision(account: OwnerAccount, identity: LiveIdentity): Promise<ReviewedLiveRevision> {
-  const expected = { ...identity };
+async function readOwnedPayload(account: OwnerAccount, identity: LiveIdentity, historical = false) {
+  const { id, generation, revision, commitId, epoch } = identity;
+  const expected = { id, generation, revision, commitId, epoch };
   if (!validIdentity(expected)) throw new LiveSaveBackError('invalid_source');
   const unlocked = account.use();
   if (!unlocked) throw new AccountLockedError();
-  const reply = record(await account.client.liveOwnerContent(expected.id, expected));
+  const reply = record(await (historical ? account.client.liveOwnerHistory(expected.id, expected) : account.client.liveOwnerContent(expected.id, expected)));
   const head = record(reply?.head);
   if (!head || !sameIdentity(expected, head)) throw new LiveSaveBackError('source_changed');
-  if (typeof head.originalId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(head.originalId) || typeof head.grantPresent !== 'boolean') throw new LiveSaveBackError('invalid_source');
+  if (typeof head.originalId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(head.originalId)) throw new LiveSaveBackError('invalid_source');
   const key = await unwrapLiveKey(unlocked.masterKey, expected.id, expected.generation, expected.epoch, head.originalId, envelope(head.wrappedKey));
   const content = documentContent(await openLiveDocument(key, expected, envelope(reply?.content)));
   if (account.unlocked !== unlocked) throw new AccountLockedError();
-  return { identity: expected, content, keyId: unlocked.keyId, originalId: head.originalId, grantPresent: head.grantPresent };
+  return { identity: expected, content, keyId: unlocked.keyId, originalId: head.originalId, head };
+}
+
+/** Read exactly the inspected revision using the owner's account, never the share token. */
+export async function readOwnedLiveRevision(account: OwnerAccount, identity: LiveIdentity): Promise<ReviewedLiveRevision> {
+  const { head, ...reviewed } = await readOwnedPayload(account, identity);
+  if (typeof head.grantPresent !== 'boolean') throw new LiveSaveBackError('invalid_source');
+  return { ...reviewed, grantPresent: head.grantPresent };
+}
+
+/** Ciphertext size is not the plaintext character count shown by the ordinary history dialog. */
+export interface LiveHistoryInfo extends LiveIdentity {
+  savedAt: number;
+  keptAt: number;
+  sealedBytes: number;
+}
+
+function historyInfo(value: unknown): LiveHistoryInfo {
+  const row = record(value);
+  if (!row || !validIdentity(row as unknown as LiveIdentity) ||
+      typeof row.savedAt !== 'number' || !Number.isSafeInteger(row.savedAt) ||
+      typeof row.keptAt !== 'number' || !Number.isSafeInteger(row.keptAt) ||
+      typeof row.sealedBytes !== 'number' || !Number.isSafeInteger(row.sealedBytes) || row.sealedBytes < 1 || row.sealedBytes > VERSIONS_MAX_BYTES) throw new LiveSaveBackError('invalid_source');
+  const identity = row as unknown as LiveIdentity;
+  return { id: identity.id, generation: identity.generation, revision: identity.revision, commitId: identity.commitId, epoch: identity.epoch,
+    savedAt: row.savedAt, keptAt: row.keptAt, sealedBytes: row.sealedBytes };
+}
+
+/** Metadata is intentionally owner-only; plaintext counts require decryption of a version. */
+export async function listOwnedLiveHistory(account: OwnerAccount, id: string): Promise<LiveHistoryInfo[]> {
+  if (!isId(id)) throw new LiveSaveBackError('invalid_source');
+  const unlocked = account.use();
+  if (!unlocked) throw new AccountLockedError();
+  const response = record(await account.client.liveOwnerHistory(id));
+  if (account.unlocked !== unlocked) throw new AccountLockedError();
+  if (!Array.isArray(response?.versions) || response.versions.length > VERSIONS_MAX) throw new LiveSaveBackError('invalid_source');
+  const versions = response.versions.map(historyInfo);
+  if (versions.some((v, i) => v.id !== id || (i > 0 && (v.revision >= versions[i - 1]!.revision || v.generation !== versions[i - 1]!.generation))) ||
+      versions.reduce((sum, v) => sum + v.sealedBytes, 0) > VERSIONS_MAX_BYTES) throw new LiveSaveBackError('invalid_source');
+  return versions;
+}
+
+/** Load exactly one retained snapshot into the same StoredVersion shape used for normal
+ * history diff and Open as new document. This never writes an original or a live head. */
+export async function readOwnedLiveHistoryVersion(account: OwnerAccount, info: LiveHistoryInfo): Promise<StoredVersion> {
+  const expected = historyInfo(info);
+  const { content, head } = await readOwnedPayload(account, expected, true);
+  const actual = historyInfo(head);
+  if (expected.savedAt !== actual.savedAt || expected.keptAt !== actual.keptAt || expected.sealedBytes !== actual.sealedBytes) throw new LiveSaveBackError('source_changed');
+  return { documentId: expected.id, revision: expected.revision, savedAt: expected.savedAt, keptAt: expected.keptAt,
+    size: 2 * content.text.length, ...content };
 }
 
 /** Read the exact private original via the same normal account decryption code, with an

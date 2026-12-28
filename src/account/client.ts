@@ -176,6 +176,12 @@ export class AccountClient {
     return this.request('GET', `live/${encodeURIComponent(id)}/content?${params}`);
   }
 
+  /** Owner-only retained history list or exact historical ciphertext; no live capability. */
+  async liveOwnerHistory(id: string, base?: { generation: string; revision: number; commitId: string; epoch: number }): Promise<unknown> {
+    const query = base ? '?' + new URLSearchParams({ generation: base.generation, revision: String(base.revision), commitId: base.commitId, epoch: String(base.epoch) }) : '';
+    return this.request('GET', `live/${encodeURIComponent(id)}/history${query}`);
+  }
+
   /** Deletes revision `revision`, only from the account whose master key is `keyId`. */
   async delete(id: string, revision: number, keyId: string): Promise<void> {
     await this.request('DELETE', `account/docs/${encodeURIComponent(id)}?revision=${revision}&key=${encodeURIComponent(keyId)}`);

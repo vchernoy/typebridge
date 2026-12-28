@@ -21,3 +21,12 @@ export function versionsToDrop<T extends { savedAt: number; size: number }>(newe
   });
 }
 
+
+/** Shared recovery-copy presentation; opening history never edits the existing document. */
+export function formatVersionDate(time: number): string {
+  return new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+export function recoveryVersionContent(version: { title: string; text: string; format?: 'plain' | 'markdown'; savedAt: number }) {
+  return { title: `${version.title} (${formatVersionDate(version.savedAt)})`, text: version.text, format: version.format ?? 'plain' };
+}

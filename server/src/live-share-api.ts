@@ -1,7 +1,7 @@
 /** Live Share API (#692), available only in a separately opted-in local Worker. */
 import {
   LIVE_MAX_DOC_BYTES, LIVE_MAX_EXPIRY_MS, LIVE_MAX_REVISION, matches,
-  type LiveAuthority, type LiveBase, type LiveGrant, type LiveRevision, type LiveRow, type LiveShareStore,
+  type LiveAuthority, type LiveBase, type LiveGrant, type LiveRevision, type LiveRow, type LiveVersionInfo, type LiveShareStore,
 } from './live-share-store';
 
 export interface LiveContext {
@@ -83,6 +83,11 @@ function publicHead(row: LiveRow, owner: boolean, now: number) {
   };
 }
 
+function publicVersion(row: LiveVersionInfo) {
+  return { id: row.doc_id, generation: row.generation, revision: row.revision, commitId: row.commit_id, epoch: row.epoch,
+    sealedBytes: row.size, savedAt: row.saved_at, keptAt: row.kept_at };
+}
+
 async function readJson(ctx: LiveContext, max: number): Promise<Record<string, unknown> | 'too-large' | null> {
   const bytes = await ctx.readBody(max);
   if (bytes === 'too-large') return bytes;
@@ -104,7 +109,18 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
     const current = await head();
     return current ? ctx.reply(409, { error: 'conflict', head: publicHead(current, owner !== null, ctx.now()) }) : hidden();
   };
-  if (!id(doc) || extra !== undefined || (operation !== undefined && !['content', 'revoke', 'reissue'].includes(operation))) return hidden();
+  if (!id(doc) || extra !== undefined || (operation !== undefined && !['content', 'revoke', 'reissue', 'history'].includes(operation))) return hidden();
+  if (operation === 'history') {
+    if (owner === null) return hidden(); // No historical metadata or keys for ANY share token.
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    if (!(await head())) return hidden();
+    if (url.search === '') return ctx.reply(200, { versions: (await ctx.store.history(doc, owner)).map(publicVersion) });
+    const expected = baseQuery(url);
+    if (!expected || [...url.searchParams.keys()].length !== 4 || [...url.searchParams.keys()].some(key => !['generation', 'revision', 'commitId', 'epoch'].includes(key))) return fail(400, 'bad_revision');
+    const found = await ctx.store.historyContent(doc, owner, expected);
+    return found ? ctx.reply(200, { head: { ...publicVersion(found.row), originalId: found.row.original_id, wrappedKey: JSON.parse(found.row.wrapped_key) as unknown },
+      content: JSON.parse(decoder.decode(found.bytes)) as unknown }) : hidden();
+  }
   if (operation === 'content') {
     if (method !== 'GET') return fail(405, 'method_not_allowed');
     const expected = baseQuery(url);

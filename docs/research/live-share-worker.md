@@ -55,7 +55,7 @@ can become live; only settled discards can be forgotten after successful deletio
 IDs; it deliberately fails closed when too many unknown writers remain. This is bounded local
 prototype recovery, not a full automated production retention policy.
 
-Earlier checkpoints discarded replaced content; the owner-history checkpoint below retains a bounded subset of prior saved revisions. Other limits in this local slice: 16 working versions/account, 4 MiB
+Earlier checkpoints discarded replaced content; the owner-history checkpoint below retains a bounded subset of prior saved revisions. Other limits in this local slice: 16 working copies/account, 4 MiB
 sealed content per version, at most 4096 revisions per document, link expiry within seven days. Existing rate-limit
 bindings are reused for guest IP and owner account requests; actual request budget (multiple
 windows behind one NAT), pricing and a suitable dedicated limit are not yet assessed. These are
@@ -163,3 +163,15 @@ retention function at every commit. All pruned ciphertexts become tracked discar
 Before the final CAS there is an atomic reserve for the maximum number of pruned
 existing snapshots; together with the consumed upload claim the 64-claim cap remains
 bounded. The current live object is never pruned, and R2 sweeps exclude retained objects.
+
+The owner-only GET history route lists bounded metadata and loads exactly one retained
+revision by generation/revision/commit/epoch, rechecking ownership and exact object
+identity after R2 returns. All guests, including the current Edit and View link, are
+denied; prior epoch keys are available only through the authenticated owner wrapper.
+A revoked guest may retain what they downloaded before revocation; the server does not
+give them new historical data. The adapter uses the same owner decryption path and emits
+a normal StoredVersion for existing text diff and open-as-new document recovery. Shared
+historical size metadata is sealed bytes, never mislabeled as plaintext characters.
+There is no in-place shared restore endpoint, no separate editor, no history UI hookup,
+and no per-keystroke replay claim. Full restore/rollback protection remains a separate
+production gate.

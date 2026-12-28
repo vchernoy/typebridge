@@ -7,6 +7,7 @@ import type { DocumentFormat } from '../editor/document-fields';
 import { diffText, foldSame, type DiffPart } from '../editor/text-diff';
 import { deleteVersions, getVersion, keepHistory, listVersions, type StoredVersion, type VersionInfo } from '../editor/versions';
 import { askConfirmChoice } from './confirm-dialog';
+import { formatVersionDate as when, recoveryVersionContent } from '../editor/version-policy';
 
 type Shown = { id: string; title: string; text: string; format: DocumentFormat; private: boolean };
 
@@ -25,7 +26,6 @@ const PLAIN_MAX_CHARS = 100_000;
 /** Comparing long texts takes a moment, so held arrow keys compare only the version they stop on. */
 const CHOICE_PAUSE_MS = 100;
 
-const when = (time: number): string => new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const characters = (count: number): string => `${count.toLocaleString()} ${count === 1 ? 'character' : 'characters'}`;
 
 /** Length of a version, and how much it differs from the version before it. */
@@ -179,7 +179,7 @@ export function setupHistoryDialog(deps: HistoryDialogDeps): void {
   async function openVersion(version: StoredVersion): Promise<void> {
     const date = when(version.savedAt);
     try {
-      const created = await deps.createDocument({ title: `${version.title} (${date})`, text: version.text, format: version.format ?? 'plain' });
+      const created = await deps.createDocument(recoveryVersionContent(version));
       deps.announce(
         created.opened ? `Opened the version of ${date} as a new document.` : `The version of ${date} was saved in Documents as a new document; current text was kept.`,
         { keepConflict: created.conflict },

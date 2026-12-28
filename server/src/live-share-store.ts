@@ -34,6 +34,23 @@ export interface LiveRow {
   updated_at: number;
   saved_at: number;
 }
+export interface LiveVersionInfo {
+  doc_id: string;
+  generation: string;
+  revision: number;
+  commit_id: string;
+  epoch: number;
+  size: number;
+  saved_at: number;
+  kept_at: number;
+}
+interface LiveVersionRow extends LiveVersionInfo {
+  owner_id: string;
+  original_id: string;
+  wrapped_key: string;
+  object_key: string;
+}
+
 export interface LiveRevision {
   commitId: string;
   content: Uint8Array;
@@ -85,6 +102,37 @@ export class LiveShareStore {
     const bytes = new Uint8Array(await object.arrayBuffer());
     const again = await this.head(id, authority, now());
     if (!again || !matches(again, base) || row.object_key !== again.object_key || bytes.byteLength !== again.size) return null;
+    return { row: again, bytes };
+  }
+
+  // A restored/moved document cannot expose snapshots from another owner, original,
+  // generation, or future revision. Only the owner route calls these methods.
+  private static historyJoin = `FROM live_share_versions v JOIN live_share_docs d
+    ON v.doc_id = d.id AND v.owner_id = d.owner_id AND v.original_id = d.original_id
+    AND v.generation = d.generation AND v.revision < d.revision AND v.epoch <= d.epoch
+    WHERE d.id = ? AND d.owner_id = ?`;
+
+  async history(id: string, owner: string): Promise<LiveVersionInfo[]> {
+    const { results } = await this.db.prepare(`SELECT v.doc_id, v.generation, v.revision, v.commit_id, v.epoch, v.size, v.saved_at, v.kept_at
+      ${LiveShareStore.historyJoin} ORDER BY v.revision DESC`).bind(id, owner).all<LiveVersionInfo>();
+    return results;
+  }
+
+  private historical(id: string, owner: string, base: LiveBase): Promise<LiveVersionRow | null> {
+    return this.db.prepare(`SELECT v.* ${LiveShareStore.historyJoin}
+      AND v.generation = ? AND v.revision = ? AND v.commit_id = ? AND v.epoch = ?`).bind(id, owner, ...baseParams(base)).first<LiveVersionRow>();
+  }
+
+  /** Recheck the retained identity AND owner after obtaining ciphertext. Pruning,
+   * generation change or a divergent restored object racing this read fails closed. */
+  async historyContent(id: string, owner: string, base: LiveBase): Promise<{ row: LiveVersionRow; bytes: Uint8Array } | null> {
+    const row = await this.historical(id, owner, base);
+    if (!row) return null;
+    const object = await this.objects.get(row.object_key);
+    if (!object) return null;
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    const again = await this.historical(id, owner, base);
+    if (!again || row.object_key !== again.object_key || row.wrapped_key !== again.wrapped_key || row.original_id !== again.original_id || bytes.byteLength !== again.size) return null;
     return { row: again, bytes };
   }
 
