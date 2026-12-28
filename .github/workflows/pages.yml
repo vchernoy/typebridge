@@ -15,6 +15,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       upload-pages-artifact: true
+      # Explicit operator opt-in; absent or any value other than literal 1 stays off.
+      live-share-enabled: ${{ vars.TYPEBRIDGE_LIVE_SHARE == '1' }}
       # Lint, typecheck, unit tests and the production build gate deployment. The browser jobs run
       # for the same revision in CI's own push run (ci.yml), so they no longer delay the release.
       skip-browser: true
