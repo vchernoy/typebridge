@@ -175,3 +175,13 @@ historical size metadata is sealed bytes, never mislabeled as plaintext characte
 There is no in-place shared restore endpoint, no separate editor, no history UI hookup,
 and no per-keystroke replay claim. Full restore/rollback protection remains a separate
 production gate.
+
+Local verification for this history slice: 125 test files / 1,140 tests, including 43
+focused account/Worker/ordinary-history tests, passed. Actual pinned Miniflare
+4.20260730.0 local Workerd/D1/R2 passed 69 assertions, including owner historical
+decryption across reissue, wrong owner/guest denial, and rejected current-head history
+lookup. The SQLite tests additionally covered 48-revision policy parity, sealed byte
+and count caps, concurrent claim reservations, history insert failure rolling back the
+head, and prune during an in-flight read. Lint, format check, typecheck, and build passed.
+The normal Playwright Chromium download failed with CDN HTTP 403, so no browser test
+was executed; browser verification remains required.
