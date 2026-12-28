@@ -44,10 +44,20 @@ and unchanged wrapped envelopes; the server cannot prove the underlying random e
 changed. Real client key rotation and envelope/AAD review are still release gates.
 
 D1 contains operational metadata and bounded historical commit/digest ledgers, R2 contains
-ciphertext under immutable random keys, and a separate orphan table fences claimed uploads. A
-prior revision is not persisted as a recoverable history entry: it is eligible for deletion once
-a newer one wins. Limits in this local slice: 16 working versions/account, 4 MiB sealed content
-per version, at most 4096 revisions per document, link expiry within seven days. Existing rate-limit
+ciphertext under immutable random keys, and a separate orphan table tracks claimed uploads.
+A pending upload becomes written only after the R2 put settles. Aging a pending claim fences it
+and allows deleting the key, but deliberately retains that fence: a delayed or unknown writer
+might still put after the deletion. When a late successful writer settles, it converts the fence
+to a durable discard, so a failed subsequent deletion is retryable across restart. Uncertain
+failed/abandoned writes retain fences and may be swept repeatedly. Only settled written claims
+can become live; only settled discards can be forgotten after successful deletion. The cap of
+64 outstanding claims per account is atomic even for concurrent creation of different document
+IDs; it deliberately fails closed when too many unknown writers remain. This is bounded local
+prototype recovery, not a full automated production retention policy.
+
+A prior revision is not persisted as a recoverable history entry: it is eligible for deletion
+once a newer one wins. Other limits in this local slice: 16 working versions/account, 4 MiB
+sealed content per version, at most 4096 revisions per document, link expiry within seven days. Existing rate-limit
 bindings are reused for guest IP and owner account requests; actual request budget (multiple
 windows behind one NAT), pricing and a suitable dedicated limit are not yet assessed. These are
 conservative **local test bounds**, not approved production product limits.
@@ -78,9 +88,18 @@ Before any production enablement:
 - Add recovery/deletion/expiry and restore fencing; restoring older D1 backups must not restore a
   revoked token. No restore of this experimental metadata is supported.
 - Design and verify scheduled cleanup with the existing Worker query budget and abandoned-upload
-  failure modes (notably process termination after R2 writes). Currently the bounded cleanup is
-  invoked by writes and tested directly; it is not wired to production cron. Expired/closed
-  current ciphertext remains owner-readable, and consumes the finite document limit.
+  failure modes (notably process termination after R2 writes). The local durable fence design
+  intentionally never forgets an unsettled writer. Define and verify a quiescence/reconciliation
+  procedure that can reclaim permanently abandoned fences without trusting elapsed time alone;
+  otherwise a user with 64 outstanding claims will have writes refused. Currently the bounded
+  cleanup is invoked by writes and tested directly; it is not wired to production cron.
+  Expired/closed current ciphertext remains owner-readable, and consumes the finite document limit.
+- Current revoke uses full content-head CAS per the research design. A writer repeatedly beating
+  that CAS could delay revocation; consider owner revoke authenticated to the same document and
+  generation/active epoch rather than content revision, rejecting stale previous-epoch revokes.
+  This is a separate security/API decision, not changed in this local slice. Likewise the local
+  4096 revision limit prevents both save and reissue when exhausted; define migration/recovery or
+  replacement of a capped working copy without reviving prior capabilities before enabling.
 - Explicit owner-only Save Back must use the private account document's own CAS and key ID,
   with a chosen destination and known revision; never auto-overwrite the original.
 - Implement UI and real two-window/independent-client acceptance, including focused clean Edit,

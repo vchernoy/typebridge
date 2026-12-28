@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { accountTestServer, TEST_API, testToken } from './test-account-server';
 import { sha256Hex } from './api';
-import { LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_REVISION, LiveShareStore } from './live-share-store';
+import { LIVE_MAX_DOC_BYTES, LIVE_MAX_DOCUMENTS, LIVE_MAX_REVISION, LIVE_MAX_UPLOAD_CLAIMS, LiveShareStore } from './live-share-store';
 
 const ID = () => randomBytes(16).toString('hex');
 const TOKEN = () => randomBytes(32).toString('base64url');
@@ -183,11 +183,24 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     await arrived.promise;
     f.advance(3_600_001);
     expect(await f.deps.liveShare!.sweep(f.now(), 3_600_000, 10)).toBe(1);
+    expect(f.d1.db.prepare('SELECT state FROM live_share_orphans').get()?.state).toBe('fenced');
+    // Exact review regression: the first deletion succeeded *before* the delayed put, then
+    // the deletion after the put fails. A durable discard must still track that R2 object.
+    const originalDelete = f.r2.delete.bind(f.r2);
+    f.r2.delete = async () => { throw new Error('synthetic failure'); };
     release.resolve();
     expect((await pending).status).toBe(409);
+    expect(f.r2.objects.size).toBe(2);
+    const orphan = f.d1.db.prepare('SELECT object_key, state FROM live_share_orphans').get();
+    expect(orphan?.state).toBe('discard');
+    expect(f.r2.objects.has(orphan?.object_key as string)).toBe(true);
+    const restarted = new LiveShareStore(f.d1, f.r2, ID);
+    f.r2.delete = originalDelete;
+    expect(await restarted.sweep(f.now(), 0, 10)).toBe(1);
     expect(f.r2.objects.size).toBe(1);
+    expect(f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count).toBe(0);
+    expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(200);
     f.r2.put = originalPut;
-    const originalDelete = f.r2.delete.bind(f.r2);
     f.r2.delete = async () => { throw new Error('synthetic failure'); };
     const saved = await f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
     expect(saved.status).toBe(200);
@@ -197,6 +210,53 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(await f.deps.liveShare!.sweep(f.now(), 0, 10)).toBe(1);
     expect(f.r2.objects.size).toBe(1);
     expect((await f.request(a.path + '/content?' + params(saved.body as Head), 'GET', a.auth)).status).toBe(200);
+  });
+
+  test('an unknown/failed put retains a fence across restart and later sweeps without deleting live content', async () => {
+    const f = await fixture(), a = await f.create('edit', undefined, INITIAL + 10_800_000);
+    const originalPut = f.r2.put.bind(f.r2), arrived = deferred(), release = deferred();
+    f.r2.put = async (key, value) => {
+      arrived.resolve(); await release.promise; await originalPut(key, value);
+      throw new Error('ambiguous synthetic R2 failure');
+    };
+    const pending = f.request(a.path, 'PUT', a.auth, { ...fields(a.head), ...next() });
+    await arrived.promise;
+    f.advance(3_600_001);
+    expect(await f.deps.liveShare!.sweep(f.now(), 3_600_000, 10)).toBe(1);
+    release.resolve();
+    expect((await pending).status).toBe(503);
+    expect(f.r2.objects.size).toBe(2);
+    // An uncertain put must not let the sweep remove its durable fence.
+    expect(f.d1.db.prepare('SELECT state FROM live_share_orphans').get()?.state).toBe('fenced');
+    const restarted = new LiveShareStore(f.d1, f.r2, ID);
+    f.advance(3_600_001);
+    expect(await restarted.sweep(f.now(), 3_600_000, 10)).toBe(1);
+    expect(f.r2.objects.size).toBe(1);
+    expect(f.d1.db.prepare('SELECT state FROM live_share_orphans').get()?.state).toBe('fenced');
+    expect((await f.request(a.path + '/content?' + params(a.head), 'GET', a.auth)).status).toBe(200);
+  });
+
+  test('outstanding upload claims are bounded atomically across arbitrary create IDs and never aged out unsafely', async () => {
+    const f = await fixture();
+    const count = () => f.d1.db.prepare('SELECT COUNT(*) AS count FROM live_share_orphans').get()?.count;
+    const seed = f.d1.db.prepare("INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (?, 'user_a', 'fenced', ?)");
+    for (let i = 0; i < LIVE_MAX_UPLOAD_CLAIMS - 1; i++) seed.run('live/fenced/' + i, INITIAL);
+    const originalPut = f.r2.put.bind(f.r2), arrived = deferred(), release = deferred();
+    f.r2.put = async (key, value) => { arrived.resolve(); await release.promise; await originalPut(key, value); };
+    const a = f.request('/live/' + ID(), 'POST', f.owner, { generation: ID(), ...(await f.grant()).value, ...next() });
+    await arrived.promise;
+    expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS);
+    const b = await f.request('/live/' + ID(), 'POST', f.owner, { generation: ID(), ...(await f.grant()).value, ...next() });
+    expect(b.status).toBe(503);
+    expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS);
+    release.resolve();
+    expect((await a).status).toBe(201);
+    expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1);
+    expect(f.r2.objects.size).toBe(1);
+    f.advance(3_600_001);
+    expect(await f.deps.liveShare!.sweep(f.now(), 3_600_000, LIVE_MAX_UPLOAD_CLAIMS)).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1);
+    expect(count()).toBe(LIVE_MAX_UPLOAD_CLAIMS - 1); // no unsafe forgetting of unknown writers
+    expect(f.r2.objects.size).toBe(1); // live contents excluded from sweep
   });
 
   test('uses existing account and IP read/upload rate gates without using document secrets as keys', async () => {

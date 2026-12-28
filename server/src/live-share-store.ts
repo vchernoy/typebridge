@@ -3,6 +3,9 @@ import type { D1Like, R2Like } from './store';
 
 export const LIVE_MAX_DOC_BYTES = 4 * 1024 * 1024;
 export const LIVE_MAX_DOCUMENTS = 16;
+/** Includes unresolved uploads. A crashed/unknown writer's durable fence cannot safely be
+ * aged out; fail closed rather than allowing unbounded orphan metadata. */
+export const LIVE_MAX_UPLOAD_CLAIMS = 64;
 export const LIVE_MAX_REVISION = 4096;
 export const LIVE_MAX_EXPIRY_MS = 7 * 86_400_000;
 export type LiveRole = 'view' | 'edit';
@@ -50,7 +53,7 @@ const baseSql = 'generation = ? AND revision = ? AND commit_id = ? AND epoch = ?
 const baseParams = (base: LiveBase) => [base.generation, base.revision, base.commitId, base.epoch];
 const revisionFree = 'NOT EXISTS (SELECT 1 FROM live_share_commits WHERE doc_id = live_share_docs.id AND commit_id = ?)';
 const tokenFree = 'NOT EXISTS (SELECT 1 FROM live_share_tokens WHERE token_hash = ?)';
-const claimFree = 'EXISTS (SELECT 1 FROM live_share_orphans WHERE object_key = ? AND since > 0)';
+const claimFree = "EXISTS (SELECT 1 FROM live_share_orphans WHERE object_key = ? AND state = 'written')";
 
 export class LiveShareStore {
   constructor(
@@ -78,7 +81,7 @@ export class LiveShareStore {
   }
 
   async create(id: string, owner: string, generation: string, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
-    const object = await this.upload(id, revision.content, now());
+    const object = await this.upload(id, owner, revision.content, now());
     const at = now();
     const won = await this.db
       .prepare(`INSERT INTO live_share_docs (id, owner_id, generation, revision, commit_id, epoch, token_hash, role, expires_at, wrapped_key, object_key, size, updated_at)
@@ -92,7 +95,9 @@ export class LiveShareStore {
   }
 
   async save(id: string, authority: LiveAuthority, base: LiveBase, revision: LiveRevision, now: () => number): Promise<LiveRow | null> {
-    const object = await this.upload(id, revision.content, now());
+    const candidate = await this.head(id, authority, now(), true);
+    if (!candidate || !matches(candidate, base)) return null;
+    const object = await this.upload(id, candidate.owner_id, revision.content, now());
     const at = now();
     const auth = authoritySql(authority, true, at);
     // Even the account owner may save through this path only while the epoch is active.
@@ -116,7 +121,7 @@ export class LiveShareStore {
   }
 
   async reissue(id: string, owner: string, base: LiveBase, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
-    const object = await this.upload(id, revision.content, now());
+    const object = await this.upload(id, owner, revision.content, now());
     const at = now();
     // Reissue advances epoch AND revision even when the logical document did not change. The
     // owner must supply a new ciphertext and wrapped key; the server cannot verify key freshness.
@@ -130,47 +135,68 @@ export class LiveShareStore {
     return this.finish(object, won, at);
   }
 
-  private async upload(id: string, content: Uint8Array, at: number): Promise<string> {
+  private async upload(id: string, owner: string, content: Uint8Array, at: number): Promise<string> {
     if (content.byteLength === 0 || content.byteLength > LIVE_MAX_DOC_BYTES) throw new Error('Live Share size limit');
     const key = `live/${id}/${this.objectSuffix()}`;
-    // INSERT fails on collision rather than replacing the claim. Never overwrite an existing
-    // immutable object even if a random suffix collides with a live pointer.
-    const row = await this.db.prepare(`INSERT INTO live_share_orphans(object_key, since)
-      SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM live_share_docs WHERE object_key = ?)
-      ON CONFLICT(object_key) DO NOTHING RETURNING object_key`).bind(key, at, key).first();
+    // The cap is enforced in the same statement as the reservation, even for unsuccessful
+    // creates using arbitrary document IDs. A successful commit consumes one written claim
+    // and may add one discard for the previous object, so it cannot increase the claim count.
+    const row = await this.db.prepare(`INSERT INTO live_share_orphans(object_key, owner_id, state, since)
+      SELECT ?, ?, 'pending', ? WHERE NOT EXISTS (SELECT 1 FROM live_share_docs WHERE object_key = ?)
+      AND (SELECT COUNT(*) FROM live_share_orphans WHERE owner_id = ?) < ?
+      ON CONFLICT(object_key) DO NOTHING RETURNING object_key`).bind(key, owner, at, key, owner, LIVE_MAX_UPLOAD_CLAIMS).first();
     if (!row) throw new Error('Live Share upload claim unavailable');
+    // An exception/termination may leave the outcome of the R2 operation uncertain, so do not
+    // remove a pending/fenced record on that path. Future cleanup may repeatedly delete it.
     await this.objects.put(key, content);
+    // The put is settled now. If a cleanup already fenced this claim, its earlier DELETE
+    // could precede the put; make a durable discard for another delete instead of resurrecting
+    // the claim. No other request can move a fenced key into a live document.
+    const written = await this.db.prepare(`UPDATE live_share_orphans
+      SET state = CASE state WHEN 'pending' THEN 'written' ELSE 'discard' END,
+          since = CASE state WHEN 'pending' THEN since ELSE 0 END
+      WHERE object_key = ? AND state IN ('pending', 'fenced') RETURNING object_key`).bind(key).first();
+    if (!written) throw new Error('Live Share upload claim missing');
     return key;
   }
 
   private async finish(object: string, row: LiveRow | null, at: number): Promise<LiveRow | null> {
     if (!row) {
-      // No committed revision points at this object. A concurrently fenced upload must not
-      // become live, and its own request removes a put that completed after a cleanup began.
-      try {
-        await this.objects.delete(object);
-        await this.db.prepare('DELETE FROM live_share_orphans WHERE object_key = ? AND object_key NOT IN (SELECT object_key FROM live_share_docs)').bind(object).run();
-      } catch {
-        // Still claimed for the local sweep. A failed or abandoned cleanup is retryable.
-      }
+      // No further R2 put is possible from this request: upload() awaited its completion.
+      // A competing sweep may already have removed the discard; that is safe for a settled
+      // write. Mark any remaining non-live written claim for deletion before attempting R2.
+      await this.db.prepare(`UPDATE live_share_orphans SET state = 'discard', since = 0
+        WHERE object_key = ? AND state = 'written' AND object_key NOT IN (SELECT object_key FROM live_share_docs)`).bind(object).run();
     }
     await this.sweep(at, 0, 10);
     return row;
   }
 
-  /** For a future enabled deployment, same bounded claim/fence approach as account storage.
-   * No account or short-link objects are considered. No live/share retention cleanup yet. */
+  /** Bounded claim/fence cleanup. Unsettled fences remain durable even after R2 confirms
+   * deletion: a delayed/unknown writer could yet put that key. A future production recovery
+   * policy must establish quiescence before dropping permanently abandoned fences. */
   async sweep(now: number, minAgeMs: number, limit: number): Promise<number> {
     try {
-      const { results } = await this.db.prepare(`UPDATE live_share_orphans SET since = -1 WHERE object_key IN
-        (SELECT object_key FROM live_share_orphans WHERE since <= ? AND object_key NOT IN (SELECT object_key FROM live_share_docs) LIMIT ?)
-        RETURNING object_key`).bind(minAgeMs === 0 ? 0 : now - minAgeMs, limit).all<{ object_key: string }>();
+      const cutoff = minAgeMs === 0 ? 0 : now - minAgeMs;
+      const { results } = await this.db.prepare(`UPDATE live_share_orphans
+        SET state = CASE state WHEN 'pending' THEN 'fenced' WHEN 'written' THEN 'discard' ELSE state END,
+            since = CASE WHEN state IN ('pending', 'fenced') THEN ? ELSE 0 END
+        WHERE object_key IN (SELECT object_key FROM live_share_orphans
+          WHERE (state = 'discard' OR (? > 0 AND since <= ?))
+            AND object_key NOT IN (SELECT object_key FROM live_share_docs)
+          ORDER BY CASE state WHEN 'discard' THEN 0 WHEN 'written' THEN 1 ELSE 2 END, since, object_key LIMIT ?)
+        RETURNING object_key, state`).bind(now, minAgeMs, cutoff, limit).all<{ object_key: string; state: 'discard' | 'fenced' }>();
       if (!results.length) return 0;
       const keys = results.map((row) => row.object_key);
       await this.objects.delete(keys);
-      await this.db.prepare('DELETE FROM live_share_orphans WHERE object_key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(keys)).run();
+      // Only discard rows returned by the selection are known to have settled before this
+      // deletion. Never drop a fenced row, even if its writer meanwhile marks it discard:
+      // that writer may have completed its put after this R2 delete began.
+      const settled = results.filter((row) => row.state === 'discard').map((row) => row.object_key);
+      if (settled.length) await this.db.prepare("DELETE FROM live_share_orphans WHERE state = 'discard' AND object_key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(settled)).run();
       return keys.length;
     } catch {
+      // Discards remain immediately eligible; fences will be retried on the next age sweep.
       return 0;
     }
   }

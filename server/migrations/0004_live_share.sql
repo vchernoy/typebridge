@@ -31,12 +31,17 @@ CREATE TABLE live_share_tokens (
   token_hash TEXT PRIMARY KEY,
   doc_id TEXT NOT NULL
 );
--- The upload claims are separate from account_orphans. R2 keys are immutable and only a
--- currently unfenced claim can become the live revision.
+-- The upload claims are separate from account_orphans. A pending upload may outlive the
+-- cleanup that fenced it. Retain that fence even after deleting the R2 key until the writer
+-- confirms its put completed; a late put must become a tracked discard, never an untracked
+-- orphan. Only a written (settled, unfenced) claim can become a live revision.
 CREATE TABLE live_share_orphans (
   object_key TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'written', 'fenced', 'discard')),
   since INTEGER NOT NULL
 );
+CREATE INDEX live_share_orphans_owner ON live_share_orphans(owner_id);
 
 CREATE TRIGGER live_share_created AFTER INSERT ON live_share_docs BEGIN
   INSERT INTO live_share_commits(doc_id, commit_id) VALUES (new.id, new.commit_id);
@@ -54,5 +59,5 @@ END;
 CREATE TRIGGER live_share_replaced AFTER UPDATE OF object_key ON live_share_docs
 WHEN old.object_key <> new.object_key BEGIN
   DELETE FROM live_share_orphans WHERE object_key = new.object_key;
-  INSERT INTO live_share_orphans(object_key, since) VALUES (old.object_key, 0);
+  INSERT INTO live_share_orphans(object_key, owner_id, state, since) VALUES (old.object_key, old.owner_id, 'discard', 0);
 END;
