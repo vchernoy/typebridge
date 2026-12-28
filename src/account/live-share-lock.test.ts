@@ -26,6 +26,7 @@ async function fixture() {
   const server = accountTestServer({ now: () => Date.now() });
   server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId);
   let auth: string | null = null;
+  let failOwnerPut = false;
   let waitForToken: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;
   let holdResponse: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>>; matches: (r: Request) => boolean } | undefined;
   const provider: SignInProvider = {
@@ -41,6 +42,9 @@ async function fixture() {
   const requests: Request[] = [];
   const account = new Account(provider, TEST_ORIGIN + '/api/v1', async (url, init) => {
     const r = new Request(url, init); requests.push(r.clone());
+    // Synthetic unavailable response on write; unchanged authoritative GETs
+    // continue reaching the real Worker, so idle/autoretry behavior is testable.
+    if (failOwnerPut && r.method === 'PUT' && r.url.includes('/live/')) return new Response('{}', { status: 503 });
     const response = await server.fetch(url, init);
     const waiting = holdResponse;
     if (waiting?.matches(r)) { holdResponse = undefined; waiting.entered.resolve(); await waiting.release.promise; }
@@ -61,7 +65,7 @@ async function fixture() {
   const mutationCount = () => requests.filter(r => r.method !== 'GET').length;
   const serverHead = () => server.d1.db.prepare('SELECT revision, epoch, token_hash FROM live_share_docs WHERE id=?').get(made.identity.id);
   const privateRevision = () => server.d1.db.prepare('SELECT revision FROM account_docs WHERE id=?').get(originalId)?.revision;
-  return { server, account, original, originalId, made, reviewed, requests, armed, arm, armResponse, mutationCount, serverHead, privateRevision, recoveryCode: setup.recoveryCode };
+  return { server, account, original, originalId, made, reviewed, requests, armed, arm, armResponse, mutationCount, serverHead, privateRevision, failOwnerPuts: () => { failOwnerPut = true; }, recoveryCode: setup.recoveryCode };
 }
 
 describe('live owner account idle lock and actual network dispatch fencing', () => {
@@ -80,6 +84,25 @@ describe('live owner account idle lock and actual network dispatch fencing', () 
     // Even a real user unlock cannot reuse the former cached epoch key.
     await f.account.unlock('recovery-code', f.recoveryCode);
     expect(await store.commit(f.made.identity, edited, signal())).toEqual({ kind: 'denied' });
+    expect(f.serverHead()?.revision).toBe(1);
+    store.dispose?.();
+  });
+
+  it('automatic owner attempts with successful unchanged Worker reads and repeated 503 PUTs do not renew real idle lock', async () => {
+    const f = await fixture(), store = createOwnerLiveStore(f.account, f.made.identity);
+    f.failOwnerPuts();
+    const touch = vi.spyOn(f.account, 'use'), before = f.mutationCount();
+    for (let elapsed = 0; elapsed < IDLE_LOCK_MS; elapsed += 10 * 60_000) {
+      expect(await store.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { identity: f.made.identity } });
+      expect(await store.commit(f.made.identity, edited, signal(), 'auto')).toEqual({ kind: 'unavailable' });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+    }
+    expect(touch).not.toHaveBeenCalled();
+    expect(f.mutationCount()).toBe(before + 6);
+    expect(f.account.state).toMatchObject({ kind: 'locked', idle: true });
+    expect(await store.read(signal())).toEqual({ kind: 'denied' });
+    expect(await store.commit(f.made.identity, edited, signal(), 'auto')).toEqual({ kind: 'denied' });
+    expect(f.mutationCount()).toBe(before + 6);
     expect(f.serverHead()?.revision).toBe(1);
     store.dispose?.();
   });

@@ -120,7 +120,20 @@ until an authoritative read. Matching already-committed content reconciles
 without a duplicate write. A genuinely newer conflicting revision remains
 pending and local text/history is kept for explicit recovery. A verified
 unchanged head permits another coalesced attempt, not a blind retry loop.
-Publish now is available under the same gates.
+The same locally persisted shared-content intent has a maximum of four failed
+automatic attempts, spaced by exponential 1/2/4 second backoff and successful
+authoritative reads. Unchanged local-only saves do not reset the budget. After
+the budget is exhausted and an unchanged head has been verified, the UI
+explicitly pauses automatic publication and offers Publish now; a new
+persisted shared edit gets its own bounded budget. No blind retry is made
+while an acknowledgement remains unreconciled.
+
+Owner background reads and automatic writes use the non-touch unlocked-key
+getter. Only actual explicit Publish/owner operations renew the ordinary
+idle-lock clock. A real elapsed-clock Account regression exercises repeated
+successful authoritative reads and unavailable automatic PUTs for the whole
+one-hour interval and verifies that locking stops further mutation dispatch.
+Publish now is available under the same CAS and visibility gates.
 
 Worker-backed synthetic owner/anonymous hosts exercise both automatic and
 manual publication, a Rendered window receiving both edits, exact title,

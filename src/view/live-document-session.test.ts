@@ -20,7 +20,7 @@ import { initializeLiveMirror } from './live-mirror-boot';
 import { createMainLiveSurface, editorHostTitle } from './live-main-surface';
 import { createOwnedLiveShare, revokeOwnedLiveShare } from '../account/live-share-owner';
 import { readConfirmedOriginal, readOwnedLiveRevision } from '../account/live-share-document';
-import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, LIVE_AUTOPUBLISH_MS, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
+import { createLiveDocumentSession, createLiveEditorSurface, LIVE_POLL_MS, LIVE_AUTOPUBLISH_MS, LIVE_AUTO_MAX_FAILURES, type LiveDocumentStore, type LiveSnapshot, type LiveRead, type LiveCommit } from './live-document-session';
 
 vi.mock('../editor/indexeddb', async importOriginal => {
   const actual = await importOriginal<typeof import('../editor/indexeddb')>();
@@ -238,6 +238,7 @@ describe('ordinary live editor session seam (synthetic fields, actual Editor/Wor
     expect(f.savedCopies[0]).toMatchObject({ id: 'ordinary-local-draft', find: 'local search', text: 'my edit' });
     expect(f.savedCopies[0]!.history).toEqual(f.editor.exportHistory());
     expect(f.commit.mock.calls[0]![1]).toEqual({ title: 'T', text: 'my edit', format: 'markdown' });
+    expect(f.commit.mock.calls[0]?.[3]).toBe('manual');
     expect(f.session.remoteDirty()).toBe(false);
     f.state.active.find = 'new local-only query';
     f.saver.scheduleSave();
@@ -495,6 +496,7 @@ describe('coalesced publication after ordinary Saver completion', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(f.commit).toHaveBeenCalledTimes(1);
     expect(f.commit.mock.calls[0]?.[1]).toEqual({ ...initial.content, text: 'final' });
+    expect(f.commit.mock.calls[0]?.[3]).toBe('auto');
     expect(f.session.remoteDirty()).toBe(false);
     f.state.active.find = 'local-only query'; f.saver.scheduleSave();
     await vi.advanceTimersByTimeAsync(1000);
@@ -570,6 +572,57 @@ describe('coalesced publication after ordinary Saver completion', () => {
     await f.session.poll(); await vi.advanceTimersByTimeAsync(1000);
     expect(f.commit).toHaveBeenCalledTimes(2);
     expect(f.session.remoteDirty()).toBe(false);
+    f.session.close();
+  });
+
+  it('continual 503/unknown outcomes back off, stop after a bounded number, and allow manual retry after verified unchanged head', async () => {
+    const f = setup('edit', initial, 'ordinary-local-draft', false, true);
+    const attempts: number[] = [];
+    f.commit.mockImplementation(async () => { attempts.push(Date.now()); return { kind: 'unavailable' }; });
+    f.type('pending local text');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(attempts).toHaveLength(1);
+    for (let n = 1; n < LIVE_AUTO_MAX_FAILURES; n++) {
+      await f.session.poll();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(attempts).toHaveLength(n + 1);
+    }
+    await f.session.poll();
+    expect(f.notify).toHaveBeenLastCalledWith('auto-paused');
+    // Local-only search or equivalent content save does not refresh the budget.
+    f.state.active.find = 'another search'; f.saver.scheduleSave();
+    await vi.advanceTimersByTimeAsync(1000);
+    for (let n = 0; n < 5; n++) {
+      await f.session.poll(); await vi.advanceTimersByTimeAsync(10000);
+    }
+    expect(attempts).toHaveLength(LIVE_AUTO_MAX_FAILURES);
+    expect(f.field.value).toBe('pending local text');
+    const expected = future('pending local text');
+    f.commit.mockImplementationOnce(async () => ({ kind: 'saved', identity: expected.identity }));
+    expect(await f.session.save()).toBe(true);
+    expect(f.commit.mock.calls.at(-1)?.[3]).toBe('manual');
+    expect(f.session.remoteDirty()).toBe(false);
+    f.session.close();
+  });
+
+  it('retry delay increases only after verified unchanged reads; new persisted shared content gets a fresh bounded budget', async () => {
+    const f = setup('edit', initial, 'ordinary-local-draft', false, true);
+    f.commit.mockResolvedValue({ kind: 'unavailable' });
+    f.type('first edit'); await vi.advanceTimersByTimeAsync(300 + LIVE_AUTOPUBLISH_MS);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    await f.session.poll(); await vi.advanceTimersByTimeAsync(999);
+    expect(f.commit).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.commit).toHaveBeenCalledTimes(2);
+    await f.session.poll(); await vi.advanceTimersByTimeAsync(1999);
+    expect(f.commit).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.commit).toHaveBeenCalledTimes(3);
+    await f.session.poll();
+    f.type('new deliberate edit');
+    await vi.advanceTimersByTimeAsync(300 + LIVE_AUTOPUBLISH_MS);
+    expect(f.commit).toHaveBeenCalledTimes(4);
+    expect(f.commit.mock.calls.at(-1)?.[1].text).toBe('new deliberate edit');
     f.session.close();
   });
 

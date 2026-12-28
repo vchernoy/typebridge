@@ -9,6 +9,7 @@ const STATUS: Record<LiveSessionStatus, string> = {
   unavailable: 'Shared service unavailable or write acknowledgement unknown. Your text is kept; wait for reconciliation before retrying.',
   denied: 'Shared access ended. Your downloaded text is kept; publishing is disabled.',
   paused: 'Shared sync paused. Your text is kept.',
+  'auto-paused': 'Automatic publishing paused after repeated failures. Your local text is kept. Use Publish now to retry.',
 };
 
 /** Small UI using the actual main host's existing editor surface. No identity,

@@ -9,7 +9,7 @@ import { readConfirmedOriginal, readOwnedLiveRevision, type ConfirmedOriginal, t
 import { LIVE_REVISION_MAX, liveRecord, parseLiveContent, parseLiveEnvelope, parseLiveIdentity, sameLiveCopy, sameLiveIdentity, type LiveIdentity } from './live-share-protocol';
 import { parseActiveLiveHead } from './live-share-transport';
 import type { AccountDocumentContent } from './documents';
-import type { LiveDocumentStore, LiveCommit, LiveMode, LiveRead } from '../view/live-document-session';
+import type { LiveDocumentStore, LiveCommit, LiveMode, LiveRead, LiveWriteContext } from '../view/live-document-session';
 import type { Unlocked } from './session';
 
 export type LiveOwnerResult =
@@ -142,10 +142,12 @@ export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIde
       return { kind: 'snapshot', snapshot: { identity: current.identity, role: 'edit', content } };
     } catch (e) { return currentRequest() && deniedError(e) ? denied() : { kind: 'unavailable' }; }
   }
-  async function commit(base: LiveIdentity, value: AccountDocumentContent, signal: AbortSignal): Promise<LiveCommit> {
+  async function commit(base: LiveIdentity, value: AccountDocumentContent, signal: AbortSignal, context: LiveWriteContext = 'manual'): Promise<LiveCommit> {
     const seq = ++sequence, currentRequest = () => !disposed && seq === sequence && !signal.aborted;
     if (disposed) return denied();
-    const prior = cached, unlocked = account.use();
+    // Only explicit owner actions renew the idle timer; retry timers and
+    // autosave are not evidence of a person using the account.
+    const prior = cached, unlocked = context === 'auto' ? account.unlocked : account.use();
     if (!prior || unlocked !== prior.unlocked) return denied();
     try {
       const copy = parseLiveIdentity(base), content = parseLiveContent(value);
