@@ -226,12 +226,15 @@ try {
     ...payload(clientDoc,clientHead,clientGrant,JSON.stringify(clientInitial))},201);
   const clientKey=await globalThis.crypto.subtle.importKey('raw',clientGrant.key,{name:'AES-GCM',length:256},true,['encrypt','decrypt']);
   const href=await liveShareHref('/editor.html',clientHead,clientGrant.token,clientKey);
+  eq(consumeLiveLink(new URL(href,origin),{replaceState(){}}).kind,'scrub_failed');
   const openClient=async()=>{
     let scrubbed=false;
-    const route=consumeLiveLink(new URL(href,origin),{replaceState(state,title,url){eq(url,'/editor.html?live=1');scrubbed=true;}});
+    const location=new URL(href,origin);
+    const route=consumeLiveLink(location,{replaceState(state,title,url){eq(url,'/editor.html?live=1');location.href=new URL(url,location.href).href;scrubbed=true;}});
     eq(route.kind,'live');
     return createRecipientLiveStore(origin,route.capability,async(input,init)=>{
       eq(scrubbed,true);
+      eq(location.hash,'');
       const request=new globalThis.Request(input,init);
       eq(new URL(request.url).origin,origin);
       eq(request.headers.get('Authorization'),'Live '+clientGrant.token);
