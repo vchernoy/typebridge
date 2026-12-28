@@ -69,7 +69,7 @@ async function readOwnedPayload(account: OwnerAccount, identity: LiveIdentity, h
   if (!validIdentity(expected)) throw new LiveSaveBackError('invalid_source');
   const unlocked = account.use();
   if (!unlocked) throw new AccountLockedError();
-  const reply = record(await (historical ? account.client.liveOwnerHistory(expected.id, expected) : account.client.liveOwnerContent(expected.id, expected)));
+  const reply = record(await (historical ? account.client.liveOwnerHistory(expected.id, expected, undefined, () => account.unlocked === unlocked) : account.client.liveOwnerContent(expected.id, expected, undefined, () => account.unlocked === unlocked)));
   const head = record(reply?.head);
   if (!head || !sameIdentity(expected, head)) throw new LiveSaveBackError('source_changed');
   if (typeof head.originalId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(head.originalId)) throw new LiveSaveBackError('invalid_source');
@@ -109,7 +109,7 @@ export async function listOwnedLiveHistory(account: OwnerAccount, id: string): P
   if (!isId(id)) throw new LiveSaveBackError('invalid_source');
   const unlocked = account.use();
   if (!unlocked) throw new AccountLockedError();
-  const response = record(await account.client.liveOwnerHistory(id));
+  const response = record(await account.client.liveOwnerHistory(id, undefined, undefined, () => account.unlocked === unlocked));
   if (account.unlocked !== unlocked) throw new AccountLockedError();
   if (!Array.isArray(response?.versions) || response.versions.length > VERSIONS_MAX) throw new LiveSaveBackError('invalid_source');
   const versions = response.versions.map(historyInfo);
@@ -135,7 +135,7 @@ export async function readOwnedLiveHistoryVersion(account: OwnerAccount, info: L
 export async function readConfirmedOriginal(account: OwnerAccount, id: string): Promise<ConfirmedOriginal> {
   const unlocked = account.use();
   if (!unlocked) throw new AccountLockedError();
-  const stored = await account.client.get(id);
+  const stored = await account.client.get(id, () => account.unlocked === unlocked);
   if (!stored || stored.id !== id || !stored.fingerprint || !/^[a-f0-9]{64}$/.test(stored.fingerprint)) throw new LiveSaveBackError('original_changed');
   const opened = await decryptStoredDocument<Omit<AccountDocumentContent, 'title'>>(unlocked, id, stored);
   if (account.unlocked !== unlocked) throw new AccountLockedError();
@@ -162,5 +162,5 @@ export async function saveReviewedLiveRevisionBack(account: OwnerAccount, review
     throw new LiveSaveBackError('original_changed');
   }
   if (account.unlocked !== unlocked) throw new AccountLockedError();
-  return saveDocument(account.client, unlocked, target.id, target.revision, { title: source.content.title, content: { text: source.content.text, format: source.content.format } }, true, { ...source.identity, grantPresent: source.grantPresent, fingerprint: target.fingerprint });
+  return saveDocument(account.client, unlocked, target.id, target.revision, { title: source.content.title, content: { text: source.content.text, format: source.content.format } }, true, { ...source.identity, grantPresent: source.grantPresent, fingerprint: target.fingerprint }, () => account.unlocked === unlocked);
 }

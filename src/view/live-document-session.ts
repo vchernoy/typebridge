@@ -19,6 +19,7 @@ export type LiveCommit = { kind: 'saved'; identity: LiveIdentity } | { kind: 'co
 export interface LiveDocumentStore {
   read(signal: AbortSignal): Promise<LiveRead>;
   commit(base: LiveIdentity, content: AccountDocumentContent, signal: AbortSignal): Promise<LiveCommit>;
+  dispose?(): void;
 }
 
 export interface LiveEditorSurface {
@@ -263,6 +264,6 @@ export function createLiveDocumentSession(deps: LiveSessionDeps) {
       if (permitted() && deps.visible()) void poll();
     },
     start(): void { if (!polling && represented()) { polling = true; tick(); } },
-    close(): void { closed = true; polling = false; clearTimeout(timer); pollController?.abort(); writeController?.abort(); },
+    close(): void { if (closed) return; closed = true; polling = false; clearTimeout(timer); pollController?.abort(); writeController?.abort(); deps.store.dispose?.(); },
   };
 }

@@ -446,7 +446,7 @@ describe('disabled actual shared-host mounting seam', () => {
     server.deps.liveShare = new LiveShareStore(server.d1, server.r2, () => randomBytes(16).toString('hex'));
     const token = await testToken('user_a', now), origin = 'https://typebridge.net';
     const client = new AccountClient(origin + '/api/v1', async () => token, server.fetch);
-    const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked };
+    const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
     const originalId = ID(90);
     await saveDocument(client, unlocked, originalId, 0, { title: initial.content.title, content: { text: initial.content.text, format: initial.content.format } });
     const original = await readConfirmedOriginal(owner, originalId);

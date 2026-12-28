@@ -3,7 +3,7 @@
  * unlock it, manage unlock methods, and save, open and list encrypted documents. The master key
  * exists only in memory here; the server sees wrapped keys and ciphertext only.
  */
-import { AccountClient, ConflictError, type LiveAccountGuard, type StoredDoc } from './client';
+import { AccountClient, ConflictError, type LiveAccountGuard, type StoredDoc, type AccountDispatchGuard } from './client';
 import {
   generateKey,
   generateRecoveryCode,
@@ -177,14 +177,14 @@ export async function removeUnlockMethod(client: AccountClient, method: UnlockMe
  * continues from the deleted revision, since nothing is there to overwrite. With `keepDeleted`
  * a deleted document is a ConflictError instead, for the person to decide (#616).
  */
-export async function saveDocument(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument, keepDeleted = false, liveSaveBack?: LiveAccountGuard): Promise<number> {
+export async function saveDocument(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument, keepDeleted = false, liveSaveBack?: LiveAccountGuard, guard?: AccountDispatchGuard): Promise<number> {
   const seal = async (from: number) => {
     const documentKey = await generateKey();
     await client.put(id, from, unlocked.keyId, {
       wrappedKey: await wrapDocumentKey(unlocked.masterKey, documentKey, id),
       sealedTitle: await sealDocument(documentKey, id, from + 1, 'title', document.title),
       content: await sealDocument(documentKey, id, from + 1, 'content', document.content),
-    }, keepDeleted, liveSaveBack);
+    }, keepDeleted, liveSaveBack, guard);
     return from + 1; // What was sealed, whatever number the server answers (#446).
   };
   try {

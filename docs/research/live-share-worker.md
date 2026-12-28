@@ -294,3 +294,17 @@ two independently consumed links, same-origin headers/no referrer/no redirect,
 encrypted save, stale CAS conflict, latest read and revoked-link denial.
 No browser was installed via an alternate provider or workaround; the prior
 Playwright Chromium CDN HTTP 403 remains the browser gate.
+
+Independent review account-lock fixes: passive owner polling reads the account's
+non-touch unlocked getter, never extends its one-hour idle time, and requires
+the ordinary Account state-change subscription to forget cached epoch keys on
+lock/logout (including a hidden window). Disposal removes the subscription.
+Explicit create, edit, revoke, reissue, and Save Back retain normal account
+activity semantics. Each live owner dispatch has an optional captured-unlock
+fence before/after awaiting the signed-in token and immediately before fetch;
+normal account writes without this guard are unchanged. The existing ordinary
+Save Back writer also carries this guard through sealing and token acquisition.
+A lock/abort while awaiting a token makes no mutation request. A lock after
+dispatch cannot recall or roll back a commit; owner live writes without a
+usable acknowledgement report unavailable, and an acknowledged private
+Save Back records its actual committed revision.

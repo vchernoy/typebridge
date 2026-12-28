@@ -16,6 +16,9 @@ export function accountsAvailable(api = ACCOUNT_API): boolean {
 
 /** Supplies the session token of whoever is signed in, or null when nobody is. */
 export type TokenSource = () => Promise<string | null>;
+/** Optional caller-owned fence checked synchronously immediately before dispatch.
+ * Ordinary account callers omit it; live actions preserve their captured unlock. */
+export type AccountDispatchGuard = () => boolean;
 
 export interface StoredKey {
   method: UnlockMethod;
@@ -96,20 +99,28 @@ export class AccountClient {
     private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init),
   ) {}
 
-  private async request<T>(method: string, path: string, body?: unknown, live?: { signal?: AbortSignal }): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, live?: { signal?: AbortSignal }, guard?: AccountDispatchGuard): Promise<T> {
+    const checkDispatch = () => {
+      if (live?.signal?.aborted) throw new Error('Live request cancelled');
+      if (guard && !guard()) throw new AccountError(401, 'locked_before_dispatch', {});
+    };
+    checkDispatch();
     if (live) {
       const base = new URL(this.api);
       if (base.pathname.replace(/\/$/, '') !== '/api/v1' || base.username || base.password || base.search || base.hash) throw new Error('Invalid live API configuration');
       trustedLiveOrigin(base.origin);
-      if (live.signal?.aborted) throw new Error('Live request cancelled');
     }
     const token = await this.token();
     if (!token) throw new AccountError(401, 'not_signed_in', {});
-    if (live?.signal?.aborted) throw new Error('Live request cancelled');
+    checkDispatch();
+    const serialized = body === undefined ? undefined : JSON.stringify(body);
+    // Token acquisition (and sealing before request) can yield while the account locks.
+    // No await between this final guard and the network dispatch.
+    checkDispatch();
     const response = await this.fetchImpl(`${this.api.replace(/\/$/, '')}/${path}`, {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: serialized,
       credentials: 'omit',
       cache: 'no-store',
       ...(live ? { signal: live.signal, redirect: 'error' as const, referrerPolicy: 'no-referrer' as const } : {}),
@@ -168,9 +179,9 @@ export class AccountClient {
   }
 
   /** The stored document, or null if there is none. */
-  async get(id: string): Promise<StoredDoc | null> {
+  async get(id: string, guard?: AccountDispatchGuard): Promise<StoredDoc | null> {
     try {
-      return await this.request<StoredDoc>('GET', `account/docs/${encodeURIComponent(id)}`);
+      return await this.request<StoredDoc>('GET', `account/docs/${encodeURIComponent(id)}`, undefined, undefined, guard);
     } catch (error) {
       if (error instanceof AccountError && error.status === 404) return null;
       throw error;
@@ -183,40 +194,40 @@ export class AccountClient {
    * account's key (say, the person switched accounts meanwhile). A deleted document is created
    * again from the revision it was deleted at, unless `keepDeleted` makes that a conflict too.
    */
-  async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }, keepDeleted = false, liveSaveBack?: LiveAccountGuard): Promise<number> {
-    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, { ...body, ...(liveSaveBack ? { liveSaveBack } : {}) })).revision;
+  async put(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }, keepDeleted = false, liveSaveBack?: LiveAccountGuard, guard?: AccountDispatchGuard): Promise<number> {
+    return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, { ...body, ...(liveSaveBack ? { liveSaveBack } : {}) }, undefined, guard)).revision;
   }
 
   /** Owner-only exact live working-copy read; the caller validates/decrypts the response. */
-  async liveOwnerContent(id: string, base: { generation: string; revision: number; commitId: string; epoch: number }, signal?: AbortSignal): Promise<unknown> {
+  async liveOwnerContent(id: string, base: { generation: string; revision: number; commitId: string; epoch: number }, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
     const params = new URLSearchParams({ generation: base.generation, revision: String(base.revision), commitId: base.commitId, epoch: String(base.epoch) });
-    return this.request('GET', `live/${encodeURIComponent(id)}/content?${params}`, undefined, { signal });
+    return this.request('GET', `live/${encodeURIComponent(id)}/content?${params}`, undefined, { signal }, guard);
   }
 
   /** Owner-only retained history list or exact historical ciphertext; no live capability. */
-  async liveOwnerHistory(id: string, base?: { generation: string; revision: number; commitId: string; epoch: number }, signal?: AbortSignal): Promise<unknown> {
+  async liveOwnerHistory(id: string, base?: { generation: string; revision: number; commitId: string; epoch: number }, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
     const query = base ? '?' + new URLSearchParams({ generation: base.generation, revision: String(base.revision), commitId: base.commitId, epoch: String(base.epoch) }) : '';
-    return this.request('GET', `live/${encodeURIComponent(id)}/history${query}`, undefined, { signal });
+    return this.request('GET', `live/${encodeURIComponent(id)}/history${query}`, undefined, { signal }, guard);
   }
 
-  async liveOwnerHead(id: string, signal?: AbortSignal): Promise<unknown> {
-    return this.request('GET', `live/${encodeURIComponent(id)}`, undefined, { signal });
+  async liveOwnerHead(id: string, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
+    return this.request('GET', `live/${encodeURIComponent(id)}`, undefined, { signal }, guard);
   }
 
-  async liveOwnerCreate(id: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
-    return this.request('POST', `live/${encodeURIComponent(id)}`, body, { signal });
+  async liveOwnerCreate(id: string, body: unknown, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
+    return this.request('POST', `live/${encodeURIComponent(id)}`, body, { signal }, guard);
   }
 
-  async liveOwnerPut(id: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
-    return this.request('PUT', `live/${encodeURIComponent(id)}`, body, { signal });
+  async liveOwnerPut(id: string, body: unknown, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
+    return this.request('PUT', `live/${encodeURIComponent(id)}`, body, { signal }, guard);
   }
 
-  async liveOwnerRevoke(id: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
-    return this.request('POST', `live/${encodeURIComponent(id)}/revoke`, body, { signal });
+  async liveOwnerRevoke(id: string, body: unknown, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
+    return this.request('POST', `live/${encodeURIComponent(id)}/revoke`, body, { signal }, guard);
   }
 
-  async liveOwnerReissue(id: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
-    return this.request('POST', `live/${encodeURIComponent(id)}/reissue`, body, { signal });
+  async liveOwnerReissue(id: string, body: unknown, signal?: AbortSignal, guard?: AccountDispatchGuard): Promise<unknown> {
+    return this.request('POST', `live/${encodeURIComponent(id)}/reissue`, body, { signal }, guard);
   }
 
   /** Deletes revision `revision`, only from the account whose master key is `keyId`. */

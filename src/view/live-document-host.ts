@@ -5,8 +5,7 @@
  * and recovery UI still need explicit integration/acceptance. */
 import { consumeLiveLink, type LiveLinkIdentity } from '../account/live-share-link';
 import { createRecipientLiveStore } from '../account/live-share-transport';
-import { createOwnerLiveStore } from '../account/live-share-owner';
-import type { OwnerAccount } from '../account/live-share-document';
+import { createOwnerLiveStore, type LiveOwnerAccount } from '../account/live-share-owner';
 import { newDraft } from '../editor/drafts';
 import type { StoredDraft } from '../editor/indexeddb';
 import { createLiveDocumentSession, liveContent, type LiveDocumentStore, type LiveMode, type LiveSessionDeps, type LiveSnapshot } from './live-document-session';
@@ -28,26 +27,26 @@ export type LiveHostResult =
   | { kind: 'ordinary' | 'invalid' | 'missing' | 'scrub_failed' | 'disabled' | 'denied' | 'unavailable' | 'editor_conflict' };
 
 async function mountStore(store: LiveDocumentStore, options: HostOptions): Promise<LiveHostResult> {
-  if (!options.enabled() || options.signal.aborted) return { kind: 'disabled' };
+  if (!options.enabled() || options.signal.aborted) { store.dispose?.(); return { kind: 'disabled' }; }
   let host: OrdinaryHost | undefined;
   const detachHost = () => { try { host?.detach(); } catch { /* Host retains its ordinary recovery policy. */ } };
   try {
     const first = await store.read(options.signal);
-    if (!options.enabled() || options.signal.aborted) return { kind: 'disabled' };
-    if (first.kind !== 'snapshot') return { kind: first.kind };
+    if (!options.enabled() || options.signal.aborted) { store.dispose?.(); return { kind: 'disabled' }; }
+    if (first.kind !== 'snapshot') { store.dispose?.(); return { kind: first.kind }; }
     const initial = structuredClone(first.snapshot);
     const mode = options.requestedMode === 'edit' && initial.role === 'edit' ? 'edit' : 'view';
     // Mint a separate ordinary document identity before mounting. A normal
     // existing local document (especially the private original) cannot be reused.
     const draft: StoredDraft = { ...newDraft(initial.content.text, initial.content.title), format: initial.content.format, revision: 0 };
     host = await options.mountOrdinary({ snapshot: structuredClone(initial), mode, draft: structuredClone(draft) });
-    if (!options.enabled() || options.signal.aborted) { detachHost(); return { kind: 'disabled' }; }
+    if (!options.enabled() || options.signal.aborted) { detachHost(); store.dispose?.(); return { kind: 'disabled' }; }
     const shown = host.editor.snapshot(), content = liveContent(shown);
     // Never overwrite another ordinary draft, or a previously recovered local edit,
     // merely because a shared link was opened. Host can offer its ordinary copy flow.
     if (host.workspace.documentId() !== draft.id || shown.id !== draft.id || shown.private ||
         content.title !== initial.content.title || content.text !== initial.content.text || content.format !== initial.content.format) {
-      detachHost(); return { kind: 'editor_conflict' };
+      detachHost(); store.dispose?.(); return { kind: 'editor_conflict' };
     }
     const ordinary = host;
     const session = createLiveDocumentSession({ ...ordinary, store, initial, mode,
@@ -62,7 +61,7 @@ async function mountStore(store: LiveDocumentStore, options: HostOptions): Promi
     session.start();
     return { kind: 'mounted', mode, session, detach };
   } catch {
-    detachHost();
+    detachHost(); store.dispose?.();
     return { kind: 'unavailable' };
   }
 }
@@ -85,6 +84,6 @@ export async function openRecipientLiveHost(options: HostOptions & {
 
 /** Owner host gets an authenticated identity from explicit owner selection,
  * not the guest link or its key. History and Save Back are separate owner actions. */
-export async function openOwnerLiveHost(account: OwnerAccount, identity: LiveLinkIdentity, options: HostOptions): Promise<LiveHostResult> {
+export async function openOwnerLiveHost(account: LiveOwnerAccount, identity: LiveLinkIdentity, options: HostOptions): Promise<LiveHostResult> {
   return mountStore(createOwnerLiveStore(account, identity), options);
 }

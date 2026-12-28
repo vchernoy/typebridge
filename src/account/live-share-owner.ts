@@ -2,6 +2,7 @@
  * anonymous capability. Create/reissue return the explicit share href only after
  * successful CAS; revoke and Save Back are never automatic or part of polling. */
 import { AccountError } from './client';
+import type { Account } from './account';
 import { generateKey, openLiveDocument, sealLiveDocument, unwrapLiveKey, wrapLiveKey } from './keys';
 import { liveShareHref, liveTokenHash, newLiveId, newLiveToken, type LiveLinkIdentity } from './live-share-link';
 import { readConfirmedOriginal, readOwnedLiveRevision, type ConfirmedOriginal, type OwnerAccount, type ReviewedLiveRevision } from './live-share-document';
@@ -61,7 +62,7 @@ export async function createOwnedLiveShare(account: OwnerAccount, original: Conf
     const { href, grant } = await createGrant(unlocked, identity, fresh.id, fresh.content, role, expiresAt, editorPath);
     if (!active(account, unlocked, signal)) return { kind: 'denied' };
     const response = await account.client.liveOwnerCreate(identity.id, { ...grant, generation: identity.generation,
-      original: { id: fresh.id, revision: fresh.revision, fingerprint: fresh.fingerprint } }, signal);
+      original: { id: fresh.id, revision: fresh.revision, fingerprint: fresh.fingerprint } }, signal, () => active(account, unlocked, signal));
     if (!active(account, unlocked, signal) || !acceptedShare(response, identity, fresh.id, role)) return { kind: 'unavailable' };
     return { kind: 'shared', identity, href };
   } catch (e) { return failure(e); }
@@ -75,7 +76,7 @@ export async function revokeOwnedLiveShare(account: OwnerAccount, reviewed: Revi
     const fresh = await readOwnedLiveRevision(account, reviewed.identity);
     if (!sameReviewed(reviewed, fresh) || !fresh.grantPresent) return { kind: 'conflict' };
     if (!active(account, unlocked, signal)) return { kind: 'denied' };
-    const response = liveRecord(await account.client.liveOwnerRevoke(fresh.identity.id, fresh.identity, signal)), identity = parseLiveIdentity(response);
+    const response = liveRecord(await account.client.liveOwnerRevoke(fresh.identity.id, fresh.identity, signal, () => active(account, unlocked, signal))), identity = parseLiveIdentity(response);
     if (!active(account, unlocked, signal) || !identity || !sameLiveIdentity(identity, fresh.identity) || response?.grantPresent !== false || response.role !== null || response.originalId !== fresh.originalId) return { kind: 'unavailable' };
     return { kind: 'revoked', identity };
   } catch (e) { return failure(e); }
@@ -91,7 +92,7 @@ export async function reissueOwnedLiveShare(account: OwnerAccount, reviewed: Rev
     const identity = { ...fresh.identity, revision: fresh.identity.revision + 1, epoch: fresh.identity.epoch + 1, commitId: newLiveId() };
     const { href, grant } = await createGrant(unlocked, identity, fresh.originalId, fresh.content, role, expiresAt, editorPath);
     if (!active(account, unlocked, signal)) return { kind: 'denied' };
-    const response = await account.client.liveOwnerReissue(identity.id, { ...fresh.identity, ...grant }, signal);
+    const response = await account.client.liveOwnerReissue(identity.id, { ...fresh.identity, ...grant }, signal, () => active(account, unlocked, signal));
     if (!active(account, unlocked, signal) || !acceptedShare(response, identity, fresh.originalId, role)) return { kind: 'unavailable' };
     return { kind: 'shared', identity, href };
   } catch (e) { return failure(e); }
@@ -101,23 +102,33 @@ export async function reissueOwnedLiveShare(account: OwnerAccount, reviewed: Rev
  * Owner keys come from owner-only wrapped metadata, never from a guest URL.
  * Closed/reissued epochs stop this session; owner historical/read/Save Back
  * remain separate explicit operations. */
-export function createOwnerLiveStore(account: OwnerAccount, pin: LiveLinkIdentity): LiveDocumentStore {
+export type LiveOwnerAccount = OwnerAccount & Pick<Account, 'onChange'>;
+
+export function createOwnerLiveStore(account: LiveOwnerAccount, pin: LiveLinkIdentity): LiveDocumentStore {
   const pinned = { ...pin };
-  let cached: { identity: LiveIdentity; key: CryptoKey; unlocked: Unlocked; originalId: string } | undefined, sequence = 0;
+  let cached: { identity: LiveIdentity; key: CryptoKey; unlocked: Unlocked; originalId: string } | undefined, sequence = 0, disposed = false;
+  // Hidden windows may not poll again for hours. Forget the cached epoch
+  // key immediately when the real Account locks/signs out/changes unlock.
+  const unsubscribe = account.onChange(state => {
+    if (state.kind !== 'unlocked' || (cached && account.unlocked !== cached.unlocked)) { cached = undefined; sequence++; }
+  });
   const denied = () => { cached = undefined; return { kind: 'denied' as const }; };
   async function read(signal: AbortSignal): Promise<LiveRead> {
-    const seq = ++sequence, currentRequest = () => seq === sequence && !signal.aborted;
-    const unlocked = account.use();
+    const seq = ++sequence, currentRequest = () => !disposed && seq === sequence && !signal.aborted;
+    // Background polling is NOT account activity. Getter enforces elapsed idle
+    // lock without renewing it; explicit create/edit/revoke/Save Back use use().
+    if (disposed) return denied();
+    const unlocked = account.unlocked;
     if (!unlocked) return denied();
     try {
       if (signal.aborted) return { kind: 'unavailable' };
-      const inspected = await account.client.liveOwnerHead(pinned.id, signal), latest = parseActiveLiveHead(inspected);
+      const inspected = await account.client.liveOwnerHead(pinned.id, signal, () => currentRequest() && active(account, unlocked, signal)), latest = parseActiveLiveHead(inspected);
       if (!currentRequest()) return { kind: 'unavailable' };
       if (!latest || !sameLiveCopy(pinned, latest.identity)) return denied();
       if (cached && (latest.identity.revision < cached.identity.revision ||
           (latest.identity.revision === cached.identity.revision && !sameLiveIdentity(latest.identity, cached.identity)))) return denied();
       if (!active(account, unlocked, signal)) return denied();
-      const reply = liveRecord(await account.client.liveOwnerContent(pinned.id, latest.identity, signal));
+      const reply = liveRecord(await account.client.liveOwnerContent(pinned.id, latest.identity, signal, () => currentRequest() && active(account, unlocked, signal)));
       const current = parseActiveLiveHead(reply?.head), metadata = liveRecord(reply?.head), envelope = parseLiveEnvelope(reply?.content);
       const wrapped = parseLiveEnvelope(metadata?.wrappedKey);
       if (!currentRequest()) return { kind: 'unavailable' };
@@ -132,7 +143,8 @@ export function createOwnerLiveStore(account: OwnerAccount, pin: LiveLinkIdentit
     } catch (e) { return currentRequest() && deniedError(e) ? denied() : { kind: 'unavailable' }; }
   }
   async function commit(base: LiveIdentity, value: AccountDocumentContent, signal: AbortSignal): Promise<LiveCommit> {
-    const seq = ++sequence, currentRequest = () => seq === sequence && !signal.aborted;
+    const seq = ++sequence, currentRequest = () => !disposed && seq === sequence && !signal.aborted;
+    if (disposed) return denied();
     const prior = cached, unlocked = account.use();
     if (!prior || unlocked !== prior.unlocked) return denied();
     try {
@@ -141,13 +153,19 @@ export function createOwnerLiveStore(account: OwnerAccount, pin: LiveLinkIdentit
       const next = { ...copy, revision: copy.revision + 1, commitId: newLiveId() };
       const envelope = await sealLiveDocument(prior.key, next, content);
       if (!currentRequest() || !parseLiveEnvelope(envelope) || !active(account, unlocked, signal)) return { kind: 'unavailable' };
-      const response = await account.client.liveOwnerPut(pinned.id, { ...copy, nextCommitId: next.commitId, content: envelope }, signal);
+      const response = await account.client.liveOwnerPut(pinned.id, { ...copy, nextCommitId: next.commitId, content: envelope }, signal, () => currentRequest() && active(account, unlocked, signal));
       const ack = parseActiveLiveHead(response), metadata = liveRecord(response);
       if (!currentRequest()) return { kind: 'unavailable' };
-      if (!active(account, unlocked, signal) || !ack || !sameLiveIdentity(next, ack.identity) || metadata?.originalId !== prior.originalId) return denied();
+      // The server might already have accepted the write. After-dispatch lock
+      // means unknown acknowledgement, never 'the server refused/rolled back'.
+      if (!active(account, unlocked, signal)) { cached = undefined; return { kind: 'unavailable' }; }
+      if (!ack || !sameLiveIdentity(next, ack.identity) || metadata?.originalId !== prior.originalId) return denied();
       cached = { ...prior, identity: next };
       return { kind: 'saved', identity: next };
-    } catch (e) { return !currentRequest() ? { kind: 'unavailable' } : deniedError(e) ? denied() : conflictError(e) ? { kind: 'conflict' } : { kind: 'unavailable' }; }
+    } catch (e) {
+      if (e instanceof AccountError && e.code === 'locked_before_dispatch') return { kind: 'denied' };
+      return !currentRequest() ? { kind: 'unavailable' } : deniedError(e) ? denied() : conflictError(e) ? { kind: 'conflict' } : { kind: 'unavailable' };
+    }
   }
-  return { read, commit };
+  return { read, commit, dispose: () => { disposed = true; cached = undefined; sequence++; unsubscribe(); } };
 }

@@ -173,7 +173,7 @@ describe('explicit owner sharing controls and real owner transport', () => {
       }
       return server.fetch(url, init);
     });
-    const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked };
+    const unlocked = await setUpAccount(client), owner = { client, use: () => unlocked, unlocked, onChange: () => () => undefined };
     const originalId = newLiveId();
     await saveDocument(client, unlocked, originalId, 0, { title: initial.title, content: { text: initial.text, format: initial.format } });
     const confirmed = await readConfirmedOriginal(owner, originalId);
@@ -220,7 +220,7 @@ describe('explicit owner sharing controls and real owner transport', () => {
   it('stale original creation is refused; owner lock invalidates saved transport key and prevents remote write', async () => {
     const f = await fixture();
     let unlocked: typeof f.unlocked | null = f.unlocked;
-    const owner = { client: f.client, use: () => unlocked, get unlocked() { return unlocked; } };
+    const owner = { client: f.client, use: () => unlocked, get unlocked() { return unlocked; }, onChange: () => () => undefined };
     const original = await readConfirmedOriginal(owner, f.originalId);
     await saveDocument(f.client, f.unlocked, f.originalId, 1, { title: 'new original', content: { text: 'newer', format: 'plain' } });
     expect(await createOwnedLiveShare(owner, original, '/editor.html', 'edit', NOW + 60_000)).toEqual({ kind: 'conflict' });
