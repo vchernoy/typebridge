@@ -195,3 +195,26 @@ export async function openDocument<T = unknown>(documentKey: CryptoKey, document
   if (sealed.v !== 1) throw new Error('Unsupported document version');
   return JSON.parse(new TextDecoder().decode(await open(documentKey, sealed.iv, sealed.ct, `doc:${documentId}:${revision}:${field}`))) as T;
 }
+
+/** Live working-copy keys are separate from private account document keys and bound to an epoch. */
+export async function wrapLiveKey(masterKey: CryptoKey, liveKey: CryptoKey, id: string, generation: string, epoch: number): Promise<Sealed> {
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', liveKey));
+  return { v: 1, ...(await seal(masterKey, raw, JSON.stringify(['live-share-key-v1', id, generation, epoch]))) };
+}
+
+export async function unwrapLiveKey(masterKey: CryptoKey, id: string, generation: string, epoch: number, wrapped: Sealed): Promise<CryptoKey> {
+  if (wrapped.v !== 1) throw new Error('Unsupported live key version');
+  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, JSON.stringify(['live-share-key-v1', id, generation, epoch])), false);
+}
+
+type LiveDocumentAAD = { id: string; generation: string; revision: number; commitId: string; epoch: number };
+const liveAAD = (h: LiveDocumentAAD) => JSON.stringify(['live-share-v1', h.id, h.generation, h.revision, h.commitId, h.epoch]);
+
+export async function sealLiveDocument(key: CryptoKey, identity: LiveDocumentAAD, value: unknown): Promise<Sealed> {
+  return { v: 1, ...(await seal(key, new TextEncoder().encode(JSON.stringify(value)), liveAAD(identity))) };
+}
+
+export async function openLiveDocument(key: CryptoKey, identity: LiveDocumentAAD, sealed: Sealed): Promise<unknown> {
+  if (sealed.v !== 1) throw new Error('Unsupported live document version');
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await open(key, sealed.iv, sealed.ct, liveAAD(identity)))) as unknown;
+}

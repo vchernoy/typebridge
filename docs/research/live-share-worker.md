@@ -106,3 +106,23 @@ Before any production enablement:
   visible unfocused Rendered companion, dirty conflict, hidden/offline catch-up, and local reader
   calculator state. Verify actual production-compatible workerd and browser execution before
   enabling or deploying; the local prototype is not a production-ready service.
+
+### Owner read / Save Back client foundation (separate candidate)
+
+The ordinary account document payload is reused (`title`, `text`, `format`), and the
+existing `keys.ts` AES-GCM routines and `session.ts` private account document writer/open
+path are reused. The local, unconnected `live-share-document.ts` adapter fetches exactly
+the reviewed live head under the owner account's Bearer credentials and authenticates
+the document and wrapped key with the live id, generation, epoch, revision and commit id
+as appropriate. It checks the explicitly confirmed private target and its reviewed
+content, then writes through the usual private revision CAS with `keepDeleted` enabled.
+A moved source/destination, wrong account, unauthenticated source, or deleted original
+does not silently refresh/retry/recreate. The copy reflects the inspected source revision:
+another live save may arrive after its read, independently of private CAS.
+
+This is a disabled local foundation, **not** a production Save Back UI or general-purpose
+endpoint. The host must record and authenticate the original binding (not currently in
+the live metadata) and enforce that binding before wiring this helper. Private backup
+rollback/ABA beyond the existing account CAS needs the separate restore fence. Shared
+history, local dirty draft protection, normal editor integration, local Undo/Redo,
+polling and history/diff/restore reuse are still required. No alternate editor is added.

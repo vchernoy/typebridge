@@ -158,6 +158,12 @@ export class AccountClient {
     return (await this.request<{ revision: number }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}`, body)).revision;
   }
 
+  /** Owner-only exact live working-copy read; the caller validates/decrypts the response. */
+  async liveOwnerContent(id: string, base: { generation: string; revision: number; commitId: string; epoch: number }): Promise<unknown> {
+    const params = new URLSearchParams({ generation: base.generation, revision: String(base.revision), commitId: base.commitId, epoch: String(base.epoch) });
+    return this.request('GET', `live/${encodeURIComponent(id)}/content?${params}`);
+  }
+
   /** Deletes revision `revision`, only from the account whose master key is `keyId`. */
   async delete(id: string, revision: number, keyId: string): Promise<void> {
     await this.request('DELETE', `account/docs/${encodeURIComponent(id)}?revision=${revision}&key=${encodeURIComponent(keyId)}`);
