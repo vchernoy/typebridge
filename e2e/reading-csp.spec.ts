@@ -49,6 +49,15 @@ for (const path of ['/read.html', '/embed.html', '/s/']) {
     expect(policy).toContain("object-src 'none'");
     expect(policy).toContain("frame-src 'none'");
 
+    // Execute in an ordinary page script: DevTools evaluation can bypass unsafe-eval CSP.
+    const evalProbe = new URL('/__csp-eval-probe.js', page.url()).href;
+    await page.route(evalProbe, route => route.fulfill({
+      contentType: 'text/javascript',
+      body: "try { (0, eval)('1 + 1'); window.__cspEvalBlocked = false; } catch { window.__cspEvalBlocked = true; }",
+    }));
+    await page.addScriptTag({ url: evalProbe });
+    const evalBlocked = await page.evaluate(() => (window as unknown as { __cspEvalBlocked: boolean }).__cspEvalBlocked);
+
     const result = await page.evaluate(async origin => {
       const violations: string[] = [];
       const waitForViolation = (matches: (directive: string) => boolean, timeoutMs = 1000) =>
@@ -91,13 +100,7 @@ for (const path of ['/read.html', '/embed.html', '/s/']) {
       document.body.appendChild(script);
       const inlineRan = Boolean((window as unknown as { __cspInlineRan?: boolean }).__cspInlineRan);
 
-      let evalBlocked = false;
-      try {
-        (0, eval)('1 + 1');
-      } catch {
-        evalBlocked = true;
-      }
-
+      const formViolation = waitForViolation(d => d.startsWith('form-action'));
       const form = document.createElement('form');
       form.action = `${origin}/steal`;
       form.method = 'POST';
@@ -111,8 +114,9 @@ for (const path of ['/read.html', '/embed.html', '/s/']) {
       const sawFetch = await fetchViolation;
       const sawImg = await imgViolation;
       const sawScript = await scriptViolation;
+      const sawForm = await formViolation;
 
-      return { sawFetch, sawImg, sawScript, fetchBlocked, inlineRan, evalBlocked, stillOnPage: location.href };
+      return { sawFetch, sawImg, sawScript, sawForm, fetchBlocked, inlineRan, stillOnPage: location.href };
     }, BLOCKED_ORIGIN);
 
     expect(result.fetchBlocked).toBe(true);
@@ -120,7 +124,8 @@ for (const path of ['/read.html', '/embed.html', '/s/']) {
     expect(result.sawImg).toBe(true);
     expect(result.inlineRan).toBe(false);
     expect(result.sawScript).toBe(true);
-    expect(result.evalBlocked).toBe(true);
+    expect(evalBlocked).toBe(true);
+    expect(result.sawForm).toBe(true);
     expect(result.stillOnPage).toContain(path);
     expect(externalRequests).toEqual([]);
   });
