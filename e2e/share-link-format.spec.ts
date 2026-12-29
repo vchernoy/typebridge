@@ -1,6 +1,7 @@
 import { build } from 'vite';
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { addFixtureScript } from './csp-fixture';
 import { decodeSharePayload, encodeSharePayload, type SharedDocument } from '../src/editor/share-link';
 
 // Share links must decode identically wherever they are opened (#39): each engine has its own
@@ -23,7 +24,7 @@ const GOLDEN = '1.HcxBCoJAFAbgq0xvPSfwLG6kXjBgGvasIILRRatcFG1azbpdBIKoeYIW_1zBE3
 
 test('share link payloads decode the same in Node and in this browser', async ({ page }) => {
   await page.goto('/editor.html');
-  await page.addScriptTag({ content: await moduleScript() });
+  await addFixtureScript(page, await moduleScript());
   const result = await page.evaluate(async ({ golden, document }) => {
     const api = (window as unknown as { TypeBridgeShare: typeof import('../src/editor/share-link') }).TypeBridgeShare;
     const fromNode = await api.decodeSharePayload(golden);
@@ -50,7 +51,7 @@ for (const values of [[], [['x', 7], ['seed', 0], ['__proto__', 5]]] as [string,
     await expect(page.locator('#read-text')).toHaveText(document.text);
     expect(await page.evaluate(() => indexedDB.databases())).toEqual([]);
     expect(requests.filter(url => /active-renderer|\.woff2/.test(url))).toEqual([]);
-    await page.addScriptTag({ content: await moduleScript() });
+    await addFixtureScript(page, await moduleScript());
     const result = await page.evaluate(async ({ document, payload }) => {
       const api = (window as unknown as { TypeBridgeShare: typeof import('../src/editor/share-link') }).TypeBridgeShare;
       const refused = await api.decodeSharePayload(payload);

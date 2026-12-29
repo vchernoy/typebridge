@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { addFixtureScript } from './csp-fixture';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 import { encodeSharePayload } from '../src/editor/share-link';
@@ -20,7 +21,7 @@ async function setup(page: Page) {
   if (!encoded.ok) throw new Error('Encoding failed');
   await page.goto('/read.html#doc=' + encoded.payload);
   await expect(page.locator('#shared-memory-status')).toContainText('Remembered');
-  await page.addScriptTag({ content: await fixtureCode() });
+  await addFixtureScript(page, await fixtureCode());
   return encoded.payload;
 }
 async function mount(page: Page, payload: string, values: [string, number][] = [['x', 5], ['seed', 7]]) {

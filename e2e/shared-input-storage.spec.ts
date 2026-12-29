@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { addFixtureScript } from './csp-fixture';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 import { encodeSharePayload } from '../src/editor/share-link';
@@ -21,7 +22,7 @@ for (const operation of ['reset', 'remove', 'cancel-write', 'preference'] as con
     if (!result.ok) throw new Error('Encoding failed');
     await page.goto('/read.html#doc=' + result.payload);
     await expect(page.locator('#shared-memory-status')).toContainText('Remembered');
-    await page.addScriptTag({ content: await fixtureCode() });
+    await addFixtureScript(page, await fixtureCode());
     const values = await page.evaluate(async ({ payload, operation }) => {
       const api = (window as unknown as { ReaderStoreFixture: { openSharedInputs: typeof openSharedInputs } }).ReaderStoreFixture;
       let allowed = true;

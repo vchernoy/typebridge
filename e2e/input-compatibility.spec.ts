@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { addFixtureScript } from './csp-fixture';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 
@@ -16,7 +17,7 @@ async function fixtureCode() {
 }
 async function compatible(page: Page, source: string, values: unknown) {
   await page.goto('/read.html');
-  await page.addScriptTag({ content: await fixtureCode() });
+  await addFixtureScript(page, await fixtureCode());
   return page.evaluate(({ source, values }) => {
     const before = document.body.innerHTML;
     let opens = 0, writes = 0;

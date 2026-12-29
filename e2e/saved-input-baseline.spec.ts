@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { addFixtureScript } from './csp-fixture';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 
@@ -18,7 +19,7 @@ type API = typeof import('./fixtures/saved-input-baseline');
 for (const scenario of ['values', 'empty', 'legacy', 'missing', 'corrupt', 'private', 'epoch', 'deleted', 'navigation', 'policy', 'denied', 'failed-proof', 'abort', 'bad-policy', 'bad-epoch', 'bad-revision'] as const) {
   test(`explicit saved input baseline: ${scenario}`, async ({ page }) => {
     await page.goto('/read.html');
-    await page.addScriptTag({ content: await fixtureCode() });
+    await addFixtureScript(page, await fixtureCode());
     const result = await page.evaluate(async scenario => {
       const api = (window as unknown as { SavedBaselineFixture: API }).SavedBaselineFixture;
       const db = await api.openDraftDatabase();
@@ -54,7 +55,7 @@ for (const scenario of ['values', 'empty', 'legacy', 'missing', 'corrupt', 'priv
 }
 
 test('blocked saved-baseline read times out and cannot install a late result', async ({ page }) => {
-  await page.goto('/read.html'); await page.addScriptTag({ content: await fixtureCode() });
+  await page.goto('/read.html'); await addFixtureScript(page, await fixtureCode());
   await page.clock.install();
   await page.evaluate(async () => {
     const api = (window as unknown as { SavedBaselineFixture: API }).SavedBaselineFixture;
