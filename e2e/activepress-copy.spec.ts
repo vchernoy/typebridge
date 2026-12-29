@@ -149,6 +149,17 @@ test('says that it is checking a document that may have a quiz', async ({ page }
         if (held && type === 'message') held.push(run); else run();
       });
     };
+    // The shared render client registers replies with the native onmessage property.
+    const onmessage = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage')!;
+    Object.defineProperty(Worker.prototype, 'onmessage', {
+      ...onmessage,
+      set(this: Worker, listener: Worker['onmessage']) {
+        onmessage.set!.call(this, typeof listener === 'function' ? (event: MessageEvent) => {
+          const run = (): void => { listener.call(this, event); };
+          if (held) held.push(run); else run();
+        } : listener);
+      },
+    });
     (window as unknown as { releaseWorkers: () => void }).releaseWorkers = () => { const waiting = held ?? []; held = undefined; for (const run of waiting) run(); };
   });
   await writeMarkdown(page, await readFile('docs/examples/quick-quiz.md', 'utf8'));
