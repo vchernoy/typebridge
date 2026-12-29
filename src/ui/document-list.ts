@@ -100,9 +100,17 @@ export class DocumentList {
 
   setRows(rows: readonly DocumentListRow[]): void {
     const keepActive = this.active;
-    this.rows = rows.map((row, index) => this.renderRow(row, index));
+    const previous = new Map(this.rows.map(row => [row.dataset.value, row]));
+    this.rows = rows.map((row, index) => this.renderRow(row, index, previous.get(row.id)));
     this.names = rows.map(row => row.name);
-    this.element.replaceChildren(...this.rows);
+    // Keep unchanged pointer targets connected across background autosave refreshes.
+    const retained = new Set<Node>(this.rows);
+    for (const child of [...this.element.childNodes]) if (!retained.has(child)) child.remove();
+    let cursor = this.element.firstChild;
+    for (const row of this.rows) {
+      if (row === cursor) cursor = cursor.nextSibling;
+      else this.element.insertBefore(row, cursor);
+    }
     this.active = '';
     this.element.removeAttribute('aria-activedescendant');
     for (const row of this.rows) row.setAttribute('aria-selected', String(row.dataset.value === this.selected && this.selected !== ''));
@@ -118,13 +126,13 @@ export class DocumentList {
 
   focus(): void { this.element.focus(); }
 
-  private renderRow(data: DocumentListRow, index: number): HTMLElement {
-    const row = document.createElement('div');
+  private renderRow(data: DocumentListRow, index: number, row: HTMLElement = document.createElement('div')): HTMLElement {
     row.id = `${this.prefix}-${index}`;
     row.className = 'doc-row';
     row.setAttribute('role', 'option');
     row.dataset.value = data.id;
     if (data.current) row.setAttribute('aria-current', 'true');
+    else row.removeAttribute('aria-current');
     row.setAttribute('aria-label', draftRowAccessibleName(data));
 
     const head = document.createElement('span');
@@ -153,7 +161,11 @@ export class DocumentList {
     if (data.editedTitle) time.title = data.editedTitle;
     meta.append(preview, time);
 
-    row.append(head, meta);
+    const children = [head, meta];
+    if (row.childNodes.length !== children.length
+      || children.some((child, index) => !child.isEqualNode(row.childNodes[index] ?? null))) {
+      row.replaceChildren(...children);
+    }
     return row;
   }
 
