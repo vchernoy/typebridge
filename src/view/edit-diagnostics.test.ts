@@ -102,4 +102,17 @@ describe('live Edit diagnostics worker deadline', () => {
     vi.advanceTimersByTime(350);
     expect(receive).toHaveBeenCalledTimes(3);
   });
+
+  it('prevents default on worker error events so failures do not leak source details', () => {
+    const receive = vi.fn();
+    const checker = createEditDiagnostics(receive);
+    checker.check(request('secret'));
+    vi.advanceTimersByTime(350);
+    const job = FakeWorker.jobs[0];
+    const errorEvent = new Event('error', { cancelable: true });
+    job.dispatchEvent(errorEvent);
+    expect(errorEvent.defaultPrevented).toBe(true);
+    expect(receive).toHaveBeenCalledExactlyOnceWith({ kind: 'unavailable' });
+    expect(job.terminate).toHaveBeenCalledOnce();
+  });
 });
