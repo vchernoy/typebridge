@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { addFixtureScript } from './csp-fixture';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 import type * as Fixture from './fixtures/accepted-input-capture';
@@ -38,7 +39,7 @@ async function setup(page: Page, publicMemory = false, empty = false, stored = f
   }, stored);
   const { code, assets } = await fixtureCode();
   for (const { path, body } of assets) await page.route('**' + path, route => route.fulfill({ contentType: 'text/javascript', body }));
-  await page.goto('/read.html'); await page.addScriptTag({ content: code });
+  await page.goto('/read.html'); await addFixtureScript(page, code);
   await page.evaluate(async ({ publicMemory, empty, stored }) => {
     const fixture = (window as unknown as { AcceptedInputFixture: BrowserFixture }).AcceptedInputFixture;
     await fixture.setup(publicMemory, empty ? 'Ordinary Markdown with no numeric inputs.' : fixture.source, stored);
