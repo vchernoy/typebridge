@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEditDiagnostics } from './edit-diagnostics';
-import { MAX_MESSAGES, MAX_REPLY_BYTES } from './edit-diagnostics-protocol';
+import { MAX_MESSAGES, MAX_REPLY_BYTES, MAX_SOURCE_BYTES } from './edit-diagnostics-protocol';
 
 class FakeWorker {
   static jobs: FakeWorker[] = [];
@@ -141,6 +141,37 @@ describe('live Edit diagnostics reusing render-worker (#728)', () => {
     checker.check(request('blocked'));
     await vi.advanceTimersByTimeAsync(350);
     expect(receive).toHaveBeenCalledTimes(5);
+  });
+
+  it('reports a full-payload size failure as unavailable, terminates and recovers on a later revision', async () => {
+    const receive = vi.fn();
+    const checker = createEditDiagnostics(receive);
+    checker.check(request('synthetic large rendered payload'));
+    await vi.advanceTimersByTimeAsync(350);
+    const failed = FakeWorker.jobs[0];
+    failed.emit({ kind: 'ready' });
+    expect(failed.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      bounds: { maxSourceBytes: MAX_SOURCE_BYTES, maxMessages: MAX_MESSAGES, maxResultBytes: 8 * 1024 * 1024 },
+    }));
+    // The shared Worker can refuse the full HTML/quiz payload even when diagnostics would fit.
+    failed.emit({ id: failed.lastId(), kind: 'result-size' });
+    await flush();
+    expect(receive).toHaveBeenCalledExactlyOnceWith({ kind: 'unavailable' });
+    expect(failed.terminate).toHaveBeenCalledOnce();
+
+    checker.check(request('synthetic recovered revision'));
+    await vi.advanceTimersByTimeAsync(350);
+    const recovered = FakeWorker.jobs[1];
+    recovered.emit({ kind: 'ready' });
+    failed.emit({ id: failed.lastId(), kind: 'ok', payload: { html: '', messages: [] } });
+    await flush();
+    expect(receive).toHaveBeenCalledOnce();
+    recovered.emit({ id: recovered.lastId(), kind: 'ok', payload: { html: '<p>ignored</p>', messages } });
+    await flush();
+    expect(receive).toHaveBeenLastCalledWith(diagnostics);
+    expect(recovered.terminate).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(receive).toHaveBeenCalledTimes(2);
   });
 
   it('prevents default on worker error events so failures do not leak source details', async () => {
