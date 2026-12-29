@@ -46,7 +46,8 @@ async function watchDraftListRenders(page: Page): Promise<() => Promise<number>>
     const w = window as unknown as { draftListRenders: number };
     w.draftListRenders = 0;
     new MutationObserver(() => { w.draftListRenders++; })
-      .observe(document.querySelector('#drafts')!, { childList: true });
+      // A keyed refresh can update row contents without replacing the option itself.
+      .observe(document.querySelector('#drafts')!, { childList: true, subtree: true });
   });
   return () => page.evaluate(() => (window as unknown as { draftListRenders: number }).draftListRenders);
 }
@@ -923,10 +924,10 @@ for (const upgradeDuringRefresh of [false, true]) {
         if (!duringRefresh) db.onversionchange?.call(db, new IDBVersionChangeEvent('versionchange', { oldVersion: 1, newVersion: 2 }));
         return result;
       };
-      // Force the post-save refresh path to fail while re-rendering the draft list.
+      // Fail post-save rendering, including reconciled option contents rather than only the list root.
       const replaceChildren = Element.prototype.replaceChildren;
       Element.prototype.replaceChildren = function (this: Element, ...args: Parameters<Element['replaceChildren']>) {
-        if (this.id === 'drafts') {
+        if (this.id === 'drafts' || this.id.startsWith('drafts-option-')) {
           Element.prototype.replaceChildren = replaceChildren;
           if (duringRefresh) {
             const db = (window as unknown as { typebridgeDb: IDBDatabase }).typebridgeDb;
@@ -1224,7 +1225,7 @@ test('refresh failure clears after a later successful conflict-draft refresh', a
   await page.evaluate(() => {
     const replace = Element.prototype.replaceChildren;
     Element.prototype.replaceChildren = function (this: Element, ...args: Parameters<Element['replaceChildren']>) {
-      if (this.id === 'drafts') {
+      if (this.id === 'drafts' || this.id.startsWith('drafts-option-')) {
         Element.prototype.replaceChildren = replace;
         throw new Error('Injected list refresh failure');
       }

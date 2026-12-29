@@ -4,6 +4,7 @@ import {
   documentAction,
   documentRow,
   openDocuments,
+  selectDocument,
   setAutosave,
 } from './settings-helpers';
 
@@ -366,20 +367,21 @@ test('a list refresh in the middle of a typed word keeps the word', async ({ pag
   const list = page.locator('#drafts');
   await page.getByRole('searchbox', { name: 'Search documents' }).press('ArrowDown');
   await expect(list).toBeFocused();
-  // One step in the page: "n", new rows for the same documents, "o" half a second later.
-  const replaced = await list.evaluate(element => {
+  // One step in the page: "n", a filtered refresh, "o" half a second later.
+  const refreshedCount = await list.evaluate(element => {
     const press = (key: string, at: number): void => {
       const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
       Object.defineProperty(event, 'timeStamp', { value: at });
       element.dispatchEvent(event);
     };
-    const before = element.firstElementChild;
     press('n', 10_000);
-    document.querySelector('#doc-search')!.dispatchEvent(new Event('input', { bubbles: true }));
+    const search = document.querySelector<HTMLInputElement>('#doc-search')!;
+    search.value = 'n';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
     press('o', 10_500);
-    return before !== element.firstElementChild;
+    return element.children.length;
   });
-  expect(replaced).toBe(true);
+  expect(refreshedCount).toBe(2);
   // "n" alone is New York; "no" is Notes. A new word "o" would have found nothing and stayed.
   await expect(documentRow(page, ids[0]!)).toHaveAttribute('data-active', 'true');
   await expect(list).toBeFocused();
@@ -522,4 +524,39 @@ test('a name from Markdown text has no markers, so typing its first letter finds
   await expect(row).not.toHaveAttribute('data-active', 'true');
   await page.keyboard.press('b');
   await expect(row).toHaveAttribute('data-active', 'true');
+});
+
+
+test('a pointer pick survives an autosave list refresh without moving its target (#737)', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.goto('/editor.html');
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  const field = page.locator('#editor');
+  await expect(field).toBeEnabled();
+  await field.fill('First'); await page.clock.runFor(400);
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  const first = await currentDocumentId(page);
+  await documentAction(page, '#new-draft'); await expect(field).toHaveValue('');
+  await field.fill('Second'); await page.clock.runFor(400);
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  const second = await currentDocumentId(page);
+  await selectDocument(page, first); await expect(field).toHaveValue('First');
+  // Keep edited-order stable before pressing the other document's row.
+  await field.fill('Primed first'); await page.clock.runFor(400);
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await field.fill('Updated first'); await openDocuments(page);
+  const target = documentRow(page, second);
+  await expect(target).toBeVisible(); const before = (await target.boundingBox())!;
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+  await page.mouse.down();
+  await page.clock.runFor(400);
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await expect(documentRow(page, first).locator('.doc-row-preview')).toHaveText('Updated first');
+  const after = (await target.boundingBox())!;
+  expect(after.x).toBe(before.x); expect(after.y).toBe(before.y);
+  await page.mouse.up();
+  await expect(field).toHaveValue('Second');
+  // Picking schedules menu close for the next task; the test clock is paused.
+  await page.clock.runFor(0);
+  await expect(page.locator('#doc-menu')).toBeHidden();
 });
