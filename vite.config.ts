@@ -156,7 +156,7 @@ function offlineServiceWorker(): Plugin {
       assets.sort();
       // Module Workers are emitted outside Rollup's main bundle. Like the preview
       // renderer, cache them when first used, not for plain-text-only visitors.
-      for (const path of assets) if (/\/(edit-diagnostics|render)-worker-[^/]+\.js$/.test(path)) lazyAssets.add(path.slice(BASE.length));
+      for (const path of assets) if (/\/render-worker-[^/]+\.js$/.test(path)) lazyAssets.add(path.slice(BASE.length));
       const hash = createHash('sha256');
       for (const path of assets) {
         hash.update(path);
