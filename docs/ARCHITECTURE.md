@@ -130,12 +130,18 @@ For a same-document refresh, its last accepted DOM remains visible but inert and
 replacement has mounted and settled in a connected, hidden staging host. Accepted-memory snapshots
 keep their exact document/source/epoch guards and remain available in Edit; retained DOM is never
 read for capture. Document/view changes and render failures clear retained content.
-Edit-mode diagnostics (#638) call the same published render pipeline in a dedicated one-job,
-same-origin Worker; only diagnostics are returned, never HTML or the Calc program. The source
-is limited to 1 MB UTF-8, the result to 2,000 messages / 256 KB; a 350 ms debounce, separate
-10 s startup and 3.5 s work deadline, termination on change/pagehide and revision guards
-exclude stale results and unbounded main-thread rendering. No synchronous fallback. The
-Worker bundle is lazy-cached for offline checks after first online use, independent of Preview.
+Edit-mode diagnostics (#638, #728) use the published render client and the same
+`view/render-worker.ts` entry/bundle as Preview. Each check still owns a dedicated one-job,
+same-origin Worker; sharing the downloaded bundle does not share a running job. The Worker
+returns a full sanitized render payload (HTML, messages and optional quiz metadata), never the
+Calc program, under the render protocol's 8 MiB total-result and 2,000-message bounds. The Edit
+adapter discards HTML and quiz details without mounting them; its callback exposes only
+messages whose serialized UTF-8 size is at most 256,000 bytes and a boolean quiz-presence flag.
+Exceeding the full-payload bound produces an unavailable check even when the messages alone
+would fit. The source remains limited to 1,000,000 UTF-8 bytes, with a 350 ms debounce,
+separate 10 s startup and 3.5 s work deadline, termination on completion/change/pagehide and
+revision guards. There is no synchronous fallback or main-thread Markdown rendering. The shared
+Worker bundle is lazy-cached after first online use and reused by either path for offline checks.
 Preview, the Share preview, the reading page and embeds render in a Worker too: `view/render-worker.ts`,
 the self-contained renderer that ActiveMD 0.43.0 publishes. The source is limited to 1 MB, the result
 to 8 MiB / 2,000 messages, with a separate 60 s to load the Worker and a 3.5 s render deadline. A newer render or leaving the view
