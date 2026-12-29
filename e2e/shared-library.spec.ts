@@ -8,8 +8,16 @@ async function payload(title = 'Received title', text = 'Exact received text\n',
 async function rows(page: Page, store = 'sharedItems') {
   return page.evaluate(store => new Promise<Record<string, unknown>[]>((resolve, reject) => {
     const open = indexedDB.open('typebridge'); open.onerror = () => reject(open.error);
-    open.onsuccess = () => { const db = open.result; const tx = db.transaction(store); const get = tx.objectStore(store).getAll();
-      tx.oncomplete = () => { db.close(); resolve(get.result); }; tx.onabort = () => { db.close(); reject(tx.error); }; };
+    // Inspecting an erased database must not recreate an empty database without stores.
+    open.onupgradeneeded = () => { open.transaction!.abort(); resolve([]); };
+    open.onsuccess = () => {
+      const db = open.result;
+      try {
+        const tx = db.transaction(store); const get = tx.objectStore(store).getAll();
+        tx.oncomplete = () => { db.close(); resolve(get.result); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      } catch (error) { db.close(); reject(error); }
+    };
   }), store);
 }
 async function remembered(page: Page) {
