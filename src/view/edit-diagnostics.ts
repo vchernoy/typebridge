@@ -36,7 +36,11 @@ export function createEditDiagnostics(onReply: (reply: Exclude<DiagnosticReply, 
       };
       const unavailable = () => finish({ kind: 'unavailable' });
       timer = setTimeout(unavailable, STARTUP_MS);
-      current.addEventListener('error', unavailable);
+      const onError = (event: Event) => {
+        event.preventDefault(); // A failure must not leak the document source to a console.
+        unavailable();
+      };
+      current.addEventListener('error', onError);
       current.addEventListener('messageerror', unavailable);
       current.addEventListener('message', ({ data }: MessageEvent<DiagnosticReply>) => {
         if (worker !== current) return;
