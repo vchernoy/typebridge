@@ -1,56 +1,50 @@
-import type { DiagnosticReply, DiagnosticRequest } from './edit-diagnostics-protocol';
-import { MAX_SOURCE_BYTES } from './edit-diagnostics-protocol';
+import { createRenderClient, type RenderClient } from '@vchernoy/active-runtime/render';
+import { MAX_MESSAGES, MAX_REPLY_BYTES, MAX_SOURCE_BYTES, type DiagnosticReply, type DiagnosticRequest } from './edit-diagnostics-protocol';
 
 const DEBOUNCE_MS = 350;
 const STARTUP_MS = 10_000;
 const WORK_MS = 3_500;
+const utf8 = new TextEncoder();
 
-/** Each job has its own cancellable worker; the browser may cache its downloaded module.
- * No synchronous fallback. A newer revision, mode transition or pagehide retires the job.
+/** Reuse ActiveMD's bounded render Worker so TypeBridge ships one worker bundle instead of two.
+ * Each job still terminates its worker on completion, timeout, superseding revision or stop.
+ * No synchronous fallback.
  */
 export function createEditDiagnostics(onReply: (reply: Exclude<DiagnosticReply, { kind: 'ready' }>) => void, debounceMs = DEBOUNCE_MS) {
-  let worker: Worker | undefined;
+  let client: RenderClient | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   function stop(): void {
     clearTimeout(timer);
     timer = undefined;
-    worker?.terminate();
-    worker = undefined;
+    client?.close();
+    client = undefined;
   }
   function check(request: DiagnosticRequest): void {
     stop();
     timer = setTimeout(() => {
-      if (request.text.length > MAX_SOURCE_BYTES || new TextEncoder().encode(request.text).length > MAX_SOURCE_BYTES) {
+      timer = undefined;
+      if (request.text.length > MAX_SOURCE_BYTES || utf8.encode(request.text).length > MAX_SOURCE_BYTES) {
         onReply({ kind: 'unavailable' });
         return;
       }
-      let current: Worker;
-      try { current = new Worker(new URL('./edit-diagnostics-worker.ts', import.meta.url), { type: 'module' }); }
-      catch { onReply({ kind: 'unavailable' }); return; }
-      worker = current;
-      let ready = false;
-      const finish = (reply: Exclude<DiagnosticReply, { kind: 'ready' }>): void => {
-        if (worker !== current) return;
+      const current = client = createRenderClient({
+        createWorker: () => new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' }),
+        maxSourceBytes: MAX_SOURCE_BYTES,
+        startupMs: STARTUP_MS,
+        deadlineMs: WORK_MS,
+      });
+      void current.render(request.text, { locale: request.locale, quizManifest: true }).then(outcome => {
+        if (client !== current) return;
         stop();
-        onReply(reply);
-      };
-      const unavailable = () => finish({ kind: 'unavailable' });
-      timer = setTimeout(unavailable, STARTUP_MS);
-      const onError = (event: Event) => {
-        event.preventDefault(); // A failure must not leak the document source to a console.
-        unavailable();
-      };
-      current.addEventListener('error', onError);
-      current.addEventListener('messageerror', unavailable);
-      current.addEventListener('message', ({ data }: MessageEvent<DiagnosticReply>) => {
-        if (worker !== current) return;
-        if (!ready && data.kind === 'ready') {
-          ready = true;
-          clearTimeout(timer);
-          timer = setTimeout(unavailable, WORK_MS);
-          try { current.postMessage(request); } catch { unavailable(); }
-        } else if (ready && data.kind === 'result') finish(data);
-        else unavailable();
+        if (outcome.kind === 'cancelled') return;
+        if (outcome.kind === 'ok') {
+          const { messages, quiz } = outcome.payload;
+          if (messages.length <= MAX_MESSAGES && utf8.encode(JSON.stringify(messages)).length <= MAX_REPLY_BYTES) {
+            onReply({ kind: 'result', messages, ...(quiz?.groups.length ? { quiz: true } : {}) });
+            return;
+          }
+        }
+        onReply({ kind: 'unavailable' });
       });
     }, debounceMs);
   }
