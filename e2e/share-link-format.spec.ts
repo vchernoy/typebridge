@@ -23,7 +23,8 @@ const DOCUMENT = { title: 'Письмо 🙂', text: 'Привет, мир!\nЁ�
 const GOLDEN = '1.HcxBCoJAFAbgq0xvPSfwLG6kXjBgGvasIILRRatcFG1azbpdBIKoeYIW_1zBE3iEqPUH34HESMwUEBwaX_gzegxqcveSNAnv5U_eosELtS-1Qo_G21mYoECHFk812pviT6Emd3mMtprctQsFLQa8UfsTaVqm2Sr6Ves4Mglp2hreUUCbNM_mTJp4YYQCyXI-fgE';
 
 test('share link payloads decode the same in Node and in this browser', async ({ page }) => {
-  await page.goto('/editor.html');
+  // The codec fixture needs no editor; its Service Worker can intercept the routed script (#743).
+  await page.goto('/read.html');
   await addFixtureScript(page, await moduleScript());
   const result = await page.evaluate(async ({ golden, document }) => {
     const api = (window as unknown as { TypeBridgeShare: typeof import('../src/editor/share-link') }).TypeBridgeShare;
