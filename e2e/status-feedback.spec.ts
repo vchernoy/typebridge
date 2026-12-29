@@ -59,6 +59,28 @@ function breakSaves(page: Page): Promise<void> {
 }
 const restoreSaves = (page: Page) => page.evaluate(() => (window as unknown as { restorePut: () => void }).restorePut());
 
+/** A paused Playwright clock does not settle native IndexedDB quota recovery. */
+async function watchExhaustedQuotaRecoveries(page: Page): Promise<() => Promise<number>> {
+  await page.evaluate(() => {
+    const w = window as unknown as { exhaustedQuotaRecoveries: number };
+    w.exhaustedQuotaRecoveries = 0;
+    const getAllKeys = IDBObjectStore.prototype.getAllKeys;
+    IDBObjectStore.prototype.getAllKeys = function (...args) {
+      const request = getAllKeys.apply(this, args);
+      if (this.name === 'versions' && args[1] === 2) {
+        const tx = this.transaction, complete = tx.oncomplete;
+        tx.oncomplete = event => {
+          complete?.call(tx, event);
+          // freeOldestVersion cannot retry the write when fewer than two versions remain.
+          if (request.result.length < 2) w.exhaustedQuotaRecoveries++;
+        };
+      }
+      return request;
+    };
+  });
+  return () => page.evaluate(() => (window as unknown as { exhaustedQuotaRecoveries: number }).exhaustedQuotaRecoveries);
+}
+
 test('a background autosave does not replace newer conversion guidance', async ({ page }) => {
   // install() alone lets fake time flow; pause it so only runFor() fires timers.
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
@@ -704,6 +726,7 @@ for (const failure of ['blocked IndexedDB', 'quota failure'] as const) {
     const field = page.locator('#editor');
     await expect(field).toBeEnabled();
     let warning = SAVE_FAILED_NO_STORAGE;
+    let quotaRecoveries: (() => Promise<number>) | undefined;
     if (failure === 'quota failure') {
       await field.fill('Сохранено');
       await page.clock.runFor(400);
@@ -714,6 +737,7 @@ for (const failure of ['blocked IndexedDB', 'quota failure'] as const) {
       await page.clock.runFor(400);
       await expect(status(page)).toHaveText(SAVE_FAILED);
       warning = SAVE_FAILED;
+      quotaRecoveries = await watchExhaustedQuotaRecoveries(page);
     }
     // Edit, then act before the debounced save runs and fails.
     await field.press('End');
@@ -721,6 +745,8 @@ for (const failure of ['blocked IndexedDB', 'quota failure'] as const) {
     await documentAction(page, '#export-txt');
     await expect(status(page)).toHaveText('Text exported. ' + warning);
     await page.clock.runFor(400);
+    // The action already carries the old warning; its text alone cannot prove this save settled.
+    if (quotaRecoveries) await expect.poll(quotaRecoveries).toBe(1);
     await expect(status(page)).toHaveText('Text exported. ' + warning);
     // The next edit still shows progress without hiding the failure.
     await field.pressSequentially('c');
