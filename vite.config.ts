@@ -231,15 +231,19 @@ const READING_CSP_PAGES: Readonly<Record<string, ReadingCspPage>> = {
 
 /** Inject a build-time `<meta http-equiv="Content-Security-Policy">` into reading pages (#677). */
 function readingCsp(): Plugin {
+  let env: Readonly<Record<string, string | undefined>> = process.env;
   return {
     name: 'typebridge-reading-csp',
     enforce: 'post',
+    configResolved(config) {
+      env = { ...process.env, ...config.env };
+    },
     transformIndexHtml: {
       order: 'post',
       handler(html, context) {
         if (!context.bundle) return html;
         const page = READING_CSP_PAGES[context.path];
-        return page ? injectReadingCsp(html, page, process.env) : html;
+        return page ? injectReadingCsp(html, page, env) : html;
       },
     },
   };

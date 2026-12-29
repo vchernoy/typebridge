@@ -10,6 +10,10 @@ describe('reading-page CSP builder (#677)', () => {
     expect(clerkOriginFromPublishableKey('pk_live_not_a_host')).toBeUndefined();
     expect(clerkOriginFromPublishableKey('pk_live_')).toBeUndefined();
     expect(clerkOriginFromPublishableKey('secret_key')).toBeUndefined();
+    for (const badHost of ['a..b$', '.a.com$', 'a.com.$', '-bad.com$', 'bad-.com$', 'a.com:8443$', 'a.com/x$']) {
+      const encoded = Buffer.from(badHost, 'utf8').toString('base64url');
+      expect(clerkOriginFromPublishableKey(`pk_live_${encoded}`)).toBeUndefined();
+    }
   });
 
   it('scopes connect-src origins per page and build environment', () => {
@@ -57,6 +61,22 @@ describe('reading-page CSP builder (#677)', () => {
     expect(embedCsp).not.toContain('wasm-unsafe-eval');
     expect(embedCsp).toContain("connect-src 'self'");
     expect(embedCsp).not.toContain('api.typebridge.test');
+  });
+
+  it('ignores commented/data scripts, recognizes data-src as inline, and normalizes CRLF', () => {
+    const body = 'console.log(1);\nconsole.log(2);';
+    const expectedHash = `'sha256-${createHash('sha256').update(body, 'utf8').digest('base64')}'`;
+    const html = [
+      '<html><head><meta name="referrer" content="no-referrer" /></head><body>',
+      '<!-- <script>alert(1)</script> -->',
+      '<script type="application/json">{"a":1}</script>',
+      '<script type="importmap">{}</script>',
+      '<script src="/app.js"></script>',
+      `<script data-src="x">${body.replace(/\n/g, '\r\n')}</script>`,
+      '</body></html>',
+    ].join('\n');
+    const csp = buildReadingCsp(html, 'embed', {});
+    expect(csp).toContain(`script-src 'self' ${expectedHash};`);
   });
 
   it('injects the CSP meta tag before the inline theme script and refuses duplicate tags', () => {

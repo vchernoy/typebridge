@@ -25,7 +25,7 @@ export function clerkOriginFromPublishableKey(key: string): string | undefined {
     const decoded = Buffer.from(match[1], 'base64url').toString('utf8');
     if (!decoded.endsWith('$')) return undefined;
     const host = decoded.slice(0, -1);
-    if (!/^[a-z0-9.-]+$/i.test(host) || !host.includes('.')) return undefined;
+    if (!/^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/i.test(host)) return undefined;
     return new URL(`https://${host}`).origin;
   } catch {
     return undefined;
@@ -53,17 +53,22 @@ export function readingCspOrigins(env: Readonly<Record<string, string | undefine
   return [...origins].sort();
 }
 
-/** Compute SHA-256 CSP source hashes for every inline classic `<script>` block in `html`. */
+/** Compute SHA-256 CSP source hashes for every inline classic executable `<script>` block in `html`. */
 function inlineScriptHashes(html: string): string[] {
+  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, '');
   const hashes: string[] = [];
   const scriptTag = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
   let match: RegExpExecArray | null;
-  while ((match = scriptTag.exec(html)) !== null) {
+  while ((match = scriptTag.exec(withoutComments)) !== null) {
     const attrs = match[1];
     const body = match[2];
-    if (/\bsrc\s*=/i.test(attrs)) continue;
+    if (/(?:^|\s)src\s*=/i.test(attrs)) continue;
+    const typeMatch = /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const type = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? '').trim().toLowerCase();
+    if (type && type !== 'text/javascript' && type !== 'application/javascript' && type !== 'module') continue;
     if (!body.length) continue;
-    const digest = createHash('sha256').update(body, 'utf8').digest('base64');
+    const normalized = body.replace(/\r\n?/g, '\n');
+    const digest = createHash('sha256').update(normalized, 'utf8').digest('base64');
     hashes.push(`'sha256-${digest}'`);
   }
   return hashes;
@@ -103,6 +108,10 @@ export function buildReadingCsp(
   ].join('; ');
 }
 
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+}
+
 /** Inject the computed CSP `<meta>` tag before any inline script or Vite-injected asset in `<head>`. */
 export function injectReadingCsp(
   html: string,
@@ -113,14 +122,14 @@ export function injectReadingCsp(
     throw new Error(`CSP meta tag already present in ${page} HTML`);
   }
   const content = buildReadingCsp(html, page, env);
-  const tag = `<meta http-equiv="Content-Security-Policy" content="${content}" />`;
+  const tag = `<meta http-equiv="Content-Security-Policy" content="${escapeAttr(content)}" />`;
   const referrerMeta = /(<meta\s+name=["']referrer["'][^>]*\/?>)/i;
   if (referrerMeta.test(html)) {
-    return html.replace(referrerMeta, `$1\n    ${tag}`);
+    return html.replace(referrerMeta, match => `${match}\n    ${tag}`);
   }
   const headOpen = /(<head\b[^>]*>)/i;
   if (!headOpen.test(html)) {
     throw new Error(`Cannot locate <head> in ${page} HTML for CSP injection`);
   }
-  return html.replace(headOpen, `$1\n    ${tag}`);
+  return html.replace(headOpen, match => `${match}\n    ${tag}`);
 }
