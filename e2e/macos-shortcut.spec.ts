@@ -37,7 +37,10 @@ for (const saved of [null, 'default', 'invalid']) {
     await page.reload();
     await expect(field).toHaveValue('Привет 🙂');
     await expect(page.locator('#shortcut-label')).toHaveText('(⌘E)');
-    await page.locator('#draft-title').press('Meta+e');
+    // Restored text and labels can precede title readiness; press does not wait for enabled.
+    const title = page.locator('#draft-title');
+    await expect(title).toBeEnabled();
+    await title.press('Meta+e');
     await expect(page.locator('#enabled')).toBeChecked();
   });
 }
