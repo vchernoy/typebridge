@@ -152,3 +152,24 @@ test('plain corners follow browser support and reset when changing styles', asyn
   await expect(copy).toHaveCSS('border-top-left-radius', '4px');
   if (smooth) await expect(copy).not.toHaveCSS('corner-top-left-shape', 'superellipse(1.5)');
 });
+
+test('document navigation, secondary actions and fields use the selected profile', async ({ page }) => {
+  await page.goto('/editor.html');
+  await openSettings(page);
+  for (const style of ['plain', 'sketch', 'brutal', 'notebook', 'chalkboard']) {
+    await styleSelect(page).selectOption(style);
+    const radius = (selector: string) => page.locator(selector).first().evaluate(el => getComputedStyle(el).borderTopLeftRadius);
+    expect(await radius('#share-open')).toBe(await radius('#settings-open'));
+    expect(await radius('#draft-title')).toBe(await radius('#doc-search'));
+    expect(await radius('#document-view-edit')).toBe('0px');
+    await expect(page.locator('#enabled')).toHaveCSS('border-radius', '999px');
+    if (style === 'brutal') {
+      await expect(page.locator('#clear')).toHaveCSS('color', 'rgb(112, 47, 0)');
+      await expect(page.locator('#doc-menu')).toHaveCSS('border-top-width', '3px');
+    }
+    if (style === 'plain' && await page.evaluate(() => CSS.supports('corner-shape', 'superellipse(1.5)'))) {
+      expect(await radius('#share-open')).toBe('11px');
+      expect(await radius('#doc-menu')).toBe('16px');
+    }
+  }
+});

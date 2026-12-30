@@ -195,7 +195,7 @@
     [data-active-style="notebook"],
     [data-active-style="chalkboard"]
   )
-  button:not(.text-button, .resize-grip, .active-doc *):hover:not(:disabled) {
+  button:not(.text-button, .resize-grip, .active-doc *, .document-view *):hover:not(:disabled) {
   box-shadow: var(--app-shadow-hover) var(--app-ink);
   transform: rotate(0deg) translate(-1px, -1px);
 }
@@ -205,7 +205,7 @@
     [data-active-style="notebook"],
     [data-active-style="chalkboard"]
   )
-  button:not(.text-button, .resize-grip, .active-doc *):active:not(:disabled) {
+  button:not(.text-button, .resize-grip, .active-doc *, .document-view *):active:not(:disabled) {
   box-shadow: none;
   transform: translate(2px, 3px);
 }
@@ -333,4 +333,37 @@
   :root[data-active-style] input[type="checkbox"]:not([role="switch"], .active-doc *)::before {
     content: none;
   }
+}
+
+/* Document navigation and dialogs use ID selectors in the base sheets. */
+:root[data-active-style] :is(#draft-title, #doc-search, #drafts) {
+  border-width: var(--app-border);
+  border-radius: var(--app-shape-1);
+}
+:root[data-active-style] :is(#doc-search, #drafts, #draft-title:hover, #draft-title:focus) {
+  border-color: var(--app-ink);
+}
+:root[data-active-style] :is(dialog, #doc-menu, #more-menu, #history-dialog, #template-dialog, #welcome-dialog) {
+  border: var(--app-border) solid var(--app-ink);
+  border-radius: var(--app-shape-2);
+  box-shadow: var(--app-card-shadow) var(--app-ink);
+}
+:root[data-active-style] .document-view {
+  border: var(--app-border) solid var(--app-ink);
+  border-radius: var(--app-shape-3);
+}
+:root[data-active-style] .document-view button {
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+  transform: none;
+}
+:root[data-active-style] .document-view button + button {
+  border-left: var(--app-border) solid var(--app-ink);
+}
+:root[data-active-style] input[type="radio"]:not(.active-doc *) {
+  accent-color: var(--app-ink);
+}
+:root[data-active-style="brutal"] #clear {
+  color: #702f00;
 }

@@ -19,6 +19,9 @@ section {
   justify-content: flex-start;
   margin-bottom: 20px;
 }
+:where(input, select) {
+  font-family: inherit;
+}
 button {
   min-height: 44px;
   padding: 0 17px;
@@ -137,9 +140,22 @@ button:disabled {
 /* Plain only. A superellipse fills more of the corner than a circle. Extending
    the curve by about 1.35 keeps the diagonal inset close to the original. */
 @supports (corner-shape: superellipse(1.5)) {
-  :root:not([data-active-style]) :is(.actions > button, #more-open, #settings-open, #focus-mode, #doc-menu-open) {
+  :root:not([data-active-style])
+    :is(
+      button:not(.text-button, .resize-grip, .document-view button, .active-doc *, #save-indicator),
+      .document-view,
+      #draft-title,
+      #doc-search,
+      #drafts,
+      select:not(.active-doc *),
+      input:is([type="text"], [type="search"], [type="url"], [type="number"]):not(.active-doc *)
+    ) {
     corner-shape: superellipse(1.5);
     border-radius: 11px;
+  }
+  :root:not([data-active-style]) :is(dialog, #doc-menu, #more-menu, .settings-panel) {
+    corner-shape: superellipse(1.5);
+    border-radius: 16px;
   }
   :root:not([data-active-style]) #editor {
     corner-shape: superellipse(1.5);

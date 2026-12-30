@@ -187,3 +187,5 @@ After Keep/Cancel in an account-document question, Open from account returns onl
 ### Plain editor corners
 
 Browsers supporting CSS `superellipse(1.5)` use it for the main editor panel, editing actions and text area. The longer curves keep roughly the same diagonal inset as the circular 16, 8 and 10 px fallbacks. Changing the document style restores its own outlines. Switches and the segmented view picker keep their shapes.
+
+Plain secondary actions and fields use the same smooth corners as the toolbar where supported. The Edit/Preview frame owns its corners. Its inner segments stay flush, and the typing switch retains a pill track.
