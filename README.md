@@ -6,14 +6,14 @@ sliders, radio buttons, and dropdowns. Share a rendered link so readers can chan
 inputs and see the results update in their browser. Try a [copyable calculator](docs/examples/README.md).
 
 TypeBridge also supports plain text and optional Russian transliteration. Type
-`privet` to get `привет`. No analytics. Text leaves the browser only when you choose to: an encrypted short link, or the optional, invite-only encrypted account. MIT licensed.
+`privet` to get `привет`. No analytics. Text leaves the browser only when you choose to: an encrypted short link, or the optional, invite-only encrypted account. If you enable a short-link title preview, its title, description and card image are public and stored unencrypted ([sharing](docs/SHARING.md#link-previews)). MIT licensed.
 See [LICENSE](LICENSE).
 
 ## Current capabilities
 
 Implemented on `main`: live transliteration and literal input; selected-text conversion in both directions; custom mapping rules with JSON import/export; Find & Replace with optional regex; Undo/Redo saved with documents; document creation, naming and deletion; TXT/Markdown/JSON backup and import; Interactive HTML export; Focus Mode; resizing; word/character counts and saved System/Light/Dark appearance.
 
-Documents and history use IndexedDB. Settings and custom rules use localStorage; tab selection and Find/Replace strings use sessionStorage. Revision checks preserve conflicting tab edits as copies. With autosave enabled, each edit is also recorded in IndexedDB as a change record, so a crash before the next full save can be recovered as a copy; a temporary emergency journal in localStorage (text and title, visible to other tabs) is written only while those records cannot protect the latest edit, for example before the first save or when IndexedDB is unusable ([architecture](docs/ARCHITECTURE.md), #37). Older versions of saved documents, at most one every 30 minutes, are kept in IndexedDB too and shown in Documents → History…; Settings → Saving can turn that off. On pagehide or beforeunload the tab attempts a reload snapshot in its sessionStorage (text, title and Undo history). These copies are cleared once the edit is saved; clearing IndexedDB alone does not remove them. These are browser-local copies, subject to quota, eviction and browser lifecycle limits: export important work. See [architecture](docs/ARCHITECTURE.md) and [settings lifetimes](docs/SETTINGS-PERSISTENCE.md).
+Documents and history use IndexedDB. Find/Replace strings and their histories are document fields in IndexedDB, subject to the same privacy gates. Settings and custom rules use localStorage; tab selection hints and writing positions use sessionStorage. Revision checks preserve conflicting tab edits as copies. With autosave enabled, each edit is also recorded in IndexedDB as a change record, so a crash before the next full save can be recovered as a copy; a temporary emergency journal in localStorage (text and title, visible to other tabs) is written while those records cannot protect the latest edit, for example before the first save or when IndexedDB is unusable, and when leaving with unsaved text while saving is allowed ([architecture](docs/ARCHITECTURE.md), #37). Older versions of saved documents, at most one every 30 minutes, are kept in IndexedDB too and shown in Documents → History…; Settings → Saving can turn that off. On pagehide or beforeunload the tab attempts a reload snapshot in its sessionStorage (text, title and Undo history). These copies are cleared once the edit is saved; clearing IndexedDB alone does not remove them. These are browser-local copies, subject to quota, eviction and browser lifecycle limits: export important work. See [architecture](docs/ARCHITECTURE.md) and [settings lifetimes](docs/SETTINGS-PERSISTENCE.md).
 
 After a successful online service-worker installation, the production build can reopen offline on the same origin and browser profile. Offline support does not guarantee storage durability. A new independent tab currently opens the latest saved document; reload uses the tab's selected document when available. Older blank-tab requirements are historical, not the current behavior.
 
@@ -40,8 +40,7 @@ reload; editing a quiz starts it over. Share with current parameters can include
 Calc owns defaults. Edit/slider bracket names are accessible-only; radio/select
 labels are visible. Accepted input state saves separately from source when policy
 permits. Reset uses authored defaults; Share includes current accepted parameters
-only when explicitly selected. Checkbox collections and a complete quiz-attempt UI
-are not provided by this upgrade.
+only when explicitly selected.
 
 ## Workspace
 
@@ -62,7 +61,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the issue, review and merge workflow.
 - [Russian mappings](docs/RUSSIAN-MAPPING.md) and [competitor research](docs/RESEARCH.md)
 - [Audit and AI handoff](https://github.com/vchernoy/typebridge/issues/71)
 
-The PRD includes historical design intent; the UI document describes the current workspace. Dual panels, rich-text editing, retained version snapshots and broader editing commands are not implemented just because they appear there. Markdown preview and portable shared links are implemented as described above. Current UX work and the audit fixes are tracked in issues; check PR merge and production verification separately.
+The PRD includes historical design intent; the UI document describes the current workspace. Dual panels, rich-text editing and broader editing commands are not implemented just because they appear there. Retained version snapshots and Documents → History… are implemented as described above. Markdown preview and portable shared links are implemented as described above. Current UX work and the audit fixes are tracked in issues; check PR merge and production verification separately.
 
 Rendered Markdown bundles [Fira Math 0.3.4](src/view/fonts/README.md), licensed under [SIL OFL 1.1](public/fonts/FiraMath-OFL.txt). The math font loads lazily from the same origin; plain documents do not load it. The Preview Worker bundles ActiveMD's renderer and its dependencies; their licenses are published at [`/render-worker-notices.txt`](https://typebridge.net/render-worker-notices.txt).
 
