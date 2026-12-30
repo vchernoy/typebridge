@@ -29,3 +29,11 @@ that option in Share. No control change edits the authored Markdown.
 A block such as `basic = { extra = max(gb - included, 0); basicFee + extra * extraPrice }`
 returns its final expression; `extra` stays local to that calculation. Use blocks for
 private intermediate steps, and keep names at document scope when other outputs need them.
+
+The welcome phone-plan example (`src/host/welcome-example.md`) is a TypeBridge adaptation
+of the ActiveMD phone-plan/compare-plans examples, rather than a byte-for-byte mirror: it
+follows compare-plans’ expanded calculations and ends with TypeBridge editing/sharing
+instructions. The chooser example here uses local Calc helpers and omits those
+instructions. Keep their slider wording consistent: when prose already supplies a `:value` and its unit, use
+`output=none` on the slider so the number is shown once. Welcome and template tests
+check the rendered outputs as well as preserving the labelled, interactive control (#765).

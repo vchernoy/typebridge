@@ -10,6 +10,13 @@ describe('first-run welcome example (#390)', () => {
     expect(result.html).toContain('Which phone plan is cheaper?');
   });
 
+  it('shows monthly data once beside its labelled slider (#765)', () => {
+    const html = renderActive(exampleSource).html;
+    expect([...html.matchAll(/<output\b[^>]*\bdata-active-value="gb"/g)]).toHaveLength(1);
+    expect(html).toContain('aria-label="Data per month in GB"');
+    expect(html).toContain(' GB</strong> a month.');
+  });
+
   it('does not tell a reader to paste it into TypeBridge', () => {
     expect(exampleSource).not.toContain('Paste this document');
   });
