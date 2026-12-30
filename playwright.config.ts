@@ -9,6 +9,12 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4173',
     trace: 'retain-on-failure',
+    // Every context is a new Firefox container, and the app's service worker stays registered (with
+    // its precache) after the context closes. Over a CI worker's hundreds of contexts this grows the
+    // Firefox parent process, and Juggler's memory minimization on every 10th context close grows
+    // with it until teardown exceeds the test timeout (#683). Specs that test offline support opt
+    // back in with `test.use({ serviceWorkers: 'allow' })`.
+    serviceWorkers: 'block',
     // Existing specs start from a returning visitor; e2e/welcome.spec.ts opts back into the
     // first-run welcome (#390) with an empty storage state.
     storageState: {

@@ -103,30 +103,38 @@ test('Markdown reading area fits 320px with formulas scrolling locally', async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
 
-test('plain documents never request active-md chunks, including offline installation', async ({ page, context }) => {
-  const active: string[] = [];
-  context.on('request', request => { if (/\/assets\/(active-renderer|katex|edit-diagnostics-worker|render-worker)-/.test(request.url()) || request.resourceType() === 'font') active.push(request.url()); });
-  await page.goto('/editor.html');
-  await expect(page.locator('#editor')).toBeEnabled();
-  await page.locator('#editor').fill('Plain text');
-  await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
-  await expect(page.locator('#document-view')).toBeHidden();
-  expect(active).toEqual([]);
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  test('plain documents never request active-md chunks, including offline installation', async ({ page, context }) => {
+    const active: string[] = [];
+    context.on('request', request => { if (/\/assets\/(active-renderer|katex|edit-diagnostics-worker|render-worker)-/.test(request.url()) || request.resourceType() === 'font') active.push(request.url()); });
+    await page.goto('/editor.html');
+    await expect(page.locator('#editor')).toBeEnabled();
+    await page.locator('#editor').fill('Plain text');
+    await expect(page.locator('#save-indicator')).toHaveText('Saved');
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    await expect(page.locator('#document-view')).toBeHidden();
+    expect(active).toEqual([]);
+  });
 });
 
-test('rendered Markdown and changing math work offline after first online use', async ({ page, context }) => {
-  await page.goto('/editor.html');
-  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
-  // The next navigation is controlled; renderer-only assets are cached by actual use.
-  await markdown(page);
-  await rendered(page);
-  await context.setOffline(true);
-  await page.reload();
-  await expect(page.locator('#rendered-document input')).toHaveValue('2');
-  await page.locator('#rendered-document input').fill('7');
-  await expect(page.locator('#rendered-document output')).toHaveText('21');
-  await expect(page.locator('#rendered-document math').first()).toContainText('21');
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  test('rendered Markdown and changing math work offline after first online use', async ({ page, context }) => {
+    await page.goto('/editor.html');
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    // The next navigation is controlled; renderer-only assets are cached by actual use.
+    await markdown(page);
+    await rendered(page);
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.locator('#rendered-document input')).toHaveValue('2');
+    await page.locator('#rendered-document input').fill('7');
+    await expect(page.locator('#rendered-document output')).toHaveText('21');
+    await expect(page.locator('#rendered-document math').first()).toContainText('21');
+  });
 });
 
 test('format changes follow the document across windows', async ({ page, context }) => {
@@ -345,21 +353,25 @@ test('Edit shows live compact Problems, focuses exact source without opening Pre
   await expect(other.locator('#document-view-preview')).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('Edit check runs offline after initial use, never loads images or mounts controls', async ({ page, context }) => {
-  const requests: string[] = [];
-  context.on('request', request => { if (new URL(request.url()).hostname === 'example.test') requests.push(request.url()); });
-  await page.goto('/editor.html');
-  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
-  await markdown(page, '![](https://example.test/photo.png)\n\n```calc\ninput x = 2\ny = missing\n```\n:input[x]');
-  await expect(page.locator('#edit-problem-list')).toContainText('missing', { timeout: 15_000 });
-  await expect(page.locator('#rendered-document').locator('input, img')).toHaveCount(0);
-  expect(requests).toEqual([]);
-  await context.setOffline(true);
-  await page.reload();
-  await expect(page.locator('#edit-problem-list')).toContainText('missing', { timeout: 15_000 });
-  await page.locator('#editor').fill('```calc\ny = stillMissing\n```');
-  await expect(page.locator('#edit-problem-list')).toContainText('stillMissing', { timeout: 15_000 });
-  expect(requests).toEqual([]);
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  test('Edit check runs offline after initial use, never loads images or mounts controls', async ({ page, context }) => {
+    const requests: string[] = [];
+    context.on('request', request => { if (new URL(request.url()).hostname === 'example.test') requests.push(request.url()); });
+    await page.goto('/editor.html');
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    await markdown(page, '![](https://example.test/photo.png)\n\n```calc\ninput x = 2\ny = missing\n```\n:input[x]');
+    await expect(page.locator('#edit-problem-list')).toContainText('missing', { timeout: 15_000 });
+    await expect(page.locator('#rendered-document').locator('input, img')).toHaveCount(0);
+    expect(requests).toEqual([]);
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.locator('#edit-problem-list')).toContainText('missing', { timeout: 15_000 });
+    await page.locator('#editor').fill('```calc\ny = stillMissing\n```');
+    await expect(page.locator('#edit-problem-list')).toContainText('stillMissing', { timeout: 15_000 });
+    expect(requests).toEqual([]);
+  });
 });
 
 test('IME and plain format retire live Edit diagnostics', async ({ page }) => {
