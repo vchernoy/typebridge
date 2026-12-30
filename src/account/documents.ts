@@ -10,13 +10,16 @@
  * silently. Deleting an account document keeps the local ones and their links, marked, so the
  * next save asks before it puts the document back (#593). It also remembers the newest revision
  * it has seen of each account document, to say when the account returns an older one (#446).
+ * A link also keeps the fingerprint of the exact stored revision, when the server gives one, and
+ * a save names it: after a database restore a save from a discarded history is a conflict on
+ * every device, even once the revision number has caught up again (#662).
  * Nothing here runs unless the person chooses Save to account or Open from account.
  */
 import type { Account } from './account';
 import { AccountError, ConflictError } from './client';
 import { readRecords, writeRecords, type RecordStorage } from './device-records';
 import { newestSeen, seenRevisions, staleAt, type Marks, type Stale } from './seen';
-import { deleteStoredDocument, listDocuments, openStoredDocument, saveDocument } from './session';
+import { decryptStoredDocument, deleteStoredDocument, listDocuments, saveDocumentFenced } from './session';
 
 export const ACCOUNT_LINKS_STORAGE = 'typebridge.accountLinks.v1';
 
@@ -89,8 +92,12 @@ function requestProblem(error: unknown): 'locked' | 'rate_limited' | 'failed' {
   return error instanceof AccountError && error.status === 429 ? 'rate_limited' : 'failed';
 }
 
-/** `deleted`: this browser deleted the account copy at `revision`, so a save there would bring it back. */
-type Link = { accountId: string; revision: number; deleted?: true };
+/**
+ * `deleted`: this browser deleted the account copy at `revision`, so a save there would bring it back.
+ * `fingerprint`: the server's name for that exact stored revision (#662); links made before it lack one.
+ */
+type Link = { accountId: string; revision: number; deleted?: true; fingerprint?: string };
+const FINGERPRINT = /^[a-f0-9]{64}$/;
 type Links = Record<string, Link>;
 
 function isContent(value: unknown): value is Omit<AccountDocumentContent, 'title'> {
@@ -118,11 +125,20 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
     return link && typeof link.accountId === 'string' && typeof link.revision === 'number' ? link : null;
   };
   // Always under the key that made the request: the page may have switched accounts since.
-  const setLink = (localId: string, accountId: string, revision: number, key: string) => {
+  const setLink = (localId: string, accountId: string, revision: number, key: string, fingerprint?: string) => {
+    const link: Link = { accountId, revision, ...(fingerprint ? { fingerprint } : {}) };
     const links = readRecords<Link>(storage, ACCOUNT_LINKS_STORAGE);
-    links[key] = { ...links[key], [localId]: { accountId, revision } };
+    links[key] = { ...links[key], [localId]: link };
     if (writeRecords(storage, ACCOUNT_LINKS_STORAGE, links)) delete unstored[key]?.[localId];
-    else unstored[key] = { ...unstored[key], [localId]: { accountId, revision } };
+    else unstored[key] = { ...unstored[key], [localId]: link };
+  };
+  // Fingerprints of stored revisions this page just read or was told in a conflict, for the link
+  // made after opening and for a replacement the person chose. Never used for an existing link:
+  // its own revision may be of another history than the one read here.
+  const fingerprints = new Map<string, string>();
+  const revisionName = (key: string, accountId: string, revision: number) => JSON.stringify([key, accountId, revision]);
+  const learn = (key: string, accountId: string, revision: number | null, fingerprint: string | undefined) => {
+    if (revision !== null && fingerprint && FINGERPRINT.test(fingerprint)) fingerprints.set(revisionName(key, accountId, revision), fingerprint);
   };
 
   // A restored account can eventually reuse an old revision number. Copies from the
@@ -147,6 +163,11 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
    */
   const markDeleted = (accountId: string, revision: number, key: string, before: Marks, goneAt = revision) => {
     seen.deleted(key, accountId, goneAt, before);
+    // Revisions of a deleted document are no longer stored: forget what this page cached for them.
+    for (const name of fingerprints.keys()) {
+      const [k, id] = JSON.parse(name) as [string, string, number];
+      if (k === key && id === accountId) fingerprints.delete(name);
+    }
     const mark = (links: Links | undefined): Links | undefined => {
       const at = Object.entries(links ?? {}).filter(([, link]) => link.accountId === accountId && link.revision === revision);
       return at.length > 0 ? { ...links, ...Object.fromEntries(at.map(([localId, link]) => [localId, { ...link, deleted: true as const }])) } : undefined;
@@ -164,7 +185,7 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
       const link = getLink(localId);
       return link && { accountId: link.accountId, revision: link.revision };
     },
-    link: setLink,
+    link: (localId, accountId, revision, key) => setLink(localId, accountId, revision, key, fingerprints.get(revisionName(key, accountId, revision))),
     acceptStale: (accountId, revision, key) => {
       invalidateNewerLinks(accountId, revision, key);
       seen.accept(key, accountId, revision);
@@ -182,20 +203,29 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
       // A confirmed replacement can land even when its answer is lost. Retire old
       // links at the choice, before sending it, rather than trusting an acknowledgement.
       if (base) invalidateNewerLinks(accountId, base.revision, key);
+      // The exact stored revision this save replaces: the link's, or the live copy the person chose
+      // to replace. Saving a deleted document again replaces nothing stored, so it has no fence:
+      // a fingerprint cached when it was opened would name a revision that is gone.
+      const from = base?.revision ?? link?.revision ?? 0;
+      const fence = (base ? (base.replace ? fingerprints.get(revisionName(key, accountId, from)) : undefined) : link?.fingerprint) ?? null;
       try {
-        const revision = await saveDocument(account.client, unlocked, accountId, base?.revision ?? link?.revision ?? 0, {
+        const { revision, fingerprint } = await saveDocumentFenced(account.client, unlocked, accountId, from, {
           title: content.title,
           content: { text: content.text, format: content.format },
-        }, !base || base.replace === true);
-        setLink(localId, accountId, revision, key);
+        }, !base || base.replace === true, fence !== null && FINGERPRINT.test(fence) ? fence : null);
+        setLink(localId, accountId, revision, key, fingerprint);
         // Replacing or saving again was a choice, made knowing where the account was.
         if (base) seen.accept(key, accountId, revision);
         else seen.saw(key, [{ id: accountId, revision }]);
         return { ok: true, revision };
       } catch (error) {
         if (error instanceof ConflictError) {
+          learn(key, accountId, error.current, error.fingerprint);
           // Drop a deleted mark, but do not revive a revision retired by the chosen older base.
-          if (link?.deleted) setLink(localId, accountId, base && link.revision > base.revision ? 0 : link.revision, key);
+          if (link?.deleted) {
+            const retired = base !== undefined && link.revision > base.revision;
+            setLink(localId, accountId, retired ? 0 : link.revision, key, retired ? undefined : link.fingerprint);
+          }
           const newest = Math.max(link?.revision ?? 0, newestSeen(marks[accountId]));
           const older = error.current !== null && error.current < newest ? { seen: newest } : {};
           return { ok: false, reason: 'conflict', current: error.current, keyId: key, ...older, ...(error.deletedRevision !== undefined ? { deletedRevision: error.deletedRevision } : {}) };
@@ -244,8 +274,10 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
       if (!unlocked) return { ok: false, reason: 'locked' };
       const marks = seen.marks(unlocked.keyId);
       try {
-        const stored = await openStoredDocument(account.client, unlocked, accountId);
-        if (!stored) return { ok: false, reason: 'missing' };
+        const read = await account.client.get(accountId);
+        if (!read) return { ok: false, reason: 'missing' };
+        const stored = await decryptStoredDocument<unknown>(unlocked, accountId, read);
+        learn(unlocked.keyId, accountId, stored.revision, read.fingerprint);
         if (typeof stored.title !== 'string' || !isContent(stored.content)) return { ok: false, reason: 'unreadable' };
         seen.saw(unlocked.keyId, [{ id: accountId, revision: stored.revision }]);
         const stale = staleAt(marks[accountId], stored.revision);

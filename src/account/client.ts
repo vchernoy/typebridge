@@ -87,6 +87,10 @@ export class ConflictError extends AccountError {
   get deletedRevision(): number | undefined {
     return typeof this.body.deletedRevision === 'number' ? this.body.deletedRevision : undefined;
   }
+  /** For a fenced document write: the fingerprint of the stored revision now (#662). */
+  get fingerprint(): string | undefined {
+    return typeof this.body.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(this.body.fingerprint) ? this.body.fingerprint : undefined;
+  }
   /** For a key: the id of the account's master key. */
   get keyId(): string | null {
     return typeof this.body.keyId === 'string' ? this.body.keyId : null;
@@ -210,6 +214,17 @@ export class AccountClient {
     if (liveSaveBack && (!ack || typeof ack !== 'object' || Array.isArray(ack) || Object.keys(ack).length !== 1 ||
         !Number.isSafeInteger(ack.revision) || ack.revision !== base + 1)) throw new LiveSaveBackAcknowledgementError();
     return ack.revision;
+  }
+
+  /**
+   * Like `put`, but replaces only the exact stored revision `fence` names (its fingerprint from
+   * a read or an earlier write), or with `fence` null nothing more than `put` checks (#662).
+   * Returns the new revision and, from a server that knows fences, its fingerprint; a
+   * ConflictError carries the current one.
+   */
+  async putFenced(id: string, base: number, keyId: string, body: { wrappedKey: Sealed; sealedTitle: Sealed; content: Sealed }, keepDeleted: boolean, fence: string | null): Promise<{ revision: number; fingerprint?: string }> {
+    const ack = await this.request<{ revision: number; fingerprint?: unknown }>('PUT', `account/docs/${encodeURIComponent(id)}?base=${base}&key=${encodeURIComponent(keyId)}${keepDeleted ? '&keepDeleted=1' : ''}&fence=${fence !== null && base > 0 ? fence : 'new'}`, body);
+    return { revision: ack.revision, ...(typeof ack.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(ack.fingerprint) ? { fingerprint: ack.fingerprint } : {}) };
   }
 
   /** Owner-only bounded metadata; no guest capability or wrapped key. */

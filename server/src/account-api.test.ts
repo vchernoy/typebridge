@@ -35,7 +35,7 @@ async function setup(env: Record<string, string> = {}, limiter?: Limiter) {
     const text = await response.text();
     return { status: response.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined };
   };
-  return { call, r2: server.r2, store: server.store, config: server.deps.account!.config };
+  return { call, r2: server.r2, store: server.store, config: server.deps.account!.config, backUp: server.backUp };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -117,7 +117,7 @@ describe('account API (#435)', () => {
     // Documents have no unlock-method fields.
     const extra = { ...sealed(1), title: 'plain text', salt: 'c2FsdA' };
     expect((await call('a', 'PUT', `docs/doc-1?base=0&key=${keyId}`, { wrappedKey: extra, sealedTitle: extra, content: extra })).status).toBe(200);
-    expect((await call('a', 'GET', 'docs/doc-1')).body).toEqual({ id: 'doc-1', revision: 1, updatedAt: NOW, wrappedKey: sealed(1), sealedTitle: sealed(1), content: sealed(1) });
+    expect((await call('a', 'GET', 'docs/doc-1')).body).toEqual({ id: 'doc-1', revision: 1, updatedAt: NOW, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/), wrappedKey: sealed(1), sealedTitle: sealed(1), content: sealed(1) });
   });
 
   it('lets only one device set up the master key', async () => {
@@ -170,6 +170,37 @@ describe('account API (#435)', () => {
     expect((await call('a', 'PUT', 'docs/doc-1?base=1', docBody(6))).body).toEqual({ error: 'conflict', revision: 3 });
     expect((await call('a', 'DELETE', 'docs/doc-1?revision=2')).body).toEqual({ error: 'conflict', revision: 3 });
     expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 3, content: sealed(5) });
+  });
+
+  it('refuses a fenced write whose stored revision a database restore replaced (#662)', async () => {
+    const { call, backUp } = await setup();
+    const HEX = /^[a-f0-9]{64}$/;
+    const first = await call('a', 'PUT', 'docs/doc-1?base=0&fence=new', docBody(1));
+    expect(first.body).toEqual({ revision: 1, fingerprint: expect.stringMatching(HEX) });
+    expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 1, fingerprint: first.body!.fingerprint });
+    const restore = backUp();
+    // This device saves twice more, and keeps the fingerprint of revision 3.
+    const second = await call('a', 'PUT', `docs/doc-1?base=1&fence=${first.body!.fingerprint as string}`, docBody(2));
+    const third = await call('a', 'PUT', `docs/doc-1?base=2&fence=${second.body!.fingerprint as string}`, docBody(3));
+    expect(third.body).toEqual({ revision: 3, fingerprint: expect.stringMatching(HEX) });
+    restore();
+    // Another device continues from the restored revision 1 until the counter is at 3 again.
+    let head = first.body!.fingerprint as string;
+    for (const base of [1, 2]) head = (await call('a', 'PUT', `docs/doc-1?base=${base}&fence=${head}`, docBody(7))).body!.fingerprint as string;
+    expect(head).not.toBe(third.body!.fingerprint);
+    // The first device's revision 3 is another history: a conflict naming the current one.
+    expect((await call('a', 'PUT', `docs/doc-1?base=3&fence=${third.body!.fingerprint as string}`, docBody(4))).body).toEqual({ error: 'conflict', revision: 3, fingerprint: head });
+    expect((await call('a', 'GET', 'docs/doc-1')).body).toMatchObject({ revision: 3, content: sealed(7) });
+    // Naming the current stored revision goes through.
+    expect((await call('a', 'PUT', `docs/doc-1?base=3&fence=${head}`, docBody(4))).body).toEqual({ revision: 4, fingerprint: expect.stringMatching(HEX) });
+    // A stale revision number is a conflict as before, and so is a fenced write to a deleted document.
+    expect((await call('a', 'PUT', `docs/doc-1?base=3&fence=${head}`, docBody(5))).body).toMatchObject({ error: 'conflict', revision: 4 });
+    expect((await call('a', 'DELETE', 'docs/doc-1?revision=4')).status).toBe(204);
+    expect((await call('a', 'PUT', `docs/doc-1?base=4&fence=${'0'.repeat(64)}`, docBody(5))).body).toEqual({ error: 'conflict', revision: null, deletedRevision: 4 });
+    // Without a fence nothing changes for older browsers, and none is told.
+    expect((await call('a', 'PUT', 'docs/doc-1?base=4', docBody(5))).body).toEqual({ revision: 5 });
+    // Malformed fences, or a fingerprint for a write that names no stored revision.
+    for (const query of ['base=5&fence=abc', `base=0&fence=${head}`, 'base=5&fence=']) expect((await call('a', 'PUT', `docs/doc-1?${query}`, docBody(6))).body).toEqual({ error: 'bad_fence' });
   });
 
   it('keeps a deleted document deleted for a write that says so (#616)', async () => {
