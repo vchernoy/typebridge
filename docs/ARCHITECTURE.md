@@ -254,3 +254,7 @@ The optional document `inputEpoch` metadata is assigned on creation/recreation a
 ### Editor startup
 
 The source textarea starts disabled in HTML, before the editor module loads. Boot enables it only after document restoration (or the existing storage-unavailable fallback), then applies ownership access. This prevents early typing from being replaced by startup and makes the enabled editor a reliable readiness signal for embedded hosts.
+
+## Migration collection boundary (#766)
+
+`src/migration/collect.ts` collects the existing old-address migration snapshot without starting a page, navigating or uploading. `src/migration/source.ts` imports and re-exports that collector while retaining the old redirect/backup UI startup. The format and recovery/private-input rules are unchanged. The recovery collector still assumes the old origin has no live editing owner; in-app Back up/Restore needs a separate review of live ownership and private/reload backups before using it.
