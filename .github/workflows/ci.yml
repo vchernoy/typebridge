@@ -165,12 +165,14 @@ jobs:
       SHARD_TOTAL: 3
     steps: *e2e-steps
   # Required checks keep their names: `browser (<engine>)` passes only when every shard of that
-  # engine passed for this head. A failed, cancelled or skipped shard fails the check. They are
-  # skipped together with the shards when the Pages gate calls this workflow.
+  # engine passed for this head. A failed, cancelled or skipped shard fails the check. `always()`
+  # (not `!cancelled()`) so a cancelled run reports a failed gate rather than a skipped one, which
+  # a ruleset would count as passing. They are skipped with the shards only when the Pages gate
+  # calls this workflow.
   browser-chromium:
     name: browser (chromium)
     needs: e2e-chromium
-    if: ${{ !cancelled() && inputs.skip-browser != true }}
+    if: ${{ always() && inputs.skip-browser != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -183,7 +185,7 @@ jobs:
   browser-firefox:
     name: browser (firefox)
     needs: e2e-firefox
-    if: ${{ !cancelled() && inputs.skip-browser != true }}
+    if: ${{ always() && inputs.skip-browser != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -196,7 +198,7 @@ jobs:
   browser-webkit:
     name: browser (webkit)
     needs: e2e-webkit
-    if: ${{ !cancelled() && inputs.skip-browser != true }}
+    if: ${{ always() && inputs.skip-browser != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
