@@ -112,3 +112,41 @@ describe('recovery read warning (#254 Codex P2)', () => {
     expect(warning!.hidden).toBe(true);
   });
 });
+
+describe('journal before leaving the page (#689)', () => {
+  function recoveryFor(options: { viewMode?: boolean; mayWrite?: boolean } = {}) {
+    const state = createEditorState();
+    state.active = { id: 'doc', title: 'T', text: 'saved', updatedAt: 1, revision: 1 };
+    const status = { showSaveState: () => undefined, announceAction: () => undefined } as unknown as StatusLine;
+    return createRecovery(state, status, {
+      viewMode: !!options.viewMode,
+      autosave: { checked: true } as HTMLInputElement,
+      mayWrite: () => options.mayWrite !== false,
+      field: { value: 'newest' } as HTMLTextAreaElement,
+      draftTitle: { value: 'T' } as HTMLInputElement,
+      anchor: document.createElement('div') as unknown as Element,
+      postSignal: () => undefined,
+      refreshDrafts: async () => undefined,
+      // The change log covers the run, so an edit writes no journal.
+      changeLogProtects: () => true,
+      changeLogIdle: async () => undefined,
+      indexedDbUsable: () => true,
+    });
+  }
+  const stored = () => [...(globalThis as unknown as { __recoveryStorage: Map<string, string> }).__recoveryStorage.values()]
+    .map(value => JSON.parse(value) as { documentId: string; text: string; title: string });
+
+  it('writes the shown text although the change log protects the run', () => {
+    const recovery = recoveryFor();
+    recovery.journalEdit();
+    expect(stored()).toEqual([]);
+    recovery.journalBeforeLeaving();
+    expect(stored()).toEqual([expect.objectContaining({ documentId: 'doc', text: 'newest', title: 'T' })]);
+    expect(recovery.currentJournal()).toMatchObject({ text: 'newest' });
+  });
+
+  it.each([['Autosave is off', { mayWrite: false }], ['a viewer', { viewMode: true }]])('writes nothing when %s', (_name, options) => {
+    recoveryFor(options).journalBeforeLeaving();
+    expect(stored()).toEqual([]);
+  });
+});
