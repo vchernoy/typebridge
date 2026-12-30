@@ -131,22 +131,24 @@ replacement has mounted and settled in a connected, hidden staging host. Accepte
 keep their exact document/source/epoch guards and remain available in Edit; retained DOM is never
 read for capture. Document/view changes and render failures clear retained content.
 Edit-mode diagnostics (#638, #728) use the published render client and the same
-`view/render-worker.ts` entry/bundle as Preview. Each check still owns a dedicated one-job,
+`view/render-worker.ts` entry/bundle as Preview with `{ diagnosticsOnly: true }` (ActiveMD 0.44.0),
+so the Worker replies with `html: ''`, avoiding HTML structured-clone overhead and HTML-driven
+`result-size` rejections while preserving messages and quiz metadata.
+Each check still owns a dedicated one-job,
 same-origin Worker; sharing the downloaded bundle does not share a running job. The Worker
-returns a full sanitized render payload (HTML, messages and optional quiz metadata), never the
-Calc program, under the render protocol's 8 MiB total-result and 2,000-message bounds. The Edit
-adapter discards HTML and quiz details without mounting them; its callback exposes only
-messages whose serialized UTF-8 size is at most 256,000 bytes and a boolean quiz-presence flag.
-Exceeding the full-payload bound produces an unavailable check even when the messages alone
-would fit. The source remains limited to 1,000,000 UTF-8 bytes, with a 350 ms debounce,
+never sends rendered HTML in diagnostics-only mode or the Calc program, under the render protocol's
+8 MiB total-result and 2,000-message bounds. The Edit adapter exposes only messages whose
+serialized UTF-8 size is at most 256,000 bytes and a boolean quiz-presence flag; exceeding the
+protocol bound produces an unavailable check even when the messages alone would fit. The source remains limited to 1,000,000 UTF-8 bytes, with a 350 ms debounce,
 separate 10 s startup and 3.5 s work deadline, termination on completion/change/pagehide and
 revision guards. There is no synchronous fallback or main-thread Markdown rendering. The shared
 Worker bundle is lazy-cached after first online use and reused by either path for offline checks.
 Preview, the Share preview, the reading page and embeds render in a Worker too: `view/render-worker.ts`,
-the self-contained renderer that ActiveMD 0.43.0 publishes. The source is limited to 1 MB, the result
+the self-contained renderer that ActiveMD 0.44.0 publishes. The source is limited to 1 MB, the result
 to 8 MiB / 2,000 messages, with a separate 60 s to load the Worker and a 3.5 s render deadline. A newer render or leaving the view
 terminates the Worker. No synchronous fallback: past a limit the editor says so, and the reading page and
 embeds show the source with a notice. `mount()` still runs on the page's thread, under Calc's limits.
+Input compatibility checks use ActiveMD 0.44.0's `inspectInputs()` without mounting DOM or importing KaTeX.
 Exported HTML files allow no Worker, so `standalone/render-document.ts` renders them synchronously.
 `view/active-renderer.ts` is the dynamic-import boundary for the render client, active-runtime,
 calc and KaTeX. Only `renderActive`'s sanitized HTML enters `innerHTML`; raw document text is
