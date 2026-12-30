@@ -1,6 +1,6 @@
 import { answerNextConfirmation } from './settings-helpers';
-import { expect, test } from '@playwright/test';
-import { selectDocument, setAutosave } from './settings-helpers';
+import { expect, test, type Page } from '@playwright/test';
+import { documentAction, selectDocument, setAutosave } from './settings-helpers';
 import { readStoredDocs, writeForeignRevision } from './storage-helpers';
 
 test('known write failure and immediate tab close leave a recoverable Unicode copy', async ({ page, context }) => {
@@ -55,6 +55,50 @@ test('an edit whose change record and save are still pending at tab close is off
   await expect(next.locator('#status')).toContainText('Recovered a copy');
   await selectDocument(next, { label: 'Untitled document (recovered)' });
   await expect(next.locator('#editor')).toHaveValue('Начало — последняя фраза 🙂');
+});
+
+test('a leave journal recovered in another tab is not recovered again from the change log (#689)', async ({ page, context }) => {
+  const changeCount = (target: Page) => target.evaluate(() => new Promise<number>((resolve, reject) => {
+    const open = indexedDB.open('typebridge');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const count = db.transaction('changes').objectStore('changes').count();
+      count.onsuccess = () => { db.close(); resolve(count.result); };
+      count.onerror = () => { db.close(); reject(count.error); };
+    };
+  }));
+  await page.goto('/editor.html');
+  await page.locator('#draft-title').fill('Икс');
+  await page.locator('#editor').fill('Документ X');
+  await expect(page.locator('#status')).toContainText('Saved locally');
+  const other = await context.newPage();
+  await other.goto('/editor.html');
+  await documentAction(other, '#new-draft');
+  await other.locator('#editor').fill('Документ Y');
+  await expect(other.locator('#status')).toContainText('Saved locally');
+  // The change record of the last edit lands, but the save started on leaving does not.
+  await page.evaluate(() => { (window as unknown as { __typebridgeDelayPersistMs: number }).__typebridgeDelayPersistMs = 60_000; });
+  await page.locator('#editor').fill('Документ X — хвост');
+  await expect.poll(() => changeCount(page)).toBeGreaterThan(0);
+  page.once('dialog', dialog => dialog.accept());
+  await page.close({ runBeforeUnload: true });
+
+  // The other tab recovers the leave journal first.
+  const recover = other.getByRole('button', { name: /Recover Икс/ });
+  await expect(recover).toBeVisible();
+  await recover.click();
+  await expect(other.locator('#status')).toContainText('Recovered a copy');
+
+  // Opening the document later salvages its change records; they hold the same text.
+  const third = await context.newPage();
+  await third.goto('/editor.html');
+  await expect(third.locator('#editor')).toBeEnabled();
+  await selectDocument(third, { label: 'Икс' });
+  await expect(third.locator('#editor')).toHaveValue('Документ X');
+  await expect.poll(() => changeCount(third)).toBe(0);
+  const copies = (await readStoredDocs(third)).filter(row => row.title === 'Икс (recovered)');
+  expect(copies.map(row => row.text)).toEqual(['Документ X — хвост']);
 });
 
 test('recovery keeps a newer version from another tab and does not clear a newer journal', async ({ page, context }) => {

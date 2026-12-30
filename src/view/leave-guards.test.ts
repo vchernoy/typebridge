@@ -216,7 +216,7 @@ describe('leaving the page with unsaved text journals it first (#689)', () => {
     expect(leaving({ deleting: true }).fire(type)).not.toContain('journal');
   });
 
-  it.each(['beforeunload', 'pagehide'] as const)('%s writes no journal during an update reload', type => {
+  it.each(['beforeunload', 'pagehide'] as const)('%s writes no journal during the reload after Clear local data', type => {
     expect(leaving({ suppressed: true }).fire(type)).toEqual([]);
   });
 });
