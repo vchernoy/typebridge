@@ -49,6 +49,14 @@ const defaultWorker = () => new Worker(new URL('./render-worker.ts', import.meta
  * its Worker reply arrives later, so a stale result never replaces a newer one. There is no render
  * on this thread: without Workers, or past the deadline, the outcome is `unavailable` (#690).
  * Never logs source or values.
+ *
+ * For callers (#755):
+ * - The Worker stays alive between checks. After a one-off check, call `close()` (and on pagehide).
+ * - Source over 1,000,000 UTF-8 bytes is `unavailable` before any Worker starts. Preview has the
+ *   same source bound (its 8 MiB is the result bound, which applies here too), so such a document
+ *   does not render anywhere; but the 10 s startup here is shorter than Preview's 60 s, so on a slow
+ *   first download a check can be `unavailable` where Preview renders. Either way the reader's
+ *   values are dropped for the authored defaults: tell the user rather than resetting silently.
  */
 export function createInputCompatibility(options: InputCompatibilityOptions = {}) {
   // Without Workers `new Worker` throws inside the client, which then answers `unavailable`.

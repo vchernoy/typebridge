@@ -40,7 +40,6 @@ type Fixture = {
     check: (source: string, locale: string, value: unknown) => Promise<{ kind: string; snapshot?: unknown }>;
     close: () => void;
   };
-  renderActive: (source: string) => unknown;
 };
 
 async function compatible(page: Page, source: string, values: unknown) {
@@ -95,33 +94,25 @@ test('a slow check leaves the page responsive, and a stale check never answers (
   test.setTimeout(90_000);
   const external = await open(page);
   const result = await page.evaluate(async ({ slow, quick }) => {
-    const { createInputCompatibility, renderActive } = (window as unknown as { CompatibilityFixture: Fixture }).CompatibilityFixture;
-    /** Longest pause between 10 ms timer ticks while `work` runs: how long the page could not respond. */
-    const longestPause = async (work: () => unknown) => {
-      let last = performance.now(), longest = 0;
-      const timer = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 10);
-      const started = performance.now();
-      const value = await work();
-      longest = Math.max(longest, performance.now() - last);
-      clearInterval(timer);
-      return { value, longest, elapsed: performance.now() - started };
-    };
-    const blocking = await longestPause(() => { renderActive(slow); });
+    const { createInputCompatibility } = (window as unknown as { CompatibilityFixture: Fixture }).CompatibilityFixture;
     const compatibility = createInputCompatibility({ deadlineMs: 60_000 });
     const values = { version: 1, values: [['x', 7]] };
-    const worker = await longestPause(() => compatibility.check(slow, 'en', values));
+    // Count the page's own timer turns while the check runs, not milliseconds (#755): a render on
+    // this thread would hold every turn until it finished, and a slower machine only adds turns.
+    let done = false, turns = 0;
+    const spin = () => { turns++; if (!done) setTimeout(spin, 0); };
+    setTimeout(spin, 0);
+    const outcome = await compatibility.check(slow, 'en', values);
+    done = true;
     // An older check that a newer one replaces resolves cancelled, even though it started first.
     const older = compatibility.check(slow + '\n\nolder', 'en', { version: 1, values: [['x', 9]] });
     const newer = compatibility.check(quick, 'en', values);
     const ordered = [await older, await newer].map(outcome => outcome.kind === 'ok' ? outcome.snapshot : outcome.kind);
     compatibility.close();
-    return { blocking: blocking.longest, worker: { pause: worker.longest, elapsed: worker.elapsed, outcome: worker.value }, ordered };
+    return { turns, outcome, ordered };
   }, { slow: heavy(900), quick: heavy(1) });
-  // The same source holds a page's own thread for a long stretch; through the Worker it does not.
-  expect(result.blocking).toBeGreaterThan(300);
-  expect(result.worker.elapsed).toBeGreaterThan(300);
-  expect(result.worker.pause).toBeLessThan(150);
-  expect(result.worker.outcome).toEqual({ kind: 'ok', snapshot: snapshot([['x', 7]]) });
+  expect(result.turns).toBeGreaterThan(10);
+  expect(result.outcome).toEqual({ kind: 'ok', snapshot: snapshot([['x', 7]]) });
   expect(result.ordered).toEqual(['cancelled', snapshot([['x', 7]])]);
   expect(external()).toEqual([]);
 });
