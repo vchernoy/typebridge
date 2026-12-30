@@ -97,6 +97,10 @@ export function createRecovery(state: EditorState, status: StatusLine, deps: Rec
       }
       return;
     }
+    writeJournal();
+  }
+  /** Write this tab's journal entry for the shown text, replacing its earlier one. */
+  function writeJournal(): void {
     const entry: RecoverySnapshot = { token: crypto.randomUUID(), tab: journalTab, documentId: state.active.id, revision: state.active.revision, format: state.active.format, timestamp: Date.now(), find: deps.search?.().find ?? state.active.find ?? '', replace: deps.search?.().replace ?? state.active.replace ?? '', title: deps.titleValue?.() ?? (deps.draftTitle.value.trim() || UNTITLED_TITLE), text: deps.field.value };
     try {
       writeRecovery(localStorage, entry);
@@ -108,6 +112,16 @@ export function createRecovery(state: EditorState, status: StatusLine, deps: Rec
       journalWarning.hidden = false;
       journalWarningKind = 'write';
     }
+  }
+  /**
+   * The page is going away with unsaved text (#689). The save started now, and the newest change
+   * record, may not land before the page does (a closing WebKit tab stops them), and the reload
+   * backup does not outlive a closed tab. Journal once, whatever the change log covers; the save
+   * clears the entry if it commits, and a change-log copy made from the same text drops it.
+   */
+  function journalBeforeLeaving(): void {
+    if (deps.viewMode || !deps.mayWrite()) return;
+    writeJournal();
   }
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   let recoveryRenderVersion = 0;
@@ -228,6 +242,7 @@ export function createRecovery(state: EditorState, status: StatusLine, deps: Rec
     ownerReady,
     /** Journal the current text when the change log cannot protect it (Autosave on only). */
     journalEdit,
+    journalBeforeLeaving,
     /** The journal entry for the current unsaved text, if any. */
     currentJournal: (): RecoverySnapshot | undefined => currentJournal,
     /** Forget (and return) the current journal entry, e.g. when the user discards this window. */

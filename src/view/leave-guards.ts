@@ -30,7 +30,11 @@ export type LeaveGuardDeps = {
     suppressed: () => boolean;
     setSuppressed: (next: boolean) => void;
   };
-  recovery: { takeCurrentJournal: () => RecoverySnapshot | undefined };
+  recovery: {
+    takeCurrentJournal: () => RecoverySnapshot | undefined;
+    /** Journal unsaved text now: the save started on leaving may not finish before the page goes (#689). */
+    journalBeforeLeaving: () => void;
+  };
   /**
    * After the user confirms discarding unsaved edits: clear the journal entry and the change-log
    * records for this document so a later owner does not recover what was discarded (#37 R2c 2d-2).
@@ -55,6 +59,7 @@ export function createLeaveGuards(state: EditorState, deps: LeaveGuardDeps) {
   if (!deps.viewMode) window.addEventListener('pagehide', () => {
     if (deps.reloadBackup.suppressed()) return;
     deps.reloadBackup.save();
+    if (deps.workspace.dirty() && !state.deleting) deps.recovery.journalBeforeLeaving();
     deps.saver.cancel();
     void deps.persist();
   });
@@ -212,6 +217,7 @@ export function createLeaveGuards(state: EditorState, deps: LeaveGuardDeps) {
     if (deps.reloadBackup.suppressed()) return;
     if (deps.workspace.dirty()) {
       deps.reloadBackup.save();
+      if (!state.deleting) deps.recovery.journalBeforeLeaving();
       deps.saver.cancel();
       void deps.persist();
       if (!allowUpdateReload) { event.preventDefault(); event.returnValue = ''; }

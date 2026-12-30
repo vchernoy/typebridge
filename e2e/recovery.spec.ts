@@ -30,6 +30,33 @@ test('known write failure and immediate tab close leave a recoverable Unicode co
   await expect(next.locator('#editor')).toHaveValue('Начало — последняя фраза 🙂\nВторая строка');
 });
 
+test('an edit whose change record and save are still pending at tab close is offered for recovery (#689)', async ({ page, context }) => {
+  await page.goto('/editor.html');
+  const editor = page.locator('#editor');
+  await editor.fill('Начало');
+  await expect(page.locator('#status')).toContainText('Saved locally');
+  // The tab closes before this edit's change record or the save started on leaving can land,
+  // as on a slow WebKit close; the change log protects the run, so no journal was written yet.
+  await page.evaluate(() => {
+    const knobs = window as unknown as { __typebridgeDelayChangeAppendMs: number; __typebridgeDelayPersistMs: number };
+    knobs.__typebridgeDelayChangeAppendMs = 60_000;
+    knobs.__typebridgeDelayPersistMs = 60_000;
+  });
+  await editor.fill('Начало — последняя фраза 🙂');
+  expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('typebridge.recovery.v1.')))).toEqual([]);
+  page.once('dialog', dialog => dialog.accept());
+  await page.close({ runBeforeUnload: true });
+  const next = await context.newPage();
+  await next.goto('/editor.html');
+  await expect(next.locator('#editor')).toHaveValue('Начало');
+  const recover = next.getByRole('button', { name: /Recover Untitled document/ });
+  await expect(recover).toBeVisible();
+  await recover.click();
+  await expect(next.locator('#status')).toContainText('Recovered a copy');
+  await selectDocument(next, { label: 'Untitled document (recovered)' });
+  await expect(next.locator('#editor')).toHaveValue('Начало — последняя фраза 🙂');
+});
+
 test('recovery keeps a newer version from another tab and does not clear a newer journal', async ({ page, context }) => {
   await page.goto('/editor.html');
   await page.locator('#editor').fill('Оригинал');
