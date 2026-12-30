@@ -428,3 +428,19 @@ it('saves links made before fingerprints as before, and fences them from the nex
   expect(await docs.save('original', doc('two'))).toEqual({ ok: true, revision: 2 });
   expect(JSON.parse(storage.getItem('typebridge.accountLinks.v1')!)[keyId].original.fingerprint).toMatch(/^[a-f0-9]{64}$/);
 });
+
+it('saves again a document that was opened and then deleted on this page (#662)', async () => {
+  const server = accountTestServer({ now: NOW });
+  const { docs, keyId } = await device(server);
+  await docs.save('original', doc('one'));
+  // Opening caches the fingerprint of revision 1 on this page.
+  expect(await docs.open('original')).toMatchObject({ ok: true, revision: 1 });
+  docs.link('copy', 'original', 1, keyId);
+  expect(await docs.delete('original', 1, keyId)).toEqual({ ok: true });
+  // The next save asks; Save again recreates it from the deleted revision.
+  expect(await docs.save('copy', doc('back'))).toMatchObject({ ok: false, reason: 'conflict', current: null, deletedRevision: 1 });
+  expect(await docs.save('copy', doc('back'), { revision: 1, keyId })).toEqual({ ok: true, revision: 2 });
+  expect(await docs.open('original')).toMatchObject({ ok: true, revision: 2, content: doc('back') });
+  // The recreated document is fenced from here on.
+  expect(await docs.save('copy', doc('three'))).toEqual({ ok: true, revision: 3 });
+});

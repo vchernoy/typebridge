@@ -167,6 +167,11 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
    */
   const markDeleted = (accountId: string, revision: number, keyId: string, before: Marks, goneAt = revision) => {
     seen.deleted(keyId, accountId, goneAt, before);
+    // Revisions of a deleted document are no longer stored: forget what this page cached for them.
+    for (const name of fingerprints.keys()) {
+      const [k, id] = JSON.parse(name) as [string, string, number];
+      if (k === keyId && id === accountId) fingerprints.delete(name);
+    }
     const key = keyLineage(keyId);
     const mark = (links: Links | undefined): Links | undefined => {
       const at = Object.entries(links ?? {}).filter(([, link]) => link.accountId === accountId && link.revision === revision);
@@ -210,9 +215,11 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
       // A confirmed replacement can land even when its answer is lost. Retire old
       // links at the choice, before sending it, rather than trusting an acknowledgement.
       if (base) invalidateNewerLinks(accountId, base.revision, key);
-      // The exact stored revision this save replaces: the link's, or the one the person chose.
+      // The exact stored revision this save replaces: the link's, or the live copy the person chose
+      // to replace. Saving a deleted document again replaces nothing stored, so it has no fence:
+      // a fingerprint cached when it was opened would name a revision that is gone.
       const from = base?.revision ?? link?.revision ?? 0;
-      const fence = (base ? fingerprints.get(revisionName(key, accountId, from)) : link?.fingerprint) ?? null;
+      const fence = (base ? (base.replace ? fingerprints.get(revisionName(key, accountId, from)) : undefined) : link?.fingerprint) ?? null;
       try {
         const { revision, fingerprint } = await saveDocumentFenced(account.client, unlocked, accountId, from, {
           title: content.title,
