@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { encodeSharePayload } from '../src/editor/share-link';
+import { serveAccount, setUp } from './account-helpers';
+import { fillHostEditor, openSettings } from './settings-helpers';
 
 const BLOCKED_ORIGIN = 'https://exfil.invalid';
 
@@ -15,8 +17,8 @@ async function sampleDocHash(): Promise<string> {
   return `#doc=${encoded.payload}`;
 }
 
-for (const path of ['/read.html', '/embed.html', '/s/']) {
-  test(`${path} ships a CSP that blocks injected forms, external fetches, images, and inline scripts (#677)`, async ({ page }) => {
+for (const path of ['/read.html', '/embed.html', '/s/', '/', '/editor.html', '/migrate.html']) {
+  test(`${path} ships a CSP that blocks injected forms, external fetches, images, frames, and inline scripts (#677, #767)`, async ({ page }) => {
     const externalRequests: string[] = [];
     await page.route(`${BLOCKED_ORIGIN}/**`, async route => {
       externalRequests.push(route.request().url());
@@ -32,10 +34,10 @@ for (const path of ['/read.html', '/embed.html', '/s/']) {
       });
     });
 
-    const target = path === '/s/' ? path : `${path}${await sampleDocHash()}`;
-    await page.goto(target);
+    const reading = path === '/read.html' || path === '/embed.html';
+    await page.goto(reading ? `${path}${await sampleDocHash()}` : path);
 
-    if (path !== '/s/') {
+    if (reading) {
       await expect(page.locator('output')).toHaveText('6');
       pageViolations.push(...(await page.evaluate(() => (window as unknown as { __cspViolations: string[] }).__cspViolations)));
       expect(pageViolations).toEqual([]);
@@ -47,7 +49,8 @@ for (const path of ['/read.html', '/embed.html', '/s/']) {
     expect(policy).toContain("form-action 'none'");
     expect(policy).toContain("base-uri 'none'");
     expect(policy).toContain("object-src 'none'");
-    expect(policy).toContain("frame-src 'none'");
+    // Only the multi-window page has iframes, and only of this site.
+    expect(policy).toContain(path === '/' ? "frame-src 'self'" : "frame-src 'none'");
 
     // Execute in an ordinary page script: DevTools evaluation can bypass unsafe-eval CSP.
     const evalProbe = new URL('/__csp-eval-probe.js', page.url()).href;
@@ -100,6 +103,11 @@ for (const path of ['/read.html', '/embed.html', '/s/']) {
       document.body.appendChild(script);
       const inlineRan = Boolean((window as unknown as { __cspInlineRan?: boolean }).__cspInlineRan);
 
+      const frameViolation = waitForViolation(d => d.startsWith('frame-src'));
+      const frame = document.createElement('iframe');
+      frame.src = `${origin}/frame.html`;
+      document.body.appendChild(frame);
+
       const formViolation = waitForViolation(d => d.startsWith('form-action'));
       const form = document.createElement('form');
       form.action = `${origin}/steal`;
@@ -114,9 +122,10 @@ for (const path of ['/read.html', '/embed.html', '/s/']) {
       const sawFetch = await fetchViolation;
       const sawImg = await imgViolation;
       const sawScript = await scriptViolation;
+      const sawFrame = await frameViolation;
       const sawForm = await formViolation;
 
-      return { sawFetch, sawImg, sawScript, sawForm, fetchBlocked, inlineRan, stillOnPage: location.href };
+      return { sawFetch, sawImg, sawScript, sawFrame, sawForm, fetchBlocked, inlineRan, stillOnPage: location.href };
     }, BLOCKED_ORIGIN);
 
     expect(result.fetchBlocked).toBe(true);
@@ -125,8 +134,73 @@ for (const path of ['/read.html', '/embed.html', '/s/']) {
     expect(result.inlineRan).toBe(false);
     expect(result.sawScript).toBe(true);
     expect(evalBlocked).toBe(true);
+    expect(result.sawFrame).toBe(true);
     expect(result.sawForm).toBe(true);
     expect(result.stillOnPage).toContain(path);
     expect(externalRequests).toEqual([]);
   });
 }
+
+test('a first visit, Preview, Share, export and the account sign-in stay within the policy (#767)', async ({ page, context }) => {
+  // The welcome needs a new browser; the owner key offers the drawn link-preview card in Share.
+  await page.addInitScript(() => {
+    if (window.top === window && !sessionStorage.getItem('csp-setup')) {
+      sessionStorage.setItem('csp-setup', '1');
+      localStorage.clear();
+      localStorage.setItem('typebridge.shortLinkOwnerKey.v1', 'any key');
+    }
+  });
+  const violations: string[] = [];
+  await page.exposeFunction('__reportCsp', (violation: string) => { violations.push(violation); });
+  await page.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', event => {
+      const report = (window as unknown as { __reportCsp: (violation: string) => void }).__reportCsp;
+      report(`${location.pathname}: ${event.effectiveDirective} ${event.blockedURI}`);
+    });
+  });
+  await serveAccount(context);
+  await page.goto('/');
+  await expect(page.frameLocator('#welcome-dialog iframe').locator('#embed-content .active-doc')).toBeVisible();
+  await page.locator('#welcome-blank').click();
+
+  const main = page.frameLocator('.host-window[data-window-id="main"] iframe');
+  await expect(main.locator('#editor')).toBeEnabled();
+  await fillHostEditor(main, '# Loan\n\n$x^2 = {{cost}}$\n\n```calc\ninput rate = 5 in 1..10\ncost = rate * 100\n```\n\n:slider[Rate]{input=rate} :value[cost]\n');
+  await main.locator('#doc-menu-open').click();
+  await main.locator('#document-format').selectOption('markdown');
+  await main.locator('#doc-menu-open').click();
+  await main.locator('#document-view-preview').click();
+  await expect(main.locator('#rendered-document output[data-active-value="cost"]')).toHaveText('500');
+
+  const download = page.waitForEvent('download');
+  for (const id of ['#doc-menu-open', '#export-open', '#export-html']) await main.locator(id).click();
+  await main.getByRole('dialog', { name: 'Export interactive HTML' }).getByRole('button', { name: 'Export' }).click();
+  expect((await download).suggestedFilename()).toContain('.html');
+
+  await main.locator('#share-open').click();
+  const share = main.getByRole('dialog', { name: 'Share link', exact: true });
+  await expect(share.getByRole('button', { name: 'Copy link' })).toBeEnabled();
+  // Compact links prove that WebAssembly runs: without it Share falls back to a longer format.
+  await expect(share.locator('#share-url')).toHaveValue(/#doc=3\./);
+  await share.locator('#share-short-toggle').click();
+  await share.locator('#share-short-preview').check();
+  await expect.poll(() => share.locator('#share-short-preview-card').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1200);
+  const link = await share.locator('#share-url').inputValue();
+  await page.keyboard.press('Escape');
+
+  // The reading page's Share shows the same card within its own policy.
+  const reader = await context.newPage();
+  await reader.addInitScript(() => localStorage.setItem('typebridge.shortLinkOwnerKey.v1', 'any key'));
+  await reader.goto(`/read.html${new URL(link).hash}`);
+  await reader.getByRole('button', { name: 'Share' }).click();
+  await reader.locator('#share-short-toggle').click();
+  await reader.locator('#share-short-preview').check();
+  await expect.poll(() => reader.locator('#share-short-preview-card').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1200);
+  await reader.close();
+
+  await openSettings(page);
+  await page.locator('#settings-account').getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.locator('#account-summary')).toHaveText('Signed in. Set up encryption before saving documents to your account.');
+  await setUp(page);
+  expect(violations).toEqual([]);
+});

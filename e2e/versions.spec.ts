@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { addFixtureScript } from './csp-fixture';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 import type * as Store from './fixtures/version-store';
@@ -238,7 +239,7 @@ async function versionStore(): Promise<string> {
 
 test('a late version write keeps nothing for a document that changed in between', async ({ page }) => {
   await page.goto('/icon-192.png');
-  await page.addScriptTag({ content: await versionStore() });
+  await addFixtureScript(page, await versionStore());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { VersionStore: typeof Store }).VersionStore;
     const db = await api.openDraftDatabase();
@@ -302,7 +303,7 @@ for (const mode of ['one quota error', 'persistent quota error'] as const) test(
 
 test('quota cleanup respects revision, ownership, privacy and newest-version fences (#663)', async ({ page }) => {
   await page.goto('/icon-192.png');
-  await page.addScriptTag({ content: await versionStore() });
+  await addFixtureScript(page, await versionStore());
   const results = await page.evaluate(async () => {
     const api = (window as unknown as { VersionStore: typeof Store }).VersionStore;
     const db = await api.openDraftDatabase();

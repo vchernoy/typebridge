@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { eagerChunkAssets } from './src/build/offline-chunks.ts';
 import { injectLiveEarlyEntry } from './src/build/live-entry.ts';
-import { injectReadingCsp, type ReadingCspPage } from './src/build/reading-csp.ts';
+import { injectPageCsp, type CspPage } from './src/build/page-csp.ts';
 
 const BASE = '/';
 // Explicit process opt-in only; the default Pages build cannot launch Live Share.
@@ -223,17 +223,21 @@ self.addEventListener('fetch', event => {
   };
 }
 
-const READING_CSP_PAGES: Readonly<Record<string, ReadingCspPage>> = {
+const CSP_PAGES: Readonly<Record<string, CspPage>> = {
+  '/index.html': 'host',
+  '/host.html': 'redirect',
+  '/editor.html': 'editor',
+  '/migrate.html': 'migrate',
   '/read.html': 'read',
   '/embed.html': 'embed',
   '/s/index.html': 'short',
 };
 
-/** Inject a build-time `<meta http-equiv="Content-Security-Policy">` into reading pages (#677). */
-function readingCsp(): Plugin {
+/** Inject a build-time `<meta http-equiv="Content-Security-Policy">` into every page (#677, #767). */
+function pageCsp(): Plugin {
   let env: Readonly<Record<string, string | undefined>> = process.env;
   return {
-    name: 'typebridge-reading-csp',
+    name: 'typebridge-page-csp',
     enforce: 'post',
     configResolved(config) {
       env = { ...process.env, ...config.env };
@@ -242,8 +246,9 @@ function readingCsp(): Plugin {
       order: 'post',
       handler(html, context) {
         if (!context.bundle) return html;
-        const page = READING_CSP_PAGES[context.path];
-        return page ? injectReadingCsp(html, page, env) : html;
+        const page = CSP_PAGES[context.path];
+        if (!page) throw new Error(`No Content-Security-Policy is defined for ${context.path}`);
+        return injectPageCsp(html, page, env);
       },
     },
   };
@@ -255,7 +260,7 @@ export default defineConfig({
   // The Markdown parser's named-character decoder has a DOM-free worker export.
   // Apply this condition in dev (dependency optimization) and build.
   resolve: { conditions: ['worker', ...defaultClientConditions] },
-  plugins: [standaloneTemplate(), windowIdentityHarness(), renderWorkerNotices(), ...(LIVE_SHARE ? [liveEntry()] : []), readingCsp(), offlineServiceWorker()],
+  plugins: [standaloneTemplate(), windowIdentityHarness(), renderWorkerNotices(), ...(LIVE_SHARE ? [liveEntry()] : []), pageCsp(), offlineServiceWorker()],
   build: {
     rollupOptions: {
       ...(LIVE_SHARE ? { preserveEntrySignatures: 'strict' as const } : {}),

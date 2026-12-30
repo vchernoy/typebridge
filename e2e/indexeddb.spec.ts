@@ -1,6 +1,7 @@
 import ts from 'typescript';
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
+import { addFixtureScript } from './csp-fixture';
 import { DATABASE_VERSION } from '../src/editor/indexeddb';
 
 const transpile = (path: string): string => ts.transpileModule(readFileSync(path, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -23,7 +24,7 @@ test('stale edits are committed as a separate complete conflict draft', async ({
   const compiled = compiledDatabaseModule();
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  await page.addScriptTag({ content: compiled });
+  await addFixtureScript(page, compiled);
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -58,7 +59,7 @@ test('a blocked upgrade reports the blocker and closes a late connection', async
     open.onerror = () => reject(open.error);
   }));
   await page.goto('/icon-192.png');
-  await page.addScriptTag({ content: compiled });
+  await addFixtureScript(page, compiled);
   const message = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const original = indexedDB.open.bind(indexedDB);
@@ -81,7 +82,7 @@ test('a blocked upgrade reports the blocker and closes a late connection', async
 test('the ownership fence gates commits and deletes in the same transaction (#159 W4)', async ({ page }) => {
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -194,7 +195,7 @@ for (const operation of ['direct', 'save'] as const) {
   test(`aborting a real ${operation} transaction after request success preserves the committed document (#37 R2a)`, async ({ page }) => {
     await page.goto('/editor.html');
     await expect(page.locator('#editor')).toBeEnabled();
-    await page.addScriptTag({ content: compiledDatabaseModule() });
+    await addFixtureScript(page, compiledDatabaseModule());
     const result = await page.evaluate(async operation => {
       const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
       const db = await api.openDraftDatabase();
@@ -238,7 +239,7 @@ for (const operation of ['direct', 'save'] as const) {
 test('the change log: fenced appends, cleanup by upTo, clear on demand and on delete (#37 R2c)', async ({ page }) => {
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -284,7 +285,7 @@ test('the change log: fenced appends, cleanup by upTo, clear on demand and on de
 test('crash recovery from the change log keeps another run\'s text as a copy, once (#37 R2c)', async ({ page }) => {
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -332,7 +333,7 @@ test('clearDocumentChanges removes every run of the document under the ownership
   // Fails if clear still requires a run id, leaves other runs, clears without a fence, or touches other docs.
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -389,7 +390,7 @@ test('crash recovery restores a renamed title from the change log (#37 R2c 2d-1)
   // shownText alone (wrong title) still keeps records incorrectly, or drops them without matching title.
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -446,7 +447,7 @@ test('v6 clears the incompatible log, keeps rows/ownership, and reads missing se
     open.onerror = () => reject(open.error);
     open.onsuccess = () => { open.result.close(); resolve(); };
   }));
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -465,7 +466,7 @@ test('v6 clears the incompatible log, keeps rows/ownership, and reads missing se
 
 test('four-field replay recovers one prefix and preserves search-only loss at salvage/save (#257 2a)', async ({ page }) => {
   await page.goto('/icon-192.png');
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -523,8 +524,8 @@ function compiledPrivacyModel(): string {
 for (const global of [false, true]) {
   test(`four-field model ${global ? 'session' : 'document'} privacy blocks search log/journal/reload writes (#257 2a)`, async ({ page }) => {
     await page.goto('/icon-192.png');
-    await page.addScriptTag({ content: compiledDatabaseModule() });
-    await page.addScriptTag({ content: compiledPrivacyModel() });
+    await addFixtureScript(page, compiledDatabaseModule());
+    await addFixtureScript(page, compiledPrivacyModel());
     const result = await page.evaluate(async global => {
       const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
       type Model = typeof import('../src/view/change-writer') & typeof import('../src/editor/privacy') & typeof import('../src/view/reload-backup') & typeof import('../src/view/recovery');
@@ -577,7 +578,7 @@ for (const global of [false, true]) {
 
 test('the editor carries four stored fields through autosave and a search-only reload backup (#257 2a)', async ({ page }) => {
   await page.goto('/icon-192.png');
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -592,7 +593,7 @@ test('the editor carries four stored fields through autosave and a search-only r
   await expect(page.locator('#editor')).toBeEnabled();
   await page.locator('#editor').fill('body after reload');
   await expect(page.locator('#save-indicator')).toHaveText('Saved');
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const read = () => page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -602,14 +603,14 @@ test('the editor carries four stored fields through autosave and a search-only r
   await expect.poll(read).toMatchObject({ text: 'body after reload', title: 'Title', find: 'reload find', replace: 'reload replace' });
   await page.reload();
   await expect(page.locator('#editor')).toHaveValue('body after reload');
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   expect(await read()).toMatchObject({ text: 'body after reload', find: 'reload find', replace: 'reload replace' });
 });
 
 for (const abort of [false, true]) {
   test(`conflict-copy run cleanup ${abort ? 'rolls back with an aborted copy' : 'prevents duplicate salvage and preserves other runs/documents'} (#265)`, async ({ page }) => {
     await page.goto('/icon-192.png');
-    await page.addScriptTag({ content: compiledDatabaseModule() });
+    await addFixtureScript(page, compiledDatabaseModule());
     const result = await page.evaluate(async abort => {
       const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
       const db = await api.openDraftDatabase();
@@ -668,7 +669,7 @@ for (const variant of ['exact', 'private', 'revision', 'fence', 'owner', 'pendin
   test(`owned shared-copy readonly snapshot: ${variant}`, async ({ page }) => {
     await page.goto('/editor.html');
     await expect(page.locator('#editor')).toBeEnabled();
-    await page.addScriptTag({ content: compiledDatabaseModule() });
+    await addFixtureScript(page, compiledDatabaseModule());
     const result = await page.evaluate(async variant => {
       const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
       const db = await api.openDraftDatabase();
@@ -711,7 +712,7 @@ for (const variant of ['exact', 'private', 'revision', 'fence', 'owner', 'pendin
 test('owned shared-copy inspection aborts an in-flight readonly transaction', async ({ page }) => {
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -731,7 +732,7 @@ test('owned shared-copy inspection aborts an in-flight readonly transaction', as
 test('owned shared-copy candidates are readonly, exact, deterministic and bounded to sixteen', async ({ page }) => {
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();
-  await page.addScriptTag({ content: compiledDatabaseModule() });
+  await addFixtureScript(page, compiledDatabaseModule());
   const result = await page.evaluate(async () => {
     const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
     const db = await api.openDraftDatabase();
@@ -769,7 +770,7 @@ for (const cancellation of ['signal', 'after-add-success'] as const) {
   test(`shared fallback copy rolls back on ${cancellation} cancellation`, async ({ page }) => {
     await page.goto('/editor.html');
     await expect(page.locator('#editor')).toBeEnabled();
-    await page.addScriptTag({ content: compiledDatabaseModule() });
+    await addFixtureScript(page, compiledDatabaseModule());
     const result = await page.evaluate(async cancellation => {
       const api = (window as unknown as { TypeBridgeDb: typeof import('../src/editor/indexeddb') }).TypeBridgeDb;
       const db = await api.openDraftDatabase();
