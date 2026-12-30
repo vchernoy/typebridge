@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { addFixtureScript } from './csp-fixture';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 import { encodeSharePayload } from '../src/editor/share-link';
@@ -87,7 +88,7 @@ test('a new member arriving during confirmation requires a fresh decision and de
 for (const mode of ['rollback', 'arrival', 'metadata'] as const) {
   test(`atomic group transaction handles ${mode} and invalidates stale writers`, async ({ page }) => {
     await setup(page); const before = await rows(page), states = await rows(page, 'readerStates'), documents = await rows(page, 'documents');
-    await page.addScriptTag({ content: await fixtureCode() });
+    await addFixtureScript(page, await fixtureCode());
     const target = await payload(), second = await payload(true), incoming = await payload(false, 'Atomic fixture', false);
     const result = await page.evaluate(async ({ mode, target, second, incoming }) => {
       const api = (window as unknown as { GroupRemovalFixture: typeof Fixture }).GroupRemovalFixture;

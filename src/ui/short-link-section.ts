@@ -30,6 +30,14 @@ const FAILURES: Record<CreateFailure, string> = {
 
 const isFree = (choice: ShortExpiry): boolean => (FREE_EXPIRY_DAYS as readonly ShortExpiry[]).includes(choice);
 
+/** An image as a `data:` URL; the pages' Content-Security-Policy allows no `blob:` images (#767). */
+const dataUrl = (image: Blob): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result as string);
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(image);
+});
+
 export function createShortLinkSection(deps: {
   longUrl: () => string;
   base: () => string;
@@ -134,7 +142,6 @@ export function createShortLinkSection(deps: {
   cardImage.hidden = true;
   previewFields.append(cardImage);
   let card: { key: string; png: Promise<Blob | null> } | undefined;
-  let cardUrl = '';
   const cardFor = (text: LinkPreviewText): Promise<Blob | null> => {
     const key = JSON.stringify(text);
     if (card?.key !== key) card = { key, png: renderPreviewCard(text).catch(() => null) };
@@ -146,12 +153,11 @@ export function createShortLinkSection(deps: {
     cardTimer = setTimeout(() => {
       const text = chosenPreview();
       if (!text || text === 'empty') { cardImage.hidden = true; return; }
-      void cardFor(text).then((png) => {
+      void cardFor(text).then(async (png) => {
+        const url = png ? await dataUrl(png).catch(() => '') : '';
         if (card?.key !== JSON.stringify(text)) return;
-        if (cardUrl) URL.revokeObjectURL(cardUrl);
-        cardUrl = png ? URL.createObjectURL(png) : '';
-        cardImage.hidden = !png;
-        if (png) cardImage.src = cardUrl;
+        cardImage.hidden = !url;
+        if (url) cardImage.src = url;
       });
     }, 250);
   };
