@@ -5,6 +5,12 @@ export const ACTIVE_DRAFT_KEY_BASE = 'typebridge.activeDraft.v1';
 export const AUTOSAVE_PREF_KEY = 'typebridge.autosave.v1';
 const ENABLED = AUTOSAVE_PREF_KEY;
 
+/**
+ * This tab began with the first-visit welcome (#764): until a document is saved, the blank one in
+ * the main window is Markdown, so a calculator typed there has a Preview, also after a reload.
+ */
+export const WELCOME_BLANK_KEY = 'typebridge.welcomeBlank.v1';
+
 /** Default name for new documents (#108). Existing ones keep their saved title. */
 export const UNTITLED_TITLE = 'Untitled document';
 

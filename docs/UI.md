@@ -68,11 +68,14 @@ the single editor is `/editor.html`).
 **First visit (#390):** a browser with no saved documents that has not seen it before gets a **Write documents
 that calculate** dialog over the host, with a working example (a phone-plan comparison) running in the
 storage-free embed reader. **Make my copy** saves the example as a Markdown document and opens it in the main
-window in Preview; **Start with a blank document** (or Escape, also from inside the example) closes it. Either
-choice is remembered as a preference (`typebridge.welcomeSeen.v1`, kept by Clear local data); looking at the
-example writes nothing, and visitors who already have documents never see it. A browser the welcome confirms
-as new also starts in **Latin** (transliteration off) unless a Latin/Кириллица choice is already saved;
-existing users, who have no saved choice, keep Кириллица.
+window in Preview; **Start with a blank document** (or Escape, also from inside the example) closes it on an
+empty Markdown document, so a calculator typed there has a Preview
+([#764](https://github.com/vchernoy/typebridge/issues/764)). Nothing is saved until something is typed, and a
+reload of that tab before then starts with an empty Markdown document again. Either choice is remembered as a
+preference (`typebridge.welcomeSeen.v1`, kept by Clear local data); looking at the example writes nothing, and
+visitors who already have documents never see it. A browser the welcome confirms as new also starts in
+**Latin** (transliteration off) unless a Latin/Кириллица choice is already saved; existing users, who have no
+saved choice, keep Кириллица.
 
 It supports multiple editor windows (New window, drag title bar, resize, tile, close with unsaved prompt).
 Each host window shell is a named region (`role="region"`) labeled with the document title; the active shell
@@ -233,7 +236,8 @@ Without versions the dialog says that there are none yet and, when it applies, t
 
 ### Markdown document view (#244)
 
-Documents → Format chooses Plain text (the default for new and old documents) or Markdown.
+Documents → Format chooses Plain text or Markdown. Plain text is the default for new and old documents;
+only the blank document started from the first-visit welcome is Markdown.
 The format belongs to the document and follows ownership, Autosave/private state, recovery,
 JSON export/import and the document change sequence. A private format change stays in memory.
 Markdown uses ActiveMD for GFM, callouts/details, MathML math, calc bindings and pie charts.
@@ -252,6 +256,16 @@ the same input stay synchronized. See the [copyable calculators](examples/README
 Markdown calc supports ln, log, exp, trigonometric functions, pi and e.
 
 The title row has a one-click **Edit | Preview** button group for Markdown, after the save state, which immediately follows Autosave, in both normal and Focus mode. Pressed state identifies the current view; Enter/Space operate either button. At 640 px and below, labelled text becomes pencil/eye icons with accessible names and 44 px touch targets. Plain documents have no switch.
+
+**Offer to switch (#764).** When a plain-text document holds a closed ```` ```calc ```` block or an ActiveMD
+directive (`:value[…]`, `::slider[…]{…}`, `:::radio[…]{…}`, …), a bar above the text asks **This looks like
+Markdown. Switch and preview?** **Switch and preview** makes the document Markdown, shows Preview and moves
+focus to the Preview button; **Keep plain text** closes the bar. The text itself never changes. The bar
+appears after a one-second pause in typing, not during IME composition, is announced politely and never takes
+focus; Shift+Tab from an unindented line reaches it. It is shown only where the format can be changed (not in
+read-only windows), leaves when the text no longer qualifies, and is not shown again for a document once
+answered or once its format was changed by hand.
+
 Each window independently remembers Edit or Preview in sessionStorage (the stored reading value remains `rendered`). Preview is a reading
 surface; accepted input values may persist in a separate input sidecar when policy permits, and never change the Markdown source or its text history.
 Only `{{…}}` placeholders inside math and `:value[…]` bindings update when calc inputs change;

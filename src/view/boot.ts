@@ -3,7 +3,7 @@
  * ownership of it under the fence, restore unsaved reload text, then enable editing. The
  * choice itself is the pure `chooseBootDocument`, so its rules are unit-tested.
  */
-import { readActiveDraftId } from '../editor/drafts';
+import { readActiveDraftId, WELCOME_BLANK_KEY } from '../editor/drafts';
 import { getStoredDraft, listStoredDrafts, openDraftDatabase, type StoredDraft } from '../editor/indexeddb';
 import { AUTOSAVE_OFF, STORAGE_SLOW, STORAGE_UNAVAILABLE } from '../editor/status';
 import type { StatusLine } from '../ui/status-line';
@@ -58,6 +58,14 @@ export function chooseBootDocument(input: BootChoiceInput): BootChoice {
         : drafts.find(draft => !draft.localLiveMirror))
       ?? input.fallback;
   return { chosen, restorePending, clearPendingCopy };
+}
+
+/** The welcome's blank document is Markdown (#764); any other new document keeps the default format. */
+function blankPlaceholder(blank: StoredDraft, mainWindow: boolean): StoredDraft {
+  try {
+    if (mainWindow && sessionStorage.getItem(WELCOME_BLANK_KEY)) return { ...blank, format: 'markdown' };
+  } catch { /* Plain text; a calculator typed there still gets the offer to switch. */ }
+  return blank;
 }
 
 export type BootDeps = {
@@ -135,7 +143,7 @@ export async function initializeDrafts(state: EditorState, status: StatusLine, d
       // The first window in an empty workspace already has a fresh placeholder (and its default title).
       hostWindow: deps.embedded && !!deps.windowId && (deps.windowId !== 'main' || state.drafts.length > 0),
       allocateNew: deps.allocateNewDraft,
-      fallback: state.active,
+      fallback: blankPlaceholder(state.active, deps.embedded && deps.windowId === 'main'),
     });
     if (choice.clearPendingCopy && pending) deps.clearPending(pending);
     const { restorePending } = choice;

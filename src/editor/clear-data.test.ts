@@ -121,3 +121,9 @@ it('clears document IDs in epoch layouts and removes every layout slot on global
   clearContentMetadata(data);
   expect(data.getItem(key)).toBeNull(); expect(data.getItem(LAYOUT_EPOCH_KEY)).toBe('epoch');
 });
+
+it('forgets the Markdown offers and the welcome’s blank document with all local data (#764)', () => {
+  const data = storage({ 'typebridge.markdownOffer.v1': '["a"]', 'typebridge.welcomeBlank.v1': '1', 'typebridge.welcomeSeen.v1': '1' });
+  clearContentMetadata(data);
+  expect(Object.keys(data)).toEqual(['typebridge.welcomeSeen.v1']);
+});
