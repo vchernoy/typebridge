@@ -65,7 +65,7 @@
   --app-tilt: 0deg;
   --app-button-fill: transparent;
   --app-button-text: #1f3f99;
-  --app-font: "Segoe Print", "Bradley Hand", "Chalkboard SE", "Comic Sans MS", cursive;
+  --app-font: "Segoe Print", "Bradley Hand", "Chalkboard SE", "Comic Sans MS", "Caveat", cursive;
 }
 :root[data-active-style="chalkboard"] {
   /* A dark board whatever the colour scheme. */
@@ -98,7 +98,7 @@
   --app-tilt: 0deg;
   --app-button-fill: transparent;
   --app-button-text: #eef2ea;
-  --app-font: "Chalkboard SE", "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive;
+  --app-font: "Chalkboard SE", "Segoe Print", "Bradley Hand", "Comic Sans MS", "Caveat", cursive;
 }
 
 /* ---------- Page surfaces ---------- */
