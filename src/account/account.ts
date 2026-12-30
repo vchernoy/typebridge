@@ -6,20 +6,22 @@
  * hour without account use (#448).
  */
 import { unlockStamp } from './unlock-identity';
-import { ACCOUNT_API, AccountClient, AccountError } from './client';
+import { ACCOUNT_API, AccountClient, AccountError, ConflictError } from './client';
 import { createSignIn, type SignInProvider } from './sign-in';
 import { browserPasskeys, type PasskeyProvider } from './passkey';
 import type { UnlockMethod } from './keys';
 import type { ShortExpiry } from '../editor/short-link';
 import {
   AlreadySetUpError,
+  commitRotation,
   commitSetUp,
+  prepareRotation,
   prepareSetUp,
   removeUnlockMethod,
-  replaceRecoveryCode,
   setPasskey,
   unlock,
   unlockWithPasskey,
+  type PendingRotation,
   type PendingSetUp,
   type Unlocked,
 } from './session';
@@ -64,6 +66,8 @@ export class Account {
   private pending: PendingSetUp | null = null;
   private pendingSince = 0;
   private pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** A master key replacement whose write has not succeeded yet, kept like `pending` (#447). */
+  private rotation: PendingRotation | null = null;
   /** The plan's short-link expiries, read once per sign-in (#435). */
   private limits: Promise<ShortExpiry[]> | null = null;
   private readonly listeners = new Set<(state: AccountState) => void>();
@@ -94,6 +98,7 @@ export class Account {
   checkIdle(): void {
     if (this.key && Date.now() - this.lastUse >= IDLE_LOCK_MS) this.lockIdle();
     if (this.pending && Date.now() - this.pendingSince >= IDLE_LOCK_MS) this.setPending(null);
+    if (this.rotation && Date.now() - this.pendingSince >= IDLE_LOCK_MS) this.rotation = null;
   }
 
   /** The master key for an account action, which starts the hour again; null while locked. */
@@ -110,10 +115,12 @@ export class Account {
     this.idleTimer = setTimeout(() => this.lockIdle(), IDLE_LOCK_MS);
   }
 
-  private setPending(pending: PendingSetUp | null): void {
+  /** A set-up and a key replacement are both forgotten an hour after their last attempt. */
+  private setPending(pending: PendingSetUp | null, rotation: PendingRotation | null = null): void {
     this.pending = pending;
+    this.rotation = rotation;
     clearTimeout(this.pendingTimer);
-    if (!pending) return;
+    if (!pending && !rotation) return;
     this.pendingSince = Date.now();
     this.pendingTimer = setTimeout(() => this.setPending(null), IDLE_LOCK_MS);
   }
@@ -140,7 +147,7 @@ export class Account {
   /** Signs in and reads the account's state; false when sign-in was cancelled or failed. */
   async signInAndLoad(): Promise<boolean> {
     if (!(await this.signIn.signIn())) return false;
-    this.setPending(null); // Possibly another person than the one who started a set-up.
+    this.setPending(null); // Possibly another person than the one who started a set-up or replacement.
     this.limits = null; // Possibly another user than before.
     await this.refresh();
     return true;
@@ -207,6 +214,12 @@ export class Account {
       this.setPending(null);
       this.current = { kind: 'unlocked', methods };
     }
+    // A key replacement from this page landed although its answer was lost (#447).
+    if (!guard && this.rotation && this.key?.keyId === this.rotation.fromKeyId && keys.every((key) => key.keyId === this.rotation!.keyId)) {
+      this.keep({ masterKey: this.rotation.masterKey, keyId: this.rotation.keyId });
+      this.setPending(null);
+    }
+    // Otherwise a key another device replaced locks this page: the old key opens nothing now.
     const stillOurs = this.key !== null && keys.every((key) => key.keyId === this.key!.keyId);
     this.set({ kind: stillOurs ? 'unlocked' : 'locked', methods });
   }
@@ -298,10 +311,65 @@ export class Account {
     return key;
   }
 
-  /** Replaces the server's recovery wrapper; copies of the old wrapper are not revoked (#447). */
-  async replaceRecoveryCode(code: string): Promise<void> {
-    await replaceRecoveryCode(this.client, this.need(), code);
+  /**
+   * A new recovery code and the master key it will open (#447); nothing is stored until
+   * `finishRecoveryReplacement`. After a failed attempt it returns the same ones for an hour,
+   * since that attempt may have stored them: show the same code again.
+   */
+  async startRecoveryReplacement(): Promise<PendingRotation> {
+    const key = this.need();
+    const rotation = this.rotation?.fromKeyId === key.keyId ? this.rotation : await prepareRotation(key);
+    this.setPending(null, rotation);
+    return rotation;
+  }
+
+  /**
+   * Replaces the master key and recovery code once the person has saved the new code, which
+   * revokes the old code, passkey and passphrase (#447); this page stays unlocked with the new key,
+   * other pages lock. Safe to retry with the same `rotation`.
+   */
+  async finishRecoveryReplacement(rotation: PendingRotation): Promise<void> {
+    const key = this.need();
+    this.setPending(null, rotation);
+    let replaced;
+    try {
+      replaced = await commitRotation(this.client, key, rotation);
+    } catch (error) {
+      // A different winner means this attempt cannot be retried. Do not
+      // discard a newer session's state or an attempt whose answer was lost.
+      if (error instanceof ConflictError && error.keyId && error.keyId !== key.keyId && this.key === key && this.rotation === rotation) {
+        this.setPending(null);
+        const guard = () => this.key === key;
+        try {
+          await this.refresh(guard);
+        } catch {
+          // The conflict already proves this key is no longer current.
+        }
+        if (guard()) this.lock(); // Fail closed even if the refresh was stale or unavailable.
+      }
+      throw error;
+    }
+    // Not if the page locked or switched accounts meanwhile.
+    if (this.key === key) this.keep(replaced);
+    this.setPending(null);
     await this.refresh();
+  }
+
+  /** Replaces the master key with one that `code` opens; see finishRecoveryReplacement. */
+  async replaceRecoveryCode(code: string): Promise<void> {
+    await this.finishRecoveryReplacement(await prepareRotation(this.need(), code));
+  }
+
+  /**
+   * The server named another master key than this page's (a `wrong_key` answer): another device
+   * replaced it. Reads the account again, which locks this page if so.
+   */
+  async keyChanged(): Promise<void> {
+    try {
+      await this.refresh();
+    } catch {
+      this.lock(); // Unknown: the page must not keep claiming to be unlocked with a revoked key.
+    }
   }
 
   async removeMethod(method: UnlockMethod): Promise<void> {

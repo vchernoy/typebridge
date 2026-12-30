@@ -165,9 +165,10 @@ describe('page account (#435)', () => {
     await account.unlock('passphrase', 'correct horse battery staple');
     expect(account.unlocked?.keyId).toBe(pending.keyId);
 
+    // A new recovery code replaces the master key, which removes the passphrase wrapping the old one (#447).
     await account.replaceRecoveryCode('0000-0000-0000-0000-0000-0000-0000-0000');
-    await account.removeMethod('passphrase');
     expect(account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
+    expect(account.unlocked?.keyId).not.toBe(pending.keyId);
     await account.signOut();
     expect(account.state.kind).toBe('signed-out');
     expect(account.unlocked).toBeNull();
@@ -286,8 +287,8 @@ describe('locking after an hour without account use (#448)', () => {
       () => docs.save('local-1', content),
       () => docs.list(),
       () => docs.open('local-1'),
-      () => account.replaceRecoveryCode(generateRecoveryCode()),
       () => account.removeMethod('passphrase'),
+      () => account.replaceRecoveryCode(generateRecoveryCode()),
     ];
     for (const use of uses) {
       vi.advanceTimersByTime(IDLE_LOCK_MS - 1);

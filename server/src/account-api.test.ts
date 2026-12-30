@@ -35,7 +35,7 @@ async function setup(env: Record<string, string> = {}, limiter?: Limiter) {
     const text = await response.text();
     return { status: response.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined };
   };
-  return { call, r2: server.r2, store: server.store, config: server.deps.account!.config, backUp: server.backUp };
+  return { call, r2: server.r2, store: server.store, config: server.deps.account!.config, backUp: server.backUp, d1: server.d1 };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -201,6 +201,112 @@ describe('account API (#435)', () => {
     expect((await call('a', 'PUT', 'docs/doc-1?base=4', docBody(5))).body).toEqual({ revision: 5 });
     // Malformed fences, or a fingerprint for a write that names no stored revision.
     for (const query of ['base=5&fence=abc', `base=0&fence=${head}`, 'base=5&fence=']) expect((await call('a', 'PUT', `docs/doc-1?${query}`, docBody(6))).body).toEqual({ error: 'bad_fence' });
+  });
+
+  describe('master key rotation (#447)', () => {
+    const OLD = 'mk_aaaaaaaaaaaaaaaaaaaaaa';
+    const NEW = 'mk_aaaaaaaaaaaaaaaaaaaaaarbbbbbbbbbbbbbbbbbbbbbb';
+    const recovery = { v: 1, method: 'recovery-code', salt: 'c2FsdA', iv: 'bmV3', ct: 'bmV3a2V5' };
+    const rewrapped = (n: number) => ({ v: 1, iv: 'B'.repeat(16), ct: String(n).repeat(40) });
+
+    async function account() {
+      const f = await setup({ ACCOUNT_QUOTA_BYTES: '100000' });
+      const old = { v: 1, method: 'recovery-code', salt: 'c2FsdA', iv: 'aXY', ct: 'Y3Q' };
+      expect((await f.call('a', 'PUT', 'keys/recovery-code?base=0', { keyId: OLD, wrapped: old })).status).toBe(200);
+      expect((await f.call('a', 'PUT', 'keys/passkey-prf?base=0', { keyId: OLD, wrapped: { ...old, method: 'passkey-prf' } })).status).toBe(200);
+      await f.call('a', 'PUT', `docs/one?base=0&key=${OLD}`, docBody(1));
+      await f.call('a', 'PUT', `docs/two?base=0&key=${OLD}`, docBody(2));
+      await f.call('a', 'PUT', `docs/two?base=1&key=${OLD}`, docBody(3));
+      await f.call('a', 'PUT', `docs/gone?base=0&key=${OLD}`, docBody(4));
+      await f.call('a', 'DELETE', `docs/gone?revision=1&key=${OLD}`);
+      return f;
+    }
+    const request = (docs: unknown[], extra: Record<string, unknown> = {}) => ({ fromKeyId: OLD, toKeyId: NEW, recovery, docs, ...extra });
+    const all = [{ id: 'one', revision: 1, wrappedKey: rewrapped(1) }, { id: 'two', revision: 2, wrappedKey: rewrapped(2) }];
+
+    it('wraps every document key again, switches the recovery code and drops the old methods, once', async () => {
+      const { call } = await account();
+      expect((await call('a', 'POST', 'rotate', request(all))).body).toEqual({ version: 2 });
+      expect((await call('a', 'GET', 'keys')).body).toEqual({ keys: [{ method: 'recovery-code', keyId: NEW, version: 2, wrapped: recovery }] });
+      const listed = (await call('a', 'GET', 'docs')).body!.docs as { id: string; revision: number; wrappedKey: unknown }[];
+      expect(Object.fromEntries(listed.map((doc) => [doc.id, [doc.revision, doc.wrappedKey]]))).toEqual({ one: [1, rewrapped(1)], two: [2, rewrapped(2)] });
+      expect((await call('a', 'GET', 'docs/two')).body).toMatchObject({ revision: 2, content: sealed(3), sealedTitle: sealed(3) });
+      // A repeat after a lost answer succeeds without changing anything.
+      expect((await call('a', 'POST', 'rotate', request(all))).body).toEqual({ version: 2 });
+      // The old key can no longer write or delete.
+      expect((await call('a', 'PUT', `docs/one?base=1&key=${OLD}`, docBody(9))).body).toEqual({ error: 'wrong_key', keyId: NEW });
+      expect((await call('a', 'DELETE', `docs/one?revision=1&key=${OLD}`)).body).toEqual({ error: 'wrong_key', keyId: NEW });
+      expect((await call('a', 'PUT', `docs/one?base=1&key=${NEW}`, docBody(9))).body).toEqual({ revision: 2 });
+      // A passkey added afterwards must wrap the new key.
+      expect((await call('a', 'PUT', 'keys/passkey-prf?base=0', { keyId: OLD, wrapped: { ...recovery, method: 'passkey-prf' } })).body).toMatchObject({ error: 'conflict', keyId: NEW });
+      expect((await call('a', 'PUT', 'keys/passkey-prf?base=0', { keyId: NEW, wrapped: { ...recovery, method: 'passkey-prf' } })).body).toEqual({ version: 2 });
+    });
+
+    it('changes nothing unless the list names every live document at its revision', async () => {
+      const { call, store } = await account();
+      const before = { keys: await store.keys('user_a'), docs: await store.list('user_a') };
+      const stale = [
+        [all[0]],
+        [...all, { id: 'gone', revision: 1, wrappedKey: rewrapped(4) }],
+        [all[0], { ...all[1], revision: 1 }],
+        [all[0], all[0]].map((doc, i) => (i ? { ...doc } : doc)),
+      ];
+      expect((await call('a', 'POST', 'rotate', request(stale[0]))).body).toEqual({ error: 'conflict', keyId: OLD });
+      expect((await call('a', 'POST', 'rotate', request(stale[1]))).body).toEqual({ error: 'conflict', keyId: OLD });
+      expect((await call('a', 'POST', 'rotate', request(stale[2]))).body).toEqual({ error: 'conflict', keyId: OLD });
+      // A repeated document could stand in for a missing one.
+      expect((await call('a', 'POST', 'rotate', request(stale[3]))).body).toEqual({ error: 'bad_rotation' });
+      expect((await call('a', 'POST', 'rotate', request(all, { fromKeyId: 'mk_cccccccccccccccccccccc' }))).body).toEqual({ error: 'conflict', keyId: OLD });
+      for (const bad of [{ toKeyId: OLD }, { toKeyId: 'short' }, { recovery: { ...recovery, method: 'passkey-prf' } }, { docs: 'all' }, { docs: [{ id: 'one', revision: 0, wrappedKey: rewrapped(1) }] }]) {
+        expect((await call('a', 'POST', 'rotate', request(all, bad))).body).toEqual({ error: 'bad_rotation' });
+      }
+      expect((await call('a', 'PUT', 'rotate', request(all))).status).toBe(405);
+      expect({ keys: await store.keys('user_a'), docs: await store.list('user_a') }).toEqual(before);
+    });
+
+    it('rolls back everything when a step fails midway', async () => {
+      const { call, store, d1 } = await account();
+      const before = { keys: await store.keys('user_a'), docs: await store.list('user_a') };
+      d1.db.exec(`CREATE TEMP TRIGGER fail_rotation BEFORE DELETE ON account_keys BEGIN SELECT RAISE(ABORT, 'injected'); END`);
+      await expect(call('a', 'POST', 'rotate', request(all))).rejects.toThrow();
+      expect({ keys: await store.keys('user_a'), docs: await store.list('user_a') }).toEqual(before);
+    });
+
+    it('refuses a save that was checked against the old key just before the rotation landed', async () => {
+      const { call, d1, store } = await account();
+      let raced = false;
+      // The route reads the account's keys first; the rotation lands right after that read.
+      d1.afterAll = async () => {
+        if (raced) return;
+        raced = true;
+        d1.afterAll = undefined;
+        expect((await call('a', 'POST', 'rotate', request(all))).body).toEqual({ version: 2 });
+      };
+      expect((await call('a', 'PUT', `docs/one?base=1&key=${OLD}`, docBody(9))).body).toEqual({ error: 'wrong_key', keyId: NEW });
+      expect(raced).toBe(true);
+      expect((await store.list('user_a')).find((doc) => doc.id === 'one')).toMatchObject({ revision: 1, wrappedKey: JSON.stringify(rewrapped(1)) });
+    });
+
+    it('is refused while the account has Live Share copies, whose keys the old key wraps', async () => {
+      const { call, d1, store } = await account();
+      const columns = (d1.db.prepare(`PRAGMA table_info(live_share_versions)`).all() as { name: string; notnull: number }[]).filter((c) => c.notnull);
+      d1.db.prepare(`INSERT INTO live_share_versions (${columns.map((c) => c.name).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(...columns.map((c) => (c.name === 'owner_id' ? 'user_a' : c.name.endsWith('_at') || ['revision', 'epoch', 'size'].includes(c.name) ? 1 : 'a'.repeat(32))));
+      expect((await call('a', 'POST', 'rotate', request(all))).body).toEqual({ error: 'live_share_present' });
+      expect((await store.keys('user_a')).map((key) => key.key_id)).toEqual([OLD, OLD]);
+    });
+
+    it('rotates 2,000 documents in one request', async () => {
+      const { call, d1, store } = await account();
+      const insert = d1.db.prepare(`INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) VALUES ('user_a', ?, 1, 10, '{}', '{}', ?, 0)`);
+      d1.db.exec('DELETE FROM account_docs');
+      const many = Array.from({ length: 2000 }, (_, i) => ({ id: `doc-${i}`, revision: 1, wrappedKey: rewrapped(i % 10) }));
+      for (const doc of many) insert.run(doc.id, `a/user_a/${doc.id}/1`);
+      const started = performance.now();
+      expect((await call('a', 'POST', 'rotate', request(many))).body).toEqual({ version: 2 });
+      expect(performance.now() - started).toBeLessThan(2000);
+      const docs = await store.list('user_a');
+      expect(docs.every((doc) => doc.wrappedKey === JSON.stringify(rewrapped(Number(doc.id.slice(4)) % 10)))).toBe(true);
+    });
   });
 
   it('keeps a deleted document deleted for a write that says so (#616)', async () => {

@@ -84,7 +84,7 @@ test('locks as soon as the page wakes after a sleep longer than an hour (#620)',
   await expect(group(page).locator('#account-summary')).toHaveText('Signed in. Encryption is locked on this page.');
 });
 
-test('offers no new passphrase, still unlocks with an older one and removes it, and replaces the recovery code', async ({ page, context }) => {
+test('offers no new passphrase, still unlocks with an older one and removes it, and replaces the recovery code and master key', async ({ page, context }) => {
   const { server } = await serveAccount(context);
   await signIn(page);
   const oldCode = await setUp(page);
@@ -102,15 +102,6 @@ test('offers no new passphrase, still unlocks with an older one and removes it, 
   await expect(group(page).locator('#account-summary')).toHaveText(/Unlock methods: (Recovery code, Passphrase|Passphrase, Recovery code)\./);
   await expect(passphraseButtons).toHaveText(['Remove passphrase…']);
 
-  await group(page).getByRole('button', { name: 'New recovery code…' }).click();
-  const fresh = dialog(page, 'New recovery code');
-  await expect(fresh).toContainText('Someone who kept the old code and a copy of your encrypted keys can still read your documents, including future saves.');
-  await expect(fresh).toContainText('Replacing the code does not revoke that access.');
-  const newCode = await fresh.getByRole('textbox', { name: 'Recovery code' }).inputValue();
-  expect(newCode).not.toBe(oldCode);
-  await fresh.getByRole('button', { name: 'I saved this code' }).click();
-  await expect(group(page).locator('#account-status')).toHaveText('New recovery code saved for future unlocks.');
-
   await group(page).getByRole('button', { name: 'Lock' }).click();
   await group(page).getByRole('button', { name: 'Unlock with passphrase…' }).click();
   // A too-short passphrase is answered in the dialog, like a wrong one.
@@ -124,10 +115,32 @@ test('offers no new passphrase, still unlocks with an older one and removes it, 
   await group(page).getByRole('button', { name: 'Remove passphrase…' }).click();
   const removal = dialog(page, 'Remove passphrase?');
   await expect(removal).toContainText('You cannot add a passphrase again.');
+  await expect(removal).toContainText('To revoke that access, choose New recovery code… afterwards.');
   await expect(removal).toContainText('make sure you have your recovery code; if not, choose New recovery code… first.');
   await removal.getByRole('button', { name: 'Remove' }).click();
   await expect(group(page).locator('#account-summary')).toHaveText('Unlocked on this page. Unlock methods: Recovery code.');
   await expect(passphraseButtons).toHaveCount(0);
+
+  // A new recovery code replaces the master key: the old code stops working (#447).
+  const keyBefore = (await server.store.keys('user_a'))[0]!.key_id;
+  await group(page).getByRole('button', { name: 'New recovery code…' }).click();
+  const fresh = dialog(page, 'New recovery code');
+  await expect(fresh).toContainText('The old code stops working, even with a copy of your encrypted keys, and so do your passkey and passphrase');
+  const newCode = await fresh.getByRole('textbox', { name: 'Recovery code' }).inputValue();
+  expect(newCode).not.toBe(oldCode);
+  await fresh.getByRole('button', { name: 'I saved this code' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText('New recovery code saved. The old code, passkey and passphrase no longer unlock this account.');
+  await expect(group(page).locator('#account-summary')).toHaveText('Unlocked on this page. Unlock methods: Recovery code.');
+  expect((await server.store.keys('user_a'))[0]!.key_id).not.toBe(keyBefore);
+
+  await group(page).getByRole('button', { name: 'Lock' }).click();
+  await group(page).getByRole('button', { name: 'Unlock with recovery code…' }).click();
+  await dialog(page, 'Unlock with recovery code').getByRole('textbox', { name: 'Recovery code' }).fill(oldCode);
+  await dialog(page, 'Unlock with recovery code').getByRole('button', { name: 'Unlock' }).click();
+  await expect(dialog(page, 'Unlock with recovery code').getByRole('alert')).toBeVisible();
+  await dialog(page, 'Unlock with recovery code').getByRole('textbox', { name: 'Recovery code' }).fill(newCode);
+  await dialog(page, 'Unlock with recovery code').getByRole('button', { name: 'Unlock' }).click();
+  await expect(group(page).locator('#account-summary')).toContainText('Unlocked on this page.');
 
   await group(page).getByRole('button', { name: 'Sign out' }).click();
   await expect(group(page).locator('#account-summary')).toHaveText('Not signed in.');

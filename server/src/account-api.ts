@@ -11,6 +11,15 @@
  *                                                  → 200 {revision}; 409 {error: conflict, revision};
  *                                                    413 quota_exceeded; 403 document_limit (not when saving a live document)
  *   DELETE /api/v1/account/docs/<id>?revision=<rev>&key=<keyId> → 204; 409 {error: conflict, revision}
+ *   POST   /api/v1/account/rotate  {fromKeyId, toKeyId, recovery, docs: [{id, revision, wrappedKey}]}
+ *                                                  → 200 {version}; 409 {error: conflict, keyId}; 409 live_share_present
+ *
+ * Rotating replaces the master key (#447), so an old recovery code, passkey or passphrase, and
+ * any copy of their wrappers, no longer opens the documents' keys: the browser wraps every live
+ * document's key again with a new master key and sends them with the new recovery code's wrapper.
+ * It is one transaction, and only if `fromKeyId` is the account's key and `docs` lists every live
+ * document at its current revision (else a conflict: list again). The other unlock methods wrap
+ * the old key, so they are removed. A repeat after success (a lost answer) succeeds again.
  *
  * A write at the revision a document was deleted at creates it again, unless it says
  * `keepDeleted=1`: then it is a conflict like any other write to a deleted document.
@@ -28,7 +37,7 @@
  * pending then cannot store, or delete, another account's documents with the wrong key.
  */
 import { matches, type LiveShareStore } from './live-share-store';
-import { TOTAL_DOCUMENTS_FACTOR, UNLOCK_METHODS, type AccountStore, type UnlockMethod } from './account-store';
+import { TOTAL_DOCUMENTS_FACTOR, UNLOCK_METHODS, type AccountStore, type Rotation, type UnlockMethod } from './account-store';
 
 export interface AccountConfig {
   /** Total sealed bytes a user may store, unless listed in unlimitedUsers. */
@@ -90,6 +99,28 @@ function envelope(value: unknown, maxChars: number, unlock?: UnlockMethod): stri
   return text.length <= maxChars ? text : undefined;
 }
 
+/** A valid rotation request, with every envelope stored as compact JSON of its known fields. */
+function rotationBody(body: Record<string, unknown>): Rotation | undefined {
+  const { fromKeyId, toKeyId, docs } = body;
+  if (typeof fromKeyId !== 'string' || typeof toKeyId !== 'string' || !KEY_ID.test(fromKeyId) || !KEY_ID.test(toKeyId) || fromKeyId === toKeyId) return undefined;
+  const recoveryValue = body.recovery as { method?: unknown } | undefined;
+  const recovery = recoveryValue && typeof recoveryValue === 'object' && recoveryValue.method === 'recovery-code' ? envelope(recoveryValue, WRAPPED_MAX, 'recovery-code') : undefined;
+  if (!recovery || !Array.isArray(docs)) return undefined;
+  const seen = new Set<string>();
+  const out: Rotation['docs'] = [];
+  for (const doc of docs as unknown[]) {
+    if (!doc || typeof doc !== 'object') return undefined;
+    const { id, revision, wrappedKey } = doc as Record<string, unknown>;
+    // Each document once: a repeat could stand in for one left out.
+    if (typeof id !== 'string' || !DOC_ID.test(id) || seen.has(id) || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return undefined;
+    const wrapped = envelope(wrappedKey, WRAPPED_MAX);
+    if (!wrapped) return undefined;
+    seen.add(id);
+    out.push({ id, revision, wrappedKey: wrapped });
+  }
+  return { fromKeyId, toKeyId, recovery, docs: out };
+}
+
 async function readJson(ctx: AccountContext, max: number): Promise<Record<string, unknown> | 'too-large' | undefined> {
   const bytes = await ctx.readBody(max);
   if (bytes === 'too-large') return 'too-large';
@@ -105,6 +136,9 @@ async function readJson(ctx: AccountContext, max: number): Promise<Record<string
 const KEY_ID = /^[A-Za-z0-9_-]{16,64}$/;
 
 const FINGERPRINT = /^[a-f0-9]{64}$/;
+
+/** A rotation's list of documents is one bound parameter, which D1 limits to 2 MB. */
+const ROTATION_MAX = 2_000_000;
 
 const revisionParam = (raw: string | null) => (raw !== null && /^(0|[1-9][0-9]{0,8})$/.test(raw) ? Number(raw) : undefined);
 
@@ -147,6 +181,18 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
     return ctx.reply(405, { error: 'method_not_allowed' });
   }
 
+  if (section === 'rotate') {
+    if (item !== undefined) return ctx.reply(404, { error: 'not_found' });
+    if (method !== 'POST') return ctx.reply(405, { error: 'method_not_allowed' });
+    const body = await readJson(ctx, ROTATION_MAX);
+    if (body === 'too-large') return ctx.reply(413, { error: 'too_large' });
+    const rotation = body && rotationBody(body);
+    if (!rotation) return ctx.reply(400, { error: 'bad_rotation' });
+    const result = await store.rotate(userId, rotation, ctx.now());
+    if (result.ok) return ctx.reply(200, { version: result.version });
+    return result.reason === 'live_share' ? ctx.reply(409, { error: 'live_share_present' }) : ctx.reply(409, { error: 'conflict', keyId: result.keyId });
+  }
+
   if (section === 'docs') {
     const unlimited = ctx.config.unlimitedUsers.includes(userId);
     if (item === undefined) {
@@ -175,8 +221,8 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
         content: JSON.parse(new TextDecoder().decode(content)) as unknown,
       });
     }
-    // An account's key id never changes once set, and its last key cannot be removed, so this
-    // check holds until the write below.
+    // A quick answer for a page of another account; the write itself checks the key again in the
+    // same statement, since a rotation (#447) can replace it meanwhile.
     if (method === 'PUT' || method === 'DELETE') {
       const accountKey = (await store.keys(userId))[0]?.key_id ?? null;
       if (accountKey === null || url.searchParams.get('key') !== accountKey) return ctx.reply(409, { error: 'wrong_key', keyId: accountKey });
@@ -221,11 +267,12 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
           return ctx.reply(409, { error: 'conflict', revision: state.revision, ...(state.fingerprint ? { fingerprint: state.fingerprint } : {}), ...(state.deletedRevision ? { deletedRevision: state.deletedRevision } : {}) });
         }
       }
-      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits, url.searchParams.get('keepDeleted') === '1', liveGuard, fence);
+      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits, url.searchParams.get('keepDeleted') === '1', liveGuard, fence, url.searchParams.get('key')!);
       const told = fenceParam !== null && result.fingerprint ? { fingerprint: result.fingerprint } : {};
       // Nothing was saved: the upload outlived its claim (over an hour) and was cleaned up, or a
       // limit refused it and another request has made room since.
       if (!result.ok && result.tryAgain) return ctx.reply(503, { error: 'try_again' });
+      if (!result.ok && result.wrongKey !== undefined) return ctx.reply(409, { error: 'wrong_key', keyId: result.wrongKey });
       if (!result.ok && result.documentLimit === 'live') return ctx.reply(403, { error: 'document_limit', documentLimit: ctx.config.maxDocuments });
       // Here deleting a document would not make room; `deletedIncluded` lets a client say so.
       if (!result.ok && result.documentLimit) return ctx.reply(403, { error: 'document_limit', documentLimit: ctx.config.maxDocuments * TOTAL_DOCUMENTS_FACTOR, deletedIncluded: true });
@@ -235,8 +282,9 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
     if (method === 'DELETE') {
       const revision = revisionParam(url.searchParams.get('revision'));
       if (revision === undefined || revision === 0) return ctx.reply(400, { error: 'bad_revision' });
-      const result = await store.delete(userId, item, revision, ctx.now());
+      const result = await store.delete(userId, item, revision, ctx.now(), url.searchParams.get('key')!);
       if (result.ok) return ctx.reply(204);
+      if (result.wrongKey !== undefined) return ctx.reply(409, { error: 'wrong_key', keyId: result.wrongKey });
       return result.revision === null ? ctx.reply(404, { error: 'not_found' }) : ctx.reply(409, { error: 'conflict', revision: result.revision });
     }
     return ctx.reply(405, { error: 'method_not_allowed' });

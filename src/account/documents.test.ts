@@ -295,3 +295,139 @@ describe('account documents (#435)', () => {
     expect(await server.store.keys('user_b')).toHaveLength(1);
   });
 });
+
+describe('replacing the master key (#447)', () => {
+  it('keeps the account unlocked after a transient network failure in list and open', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    let offline = false;
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (offline) throw new TypeError('Offline');
+      return server.fetch(input, init);
+    }) as typeof server.fetch;
+    const laptop = await device({ ...server, fetch });
+    await laptop.docs.save('local-1', doc('first'));
+    offline = true;
+    expect(await laptop.docs.list()).toEqual({ ok: false, reason: 'failed' });
+    expect(laptop.account.state.kind).toBe('unlocked');
+    expect(await laptop.docs.open('local-1')).toEqual({ ok: false, reason: 'failed' });
+    expect(laptop.account.state.kind).toBe('unlocked');
+    offline = false;
+    expect(await laptop.docs.open('local-1')).toMatchObject({ ok: true, content: doc('first') });
+  });
+
+  it('locks and discards the pending replacement if another device rotated first', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    const laptop = await device(server);
+    const phone = await device(server, laptop.recoveryCode);
+    await laptop.docs.save('local-1', doc('first'));
+    const lost = await laptop.account.startRecoveryReplacement();
+    const won = await phone.account.startRecoveryReplacement();
+    await phone.account.finishRecoveryReplacement(won);
+    await expect(laptop.account.finishRecoveryReplacement(lost)).rejects.toMatchObject({ keyId: won.keyId });
+    expect(laptop.account.state.kind).toBe('locked');
+    expect(laptop.account.unlocked).toBeNull();
+    await laptop.account.unlock('recovery-code', won.recoveryCode);
+    const next = await laptop.account.startRecoveryReplacement();
+    expect(next.fromKeyId).toBe(won.keyId);
+    expect(next.keyId).not.toBe(lost.keyId);
+  });
+
+  it('locks a revoked key even when the conflict refresh cannot reach the server', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    let failRefresh = false, reads = 0;
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (failRefresh && ++reads > 1) throw new TypeError('Offline after conflict');
+      return server.fetch(input, init);
+    }) as typeof server.fetch;
+    const laptop = await device({ ...server, fetch });
+    const phone = await device(server, laptop.recoveryCode);
+    const lost = await laptop.account.startRecoveryReplacement();
+    const won = await phone.account.startRecoveryReplacement();
+    await phone.account.finishRecoveryReplacement(won);
+    failRefresh = true;
+    await expect(laptop.account.finishRecoveryReplacement(lost)).rejects.toMatchObject({ keyId: won.keyId });
+    expect(reads).toBe(2);
+    expect(laptop.account.state.kind).toBe('locked');
+    expect(laptop.account.unlocked).toBeNull();
+    failRefresh = false;
+    await laptop.account.unlock('recovery-code', won.recoveryCode);
+    expect(laptop.account.state.kind).toBe('unlocked');
+    expect(laptop.account.unlocked!.keyId).toBe(won.keyId);
+  });
+
+  it('locks other pages that still hold the old key, and keeps every device\'s links', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    const laptopStorage = memoryStorage();
+    const laptop = await device(server, undefined, laptopStorage);
+    expect(await laptop.docs.save('local-1', doc('first'))).toEqual({ ok: true, revision: 1 });
+    const phone = await device(server, laptop.recoveryCode);
+    const opened = await phone.docs.open('local-1');
+    if (!opened.ok) throw new Error(opened.reason);
+    phone.docs.link('phone-copy', 'local-1', 1, opened.keyId);
+    expect(await phone.docs.save('phone-copy', doc('from the phone'))).toEqual({ ok: true, revision: 2 });
+    expect(await laptop.docs.save('local-1', doc('laptop'))).toMatchObject({ reason: 'conflict', current: 2 });
+
+    const oldKeyId = laptop.account.unlocked!.keyId;
+    const replacement = await laptop.account.startRecoveryReplacement();
+    // Asked again before it is stored, the same code comes back.
+    expect((await laptop.account.startRecoveryReplacement()).recoveryCode).toBe(replacement.recoveryCode);
+    await laptop.account.finishRecoveryReplacement(replacement);
+    expect(laptop.account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
+    expect(laptop.account.unlocked!.keyId).not.toBe(oldKeyId);
+
+    // The phone still holds the old key: its save is refused, and the page locks.
+    expect(phone.account.state.kind).toBe('unlocked');
+    expect(await phone.docs.save('phone-copy', doc('stale key'))).toEqual({ ok: false, reason: 'locked' });
+    expect(phone.account.state.kind).toBe('locked');
+    expect(phone.account.unlocked).toBeNull();
+    await expect(phone.account.unlock('recovery-code', laptop.recoveryCode)).rejects.toThrow();
+    await phone.account.unlock('recovery-code', replacement.recoveryCode);
+
+    // Both devices' links outlive the new key id: saves continue where each device left off.
+    expect(phone.docs.linked('phone-copy')).toEqual({ accountId: 'local-1', revision: 2 });
+    expect(await phone.docs.save('phone-copy', doc('phone again'))).toEqual({ ok: true, revision: 3 });
+    expect(laptop.docs.linked('local-1')).toEqual({ accountId: 'local-1', revision: 1 });
+    const keyId = laptop.account.unlocked!.keyId;
+    expect(await laptop.docs.save('local-1', doc('laptop'))).toEqual({ ok: false, reason: 'conflict', current: 3, keyId });
+    expect(Object.keys(JSON.parse(laptopStorage.getItem('typebridge.accountLinks.v1')!))).toEqual([oldKeyId]);
+  });
+
+  it('locks a page whose list or open no longer decrypts because another device replaced the key', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    const laptop = await device(server);
+    await laptop.docs.save('local-1', doc('first'));
+    const phone = await device(server, laptop.recoveryCode);
+    await laptop.account.replaceRecoveryCode('0000-0000-0000-0000-0000-0000-0000-0000');
+    expect(await phone.docs.list()).toEqual({ ok: false, reason: 'locked' });
+    expect(phone.account.state.kind).toBe('locked');
+    await phone.account.unlock('recovery-code', '0000-0000-0000-0000-0000-0000-0000-0000');
+    const other = await device(server, '0000-0000-0000-0000-0000-0000-0000-0000');
+    await laptop.account.replaceRecoveryCode('1111-1111-1111-1111-1111-1111-1111-1111');
+    expect(await other.docs.open('local-1')).toEqual({ ok: false, reason: 'locked' });
+    expect(other.account.state.kind).toBe('locked');
+  });
+
+  it('keeps a replacement whose answer was lost, and uses it on the next refresh', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    let lose = false;
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await server.fetch(input, init);
+      if (lose && init?.method === 'POST') {
+        lose = false;
+        throw new TypeError('Lost answer');
+      }
+      return response;
+    }) as typeof server.fetch;
+    const laptop = await device({ ...server, fetch });
+    await laptop.docs.save('local-1', doc('first'));
+    const replacement = await laptop.account.startRecoveryReplacement();
+    lose = true;
+    await expect(laptop.account.finishRecoveryReplacement(replacement)).rejects.toThrow('Lost answer');
+    // The page keeps the replacement: the same code is offered again, and a refresh adopts it.
+    expect((await laptop.account.startRecoveryReplacement()).recoveryCode).toBe(replacement.recoveryCode);
+    await laptop.account.refresh();
+    expect(laptop.account.state.kind).toBe('unlocked');
+    expect(laptop.account.unlocked!.keyId).toBe(replacement.keyId);
+    expect(await laptop.docs.open('local-1')).toMatchObject({ ok: true, content: doc('first') });
+  });
+});

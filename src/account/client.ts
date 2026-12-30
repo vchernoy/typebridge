@@ -187,6 +187,16 @@ export class AccountClient {
     await this.request('DELETE', `account/keys/${method}?version=${version}&key=${encodeURIComponent(keyId)}`);
   }
 
+  /**
+   * Replaces the account's master key `fromKeyId` with `toKeyId` (#447): `recovery` wraps the new
+   * key, `docs` holds every live document's key wrapped by it. ConflictError when the account's
+   * key is not `fromKeyId` (its `keyId` names it) or the documents changed; returns the recovery
+   * code's new version.
+   */
+  async rotate(body: { fromKeyId: string; toKeyId: string; recovery: WrappedMasterKey; docs: { id: string; revision: number; wrappedKey: Sealed }[] }): Promise<number> {
+    return (await this.request<{ version: number }>('POST', 'account/rotate', body)).version;
+  }
+
   async list(): Promise<DocList> {
     return this.request<DocList>('GET', 'account/docs');
   }

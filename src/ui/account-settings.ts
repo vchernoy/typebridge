@@ -7,8 +7,8 @@
  * has stored nothing they cannot open. The master key stays in this page's memory.
  */
 import { AccountLockedError, pageAccountOrNull, type Account, type AccountState } from '../account/account';
-import { generateRecoveryCode, WrongKeyError, type UnlockMethod } from '../account/keys';
-import { AlreadySetUpError } from '../account/session';
+import { WrongKeyError, type UnlockMethod } from '../account/keys';
+import { AlreadySetUpError, LiveSharePresentError } from '../account/session';
 import { PasskeyCancelledError, PasskeyUnsupportedError } from '../account/passkey';
 import { askConfirmChoice } from './confirm-dialog';
 import { button, el, errorLine, field } from './account-fields';
@@ -19,11 +19,12 @@ export const ACCOUNT_ABOUT_TEXT =
   'Optional. Keep encrypted copies of documents in your account to open them on your other devices. Documents are encrypted in this browser with a key only you hold; the server stores only what it cannot read. Accounts are invite-only for now.';
 const RECOVERY_TEXT =
   'This recovery code unlocks your account’s encrypted documents. Save it somewhere safe, such as a password manager. It is shown only now, and nobody, including TypeBridge, can recover your documents without it or another unlock method you add.';
+/** A new recovery code replaces the master key (#447). */
 const RECOVERY_REPLACEMENT_TEXT =
-  'The new code replaces the one used for unlocking through this server. Someone who kept the old code and a copy of your encrypted keys can still read your documents, including future saves. Replacing the code does not revoke that access.';
-/** What replacing or removing an unlock method does not do (#447): the master key stays the same. */
+  'The new code comes with a new encryption key for your account. The old code stops working, even with a copy of your encrypted keys, and so do your passkey and passphrase: add the passkey again afterwards. Your other devices must unlock again with the new code. Someone who copied your encrypted documents before now can still read those copies until each document is saved again.';
+/** What replacing or removing a passkey or passphrase does not do (#447): the master key stays the same. */
 const NOT_REVOKED_TEXT =
-  'Someone who kept the old one and a copy of your encrypted keys can still read your documents, including future saves. This does not revoke that access.';
+  'Someone who kept the old one and a copy of your encrypted keys can still read your documents, including future saves. To revoke that access, choose New recovery code… afterwards.';
 const SET_UP_TEXT = 'Encryption is set up and unlocked on this page.';
 const ALREADY_SET_UP_TEXT = 'This account is already set up. Unlock it with its recovery code.';
 const UNLOCKED_TEXT = 'Unlocked on this page until you lock it, close the page, or do not use your account for an hour.';
@@ -211,10 +212,16 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
 
   const newRecoveryCode = (opener: HTMLElement) =>
     run(opener, async () => {
-      const code = generateRecoveryCode();
-      if (!(await showRecoveryCode(code, 'New recovery code', opener, RECOVERY_REPLACEMENT_TEXT))) return 'The recovery code was not changed.';
-      await account.replaceRecoveryCode(code);
-      return 'New recovery code saved for future unlocks.';
+      // After a failed attempt this is the same code for an hour: that attempt may have stored it.
+      const replacement = await account.startRecoveryReplacement();
+      if (!(await showRecoveryCode(replacement.recoveryCode, 'New recovery code', opener, RECOVERY_REPLACEMENT_TEXT))) return 'The recovery code was not changed.';
+      try {
+        await account.finishRecoveryReplacement(replacement);
+      } catch (error) {
+        if (error instanceof LiveSharePresentError) return 'The recovery code was not changed: this account has Live Share copies, which its current key opens.';
+        throw error;
+      }
+      return 'New recovery code saved. The old code, passkey and passphrase no longer unlock this account.';
     });
 
   const remove = (opener: HTMLElement, method: UnlockMethod) =>

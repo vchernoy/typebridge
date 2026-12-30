@@ -116,6 +116,8 @@ export class MemoryStore implements Store {
 /* Minimal shapes of the Cloudflare D1 and R2 bindings this store uses. */
 export interface D1Like {
   prepare(sql: string): D1StatementLike;
+  /** Runs the statements in order as one transaction (D1's `batch`); any error rolls them all back. */
+  batch?<T = Record<string, unknown>>(statements: D1StatementLike[]): Promise<{ results: T[] }[]>;
 }
 export interface D1StatementLike {
   bind(...values: unknown[]): D1StatementLike;
