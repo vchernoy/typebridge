@@ -110,6 +110,17 @@ async function replayOtherRuns(tx: IDBTransaction, current: StoredDraft | undefi
   return documentFields(replay);
 }
 
+/**
+ * Whether a journal recovery copy already holds exactly this lost state. Those copies are stored as
+ * `recovery-<token>` with the journal's title + " (recovered)".
+ */
+async function hasJournalCopy(tx: IDBTransaction, lost: LostState): Promise<boolean> {
+  const journalCopies = IDBKeyRange.bound('recovery-', 'recovery-\uffff');
+  const copies = await request(tx.objectStore(STORE).getAll(journalCopies)) as StoredDraft[];
+  const expected = { ...lost, title: lost.title + ' (recovered)' };
+  return copies.some(copy => sameFields(documentFields(copy), expected));
+}
+
 /** Keep all four recovered fields as a new document "<title> (recovered)". */
 async function addRecoveredCopy(tx: IDBTransaction, lost: LostState, recoveryId: string, now: number): Promise<StoredDraft> {
   const copy: StoredDraft = { ...lost, id: recoveryId, title: lost.title + ' (recovered)', updatedAt: now, revision: 1, upTo: 0 };
@@ -700,7 +711,10 @@ export async function salvageChanges(
       await done;
       return undefined;
     }
-    const recovered = current && lost !== undefined ? await addRecoveredCopy(tx, lost, recoveryId, now) : undefined;
+    // The emergency journal can hold the same lost state, and Recover may already have made it a copy
+    // in another tab (#689): drop the records without a second, identical copy.
+    const recovered = current && lost !== undefined && !await hasJournalCopy(tx, lost)
+      ? await addRecoveredCopy(tx, lost, recoveryId, now) : undefined;
     const store = tx.objectStore(CHANGES);
     const records = await request(store.getAll(changesOf(documentId))) as ChangeRecord[];
     for (const record of records) {

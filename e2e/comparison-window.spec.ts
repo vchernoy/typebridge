@@ -171,6 +171,49 @@ test('a missing-document viewer can still switch to a saved document without gai
   await expectViewerReady(viewer, 'Second saved');
 });
 
+test('a missing-document viewer row press survives the list refresh that opening Documents starts (#712)', async ({ page, context }) => {
+  await page.goto('/editor.html');
+  const first = await saveDocument(page, 'First saved');
+  await documentAction(page, '#new-draft');
+  await saveDocument(page, 'Second saved');
+
+  const viewer = await context.newPage();
+  await viewer.goto(`/editor.html?mode=view&doc=${MISSING_ID}`);
+  await expect(viewer.locator('#drafts [role="option"]')).toHaveCount(2);
+  await viewer.locator('#drafts').evaluate(list => {
+    const counted = window as Window & { __listMutations?: number };
+    counted.__listMutations = 0;
+    new MutationObserver(records => { counted.__listMutations! += records.length; })
+      .observe(list, { subtree: true, childList: true, attributes: true });
+  });
+  const listMutations = () => viewer.evaluate(() => (window as Window & { __listMutations?: number }).__listMutations ?? 0);
+  // Hold the documents store from the source window, so the refresh that opening Documents
+  // starts in the viewer completes only while the row is pressed (Firefox CI timing, #712).
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const held = window as Window & { __releaseDocuments?: boolean };
+    const open = indexedDB.open('typebridge');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('documents', 'readwrite');
+      const keepBusy = (): void => { if (!held.__releaseDocuments) tx.objectStore('documents').get('').onsuccess = keepBusy; };
+      keepBusy();
+      tx.oncomplete = () => open.result.close();
+      resolve();
+    };
+  }));
+  await openDocuments(viewer);
+  const row = viewer.locator(`#drafts [role="option"][data-value="${first.id}"]`);
+  const box = (await row.boundingBox())!;
+  await viewer.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const before = await listMutations();
+  await viewer.mouse.down();
+  await page.evaluate(() => { (window as Window & { __releaseDocuments?: boolean }).__releaseDocuments = true; });
+  await expect.poll(listMutations).toBeGreaterThan(before);
+  await viewer.mouse.up();
+  await expectViewerReady(viewer, 'First saved');
+  expect(new URL(viewer.url()).searchParams.get('doc')).toBe(first.id);
+});
+
 test('choosing a document that vanished keeps its id in the address so reload stays missing', async ({ page, context }) => {
   await page.goto('/editor.html');
   const first = await saveDocument(page, 'Stays');

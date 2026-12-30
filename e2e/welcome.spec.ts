@@ -11,9 +11,17 @@ test('a first visit shows a live example that writes nothing until the visitor c
   await page.goto('/');
   await expect(dialog(page)).toBeVisible();
   await expect(page.locator('#welcome-copy')).toBeFocused();
+  // The example is TypeBridge's own, so the embed's author attribution is left out here only (#677).
+  await expect(example(page).locator('#embed-content .active-doc')).toBeVisible();
+  await expect(example(page).locator('#embed-provenance')).toBeHidden();
+  // The authored value already supplies GB; the slider must not repeat its automatic output (#765).
+  const dataUse = example(page).locator('output[data-active-value="gb"]');
+  await expect(dataUse).toHaveCount(1);
+  await expect(dataUse).toHaveText('8');
   // The example is interactive: moving data use changes the verdict.
   await expect(example(page).locator('.callout-title', { hasText: 'Unlimited is cheaper' })).toBeHidden();
-  await example(page).getByRole('slider').first().fill('20');
+  await example(page).getByRole('slider', { name: 'Data per month in GB' }).fill('20');
+  await expect(dataUse).toHaveText('20');
   await expect(example(page).locator('.callout-title', { hasText: 'Unlimited is cheaper' })).toBeVisible();
   expect(await readStoredDocs(page)).toEqual([]);
   // Escape is Start with a blank document; the choice is remembered.

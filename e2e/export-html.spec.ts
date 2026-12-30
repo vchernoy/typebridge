@@ -214,71 +214,75 @@ test('a quiz started with an older value names it in Share and in the export (#5
   });
 });
 
-test('an older cached viewer stays until its replacement has arrived (#598)', async ({ page }, testInfo) => {
-  await page.goto('/editor.html');
-  await page.evaluate(async () => {
-    await navigator.serviceWorker.ready;
-    if (!navigator.serviceWorker.controller) {
-      await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
-    }
-  });
-  await writeMarkdown(page, 'Cached viewer', source);
-  await preview(page);
-  await page.getByRole('slider', { name: 'Amount' }).fill('7');
-  await expect(page.locator('#rendered-document output[data-active-value="y"]')).toHaveText('21');
-  await page.evaluate(async older => {
-    const name = (await caches.keys()).find(key => key.startsWith('typebridge-'))!;
-    await (await caches.open(name)).put('/standalone-template.html', new Response(older, { headers: { 'content-type': 'text/html' } }));
-  }, '<html>' + DATA_SLOT + '</html>');
-  /** Cached viewers by address, and whether each takes current values. */
-  const cached = () => page.evaluate(async marker => {
-    const found: [string, boolean][] = [];
-    for (const name of await caches.keys()) {
-      const cache = await caches.open(name);
-      for (const request of await cache.keys()) if (request.url.includes('standalone-template')) {
-        found.push([request.url.slice(location.origin.length), (await (await cache.match(request))!.text()).includes(marker)]);
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  test('an older cached viewer stays until its replacement has arrived (#598)', async ({ page }, testInfo) => {
+    await page.goto('/editor.html');
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
       }
-    }
-    return found;
-  }, INPUTS_MARKER);
+    });
+    await writeMarkdown(page, 'Cached viewer', source);
+    await preview(page);
+    await page.getByRole('slider', { name: 'Amount' }).fill('7');
+    await expect(page.locator('#rendered-document output[data-active-value="y"]')).toHaveText('21');
+    await page.evaluate(async older => {
+      const name = (await caches.keys()).find(key => key.startsWith('typebridge-'))!;
+      await (await caches.open(name)).put('/standalone-template.html', new Response(older, { headers: { 'content-type': 'text/html' } }));
+    }, '<html>' + DATA_SLOT + '</html>');
+    /** Cached viewers by address, and whether each takes current values. */
+    const cached = () => page.evaluate(async marker => {
+      const found: [string, boolean][] = [];
+      for (const name of await caches.keys()) {
+        const cache = await caches.open(name);
+        for (const request of await cache.keys()) if (request.url.includes('standalone-template')) {
+          found.push([request.url.slice(location.origin.length), (await (await cache.match(request))!.text()).includes(marker)]);
+        }
+      }
+      return found;
+    }, INPUTS_MARKER);
 
-  // Offline for the replacement only: the service worker answers for the cached viewer either way.
-  await page.evaluate(() => {
-    const online = window.fetch;
-    window.fetch = (input, init) => (String(input).includes('?fresh') ? Promise.reject(new TypeError('Offline')) : online(input, init));
-    window.addEventListener('test-online', () => { window.fetch = online; }, { once: true });
+    // Offline for the replacement only: the service worker answers for the cached viewer either way.
+    await page.evaluate(() => {
+      const online = window.fetch;
+      window.fetch = (input, init) => (String(input).includes('?fresh') ? Promise.reject(new TypeError('Offline')) : online(input, init));
+      window.addEventListener('test-online', () => { window.fetch = online; }, { once: true });
+    });
+    await documentAction(page, '#export-html');
+    await exportDialog(page).getByLabel('Current values').check();
+    await exportDialog(page).getByRole('button', { name: 'Export', exact: true }).click();
+    await expect(page.locator('#status-line')).toContainText('the viewer could not be loaded. Connect to the internet');
+    expect(await cached()).toEqual([['/standalone-template.html', false]]);
+    // The author's values still export offline with it.
+    await documentAction(page, '#export-html');
+    expect(payload(await confirmExport(page, testInfo.outputPath('offline.html')))).not.toHaveProperty('inputs');
+
+    await page.evaluate(() => window.dispatchEvent(new Event('test-online')));
+    // The download can succeed while replacing the canonical cache entry fails.
+    await page.evaluate(() => {
+      const put = Cache.prototype.put;
+      Cache.prototype.put = function (request, response) {
+        if (request === '/standalone-template.html') return Promise.reject(new DOMException('Cache full', 'QuotaExceededError'));
+        return put.call(this, request, response);
+      };
+      window.addEventListener('test-cache-writable', () => { Cache.prototype.put = put; }, { once: true });
+    });
+    await documentAction(page, '#export-html');
+    await exportDialog(page).getByLabel('Current values').check();
+    expect(payload(await confirmExport(page, testInfo.outputPath('cache-write-failed.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
+    expect(await cached()).toEqual([['/standalone-template.html', false]]);
+    await documentAction(page, '#export-html');
+    expect(payload(await confirmExport(page, testInfo.outputPath('fallback.html')))).not.toHaveProperty('inputs');
+
+    await page.evaluate(() => window.dispatchEvent(new Event('test-cache-writable')));
+    await documentAction(page, '#export-html');
+    await exportDialog(page).getByLabel('Current values').check();
+    expect(payload(await confirmExport(page, testInfo.outputPath('refreshed.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
+    expect(await cached()).toEqual([['/standalone-template.html', true]]);
   });
-  await documentAction(page, '#export-html');
-  await exportDialog(page).getByLabel('Current values').check();
-  await exportDialog(page).getByRole('button', { name: 'Export', exact: true }).click();
-  await expect(page.locator('#status-line')).toContainText('the viewer could not be loaded. Connect to the internet');
-  expect(await cached()).toEqual([['/standalone-template.html', false]]);
-  // The author's values still export offline with it.
-  await documentAction(page, '#export-html');
-  expect(payload(await confirmExport(page, testInfo.outputPath('offline.html')))).not.toHaveProperty('inputs');
-
-  await page.evaluate(() => window.dispatchEvent(new Event('test-online')));
-  // The download can succeed while replacing the canonical cache entry fails.
-  await page.evaluate(() => {
-    const put = Cache.prototype.put;
-    Cache.prototype.put = function (request, response) {
-      if (request === '/standalone-template.html') return Promise.reject(new DOMException('Cache full', 'QuotaExceededError'));
-      return put.call(this, request, response);
-    };
-    window.addEventListener('test-cache-writable', () => { Cache.prototype.put = put; }, { once: true });
-  });
-  await documentAction(page, '#export-html');
-  await exportDialog(page).getByLabel('Current values').check();
-  expect(payload(await confirmExport(page, testInfo.outputPath('cache-write-failed.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
-  expect(await cached()).toEqual([['/standalone-template.html', false]]);
-  await documentAction(page, '#export-html');
-  expect(payload(await confirmExport(page, testInfo.outputPath('fallback.html')))).not.toHaveProperty('inputs');
-
-  await page.evaluate(() => window.dispatchEvent(new Event('test-cache-writable')));
-  await documentAction(page, '#export-html');
-  await exportDialog(page).getByLabel('Current values').check();
-  expect(payload(await confirmExport(page, testInfo.outputPath('refreshed.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
-  expect(await cached()).toEqual([['/standalone-template.html', true]]);
 });
 
 test('a document without inputs is exported in one step', async ({ page }) => {
@@ -290,6 +294,35 @@ test('a document without inputs is exported in one step', async ({ page }) => {
     await downloading;
     await expect(exportDialog(page)).toHaveCount(0);
   }
+});
+
+test('values entered in Preview before the first save commits can still be exported (#599)', async ({ page }, testInfo) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await page.clock.install({ time: new Date('2026-11-17T05:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-11-17T05:00:01Z'));
+  // Hold the first save: it starts 300 ms after the edit and then waits five more seconds, so
+  // Preview opens on a document with no saved row yet and the save commits while it is shown.
+  await page.evaluate(() => { (window as unknown as { __typebridgeDelayPersistMs: number }).__typebridgeDelayPersistMs = 5000; });
+  await page.locator('#draft-title').fill('Before the first save');
+  await page.locator('#editor').fill(source);
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#document-format').selectOption('markdown');
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#document-view-preview').click();
+  await page.clock.runFor(150);
+  await page.getByRole('slider', { name: 'Amount' }).fill('7');
+  await expect(page.locator('#rendered-document output[data-active-value="y"]')).toHaveText('21');
+  await expect(page.locator('#save-indicator')).not.toHaveText('Saved');
+  await page.clock.runFor(6000);
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await page.clock.resume();
+
+  await documentAction(page, '#export-html');
+  // Before #594 the values were unavailable here, so the next step waited until the test timed out.
+  await expect(exportDialog(page).getByLabel('Current values')).toBeEnabled();
+  await exportDialog(page).getByLabel('Current values').check();
+  expect(payload(await confirmExport(page, testInfo.outputPath('before-first-save.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
 });
 
 test.describe('without the viewer', () => {

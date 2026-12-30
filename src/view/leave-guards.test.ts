@@ -94,7 +94,7 @@ describe('leave-guards discard consent (#37 R2c 2d-2 / #254)', () => {
         suppressed: () => false,
         setSuppressed: () => undefined,
       },
-      recovery: { takeCurrentJournal: () => undefined },
+      recovery: { takeCurrentJournal: () => undefined, journalBeforeLeaving: () => undefined },
       discardUnsavedRecovery,
       freezeForDiscard,
       unfreezeAfterDiscard,
@@ -161,5 +161,62 @@ describe('leave-guards discard consent (#37 R2c 2d-2 / #254)', () => {
     expect(discardUnsavedRecovery).not.toHaveBeenCalled();
     guards.cancelUpdateReload();
     expect(discardUnsavedRecovery).not.toHaveBeenCalled();
+  });
+});
+
+describe('leaving the page with unsaved text journals it first (#689)', () => {
+  function leaving(options: { dirty?: boolean; suppressed?: boolean; deleting?: boolean } = {}) {
+    const listeners = new Map<string, (event: Event) => void>();
+    const self = { addEventListener: (type: string, listener: (event: Event) => void) => { listeners.set(type, listener); } } as unknown as Window;
+    Object.defineProperty(self, 'parent', { value: self, configurable: true });
+    vi.stubGlobal('window', self);
+    const state = createEditorState();
+    state.active = { id: 'doc', title: 'T', text: 'a', updatedAt: 1, revision: 1 };
+    state.deleting = !!options.deleting;
+    const order: string[] = [];
+    const field = makeField('a');
+    const deps: LeaveGuardDeps = {
+      viewMode: false,
+      field,
+      autosave: { checked: true } as HTMLInputElement,
+      mayWrite: () => true,
+      workspace: { ...makeWorkspace(), dirty: () => options.dirty !== false },
+      saver: { cancel: () => undefined },
+      persist: async () => { order.push('persist'); return { saved: false, conflict: false }; },
+      snapshot: () => ({ ...state.active, text: field.value, title: 'T', updatedAt: 1 }),
+      reloadBackup: {
+        save: () => { order.push('reload backup'); },
+        read: () => undefined,
+        remove: () => undefined,
+        suppressed: () => !!options.suppressed,
+        setSuppressed: () => undefined,
+      },
+      recovery: { takeCurrentJournal: () => undefined, journalBeforeLeaving: () => { order.push('journal'); } },
+      discardUnsavedRecovery: async () => undefined,
+      freezeForDiscard: () => undefined,
+      unfreezeAfterDiscard: () => undefined,
+    };
+    createLeaveGuards(state, deps);
+    const fire = (type: 'beforeunload' | 'pagehide') => {
+      listeners.get(type)!({ preventDefault: () => undefined } as unknown as Event);
+      return order.splice(0);
+    };
+    return { fire };
+  }
+
+  it.each(['beforeunload', 'pagehide'] as const)('%s journals before the save it starts, which may not finish', type => {
+    expect(leaving().fire(type)).toEqual(['reload backup', 'journal', 'persist']);
+  });
+
+  it.each(['beforeunload', 'pagehide'] as const)('%s writes no journal for saved text', type => {
+    expect(leaving({ dirty: false }).fire(type)).not.toContain('journal');
+  });
+
+  it.each(['beforeunload', 'pagehide'] as const)('%s writes no journal while the document is being deleted', type => {
+    expect(leaving({ deleting: true }).fire(type)).not.toContain('journal');
+  });
+
+  it.each(['beforeunload', 'pagehide'] as const)('%s writes no journal during the reload after Clear local data', type => {
+    expect(leaving({ suppressed: true }).fire(type)).toEqual([]);
   });
 });

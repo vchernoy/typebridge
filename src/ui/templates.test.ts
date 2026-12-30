@@ -17,6 +17,14 @@ describe('document templates and examples (#390, #568)', () => {
     expect(text).not.toMatch(/paste this/i);
   });
 
+  it.each([['lesson', 'r'], ['price-quote', 'discount']] as const)('%s shows its slider value only in the authored output (#765)', async (id, input) => {
+    const template = DOCUMENT_TEMPLATES.find(item => item.id === id)!;
+    const source = typeof template.text === 'string' ? template.text : await template.text();
+    const html = renderActive(source).html;
+    expect([...html.matchAll(new RegExp(`<output\\b[^>]*\\bdata-active-value="${input}"`, 'g'))]).toHaveLength(1);
+    expect(html).toContain(`data-active-input="${input}"`);
+  });
+
   it('has unique ids and titles', () => {
     expect(new Set(all.map(t => t.id)).size).toBe(all.length);
     expect(new Set(all.map(t => t.title)).size).toBe(all.length);

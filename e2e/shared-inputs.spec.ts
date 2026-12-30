@@ -106,15 +106,19 @@ test('removing an item cancels its old reader state without resurrecting it', as
   await page.locator('#reader-input-reset').click(); await ready(page);
   expect(await states(page)).toEqual([]);
 });
-test('stored values reopen offline after the normal shell and renderer caches are installed', async ({ page, context }) => {
-  await page.goto('/editor.html');
-  await expect(page.locator('#editor')).toBeEnabled();
-  await page.evaluate(() => navigator.serviceWorker.ready);
-  const url = await link(); await page.goto(url); await ready(page); await save(page, '5');
-  await context.setOffline(true);
-  await page.reload(); await ready(page, '5', '8');
-  await save(page, '6');
-  await page.reload(); await ready(page, '6', '9');
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  test('stored values reopen offline after the normal shell and renderer caches are installed', async ({ page, context }) => {
+    await page.goto('/editor.html');
+    await expect(page.locator('#editor')).toBeEnabled();
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const url = await link(); await page.goto(url); await ready(page); await save(page, '5');
+    await context.setOffline(true);
+    await page.reload(); await ready(page, '5', '8');
+    await save(page, '6');
+    await page.reload(); await ready(page, '6', '9');
+  });
 });
 
 for (const gate of ['private', 'unreadable'] as const) {

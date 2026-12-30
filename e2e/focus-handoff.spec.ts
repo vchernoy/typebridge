@@ -140,6 +140,13 @@ test('failed takeover keeps the owner private text (two-phase park)', async ({ p
   await expect(alpha.locator('html')).toHaveAttribute('data-role', 'reader', { timeout: 5_000 });
   await expect(alpha.locator('#editor')).toHaveValue('Shared handoff text keep-me');
 
+  // The reader role is applied synchronously when alpha freezes; the Web Lock is released only
+  // after its fence-release IndexedDB write (edit-access beginParkFreeze/finishParkRelease, #715).
+  // Wait for that release itself, well inside beta's 1 s acquire delay.
+  await expect.poll(() => holder.evaluate(async name => {
+    const { held = [] } = await navigator.locks.query();
+    return held.some(lock => lock.name === name);
+  }, lockName), { message: 'alpha releases the edit lock after parking', intervals: [25] }).toBe(false);
   await holder.evaluate(name => new Promise<void>((resolve, reject) => {
     void navigator.locks.request(name, { ifAvailable: true }, lock => {
       if (!lock) { reject(new Error('lock not free after park')); return; }

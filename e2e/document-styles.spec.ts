@@ -138,3 +138,17 @@ test('host Settings changes the style in every window', async ({ page }) => {
   await expect(html(page)).toHaveAttribute('data-active-style', 'sketch');
   await expect(frame.locator('html')).toHaveAttribute('data-active-style', 'sketch');
 });
+
+test('plain corners follow browser support and reset when changing styles', async ({ page }) => {
+  await page.goto('/editor.html');
+  const smooth = await page.evaluate(() => CSS.supports('corner-shape', 'superellipse(1.5)'));
+  const copy = page.locator('#copy');
+  if (smooth) await expect(copy).toHaveCSS('corner-top-left-shape', 'superellipse(1.5)');
+  await expect(copy).toHaveCSS('border-top-left-radius', smooth ? '11px' : '8px');
+  await expect(page.locator('#editor')).toHaveCSS('border-top-left-radius', smooth ? '13.5px' : '10px');
+  await expect(page.locator('section[aria-label="Editor"]')).toHaveCSS('border-top-left-radius', smooth ? '22px' : '16px');
+  await expect(page.locator('#enabled')).toHaveCSS('border-top-left-radius', '999px');
+  await page.evaluate(() => { document.documentElement.dataset.activeStyle = 'notebook'; });
+  await expect(copy).toHaveCSS('border-top-left-radius', '4px');
+  if (smooth) await expect(copy).not.toHaveCSS('corner-top-left-shape', 'superellipse(1.5)');
+});

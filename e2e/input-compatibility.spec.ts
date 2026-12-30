@@ -3,37 +3,68 @@ import { addFixtureScript } from './csp-fixture';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 
-let bundle: string | undefined;
-async function fixtureCode() {
+type Built = { code: string; workers: { fileName: string; source: string }[] };
+let bundle: Built | undefined;
+/** The fixture and the module Worker it starts, built by Vite the way the app builds them (#748). */
+async function fixture(): Promise<Built> {
   if (bundle) return bundle;
-  const built = await build({ configFile: false, build: { write: false,
-    lib: { entry: resolve('e2e/fixtures/input-compatibility.ts'), name: 'CompatibilityFixture', formats: ['iife'] },
+  const built = await build({ configFile: false, logLevel: 'warn', build: { write: false,
+    lib: { entry: resolve('e2e/fixtures/input-compatibility.ts'), formats: ['es'], fileName: 'fixture' },
     rolldownOptions: { output: { codeSplitting: false } },
   } });
-  const outputs = Array.isArray(built) ? built : [built];
-  const code = outputs.flatMap(output => 'output' in output ? output.output : []).find(output => output.type === 'chunk');
+  const outputs = (Array.isArray(built) ? built : [built]).flatMap(output => 'output' in output ? output.output : []);
+  const code = outputs.find(output => output.type === 'chunk');
   if (!code || code.type !== 'chunk') throw new Error('No fixture');
-  return bundle = code.code;
+  const workers = outputs.flatMap(output => output.type === 'asset' && /render-worker-[^/]+\.js$/.test(output.fileName)
+    ? [{ fileName: output.fileName, source: String(output.source instanceof Uint8Array ? new TextDecoder().decode(output.source) : output.source) }] : []);
+  if (workers.length !== 1) throw new Error('Expected one render Worker');
+  return bundle = { code: code.code, workers };
 }
-async function compatible(page: Page, source: string, values: unknown) {
+
+/** The reading page, with its Content-Security-Policy, so the Worker must satisfy `worker-src 'self'`. */
+async function open(page: Page) {
+  const { code, workers } = await fixture();
+  for (const worker of workers) {
+    await page.context().route(`**/${worker.fileName}`, route => route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: worker.source }));
+  }
+  const requests: string[] = [];
+  page.context().on('request', request => { requests.push(new URL(request.url()).origin); });
   await page.goto('/read.html');
-  await addFixtureScript(page, await fixtureCode());
-  return page.evaluate(({ source, values }) => {
+  await addFixtureScript(page, code, 'module');
+  // Every request, the Worker's included, stays on this site.
+  return () => requests.filter(origin => origin !== new URL(page.url()).origin);
+}
+
+type Fixture = {
+  createInputCompatibility: (options?: { deadlineMs?: number }) => {
+    check: (source: string, locale: string, value: unknown) => Promise<{ kind: string; snapshot?: unknown }>;
+    close: () => void;
+  };
+};
+
+async function compatible(page: Page, source: string, values: unknown) {
+  const external = await open(page);
+  const outcome = await page.evaluate(async ({ source, values }) => {
     const before = document.body.innerHTML;
     let opens = 0, writes = 0;
     const open = IDBFactory.prototype.open, set = Storage.prototype.setItem;
     IDBFactory.prototype.open = function (...args) { opens++; return open.apply(this, args); };
     Storage.prototype.setItem = function (...args) { writes++; return set.apply(this, args); };
     try {
-      const fixture = (window as unknown as { CompatibilityFixture: { compatibleInputSnapshot: (source: string, locale: string, value: unknown) => unknown } }).CompatibilityFixture;
-      const result = fixture.compatibleInputSnapshot(source, 'en', values);
-      return { result, opens, writes, unchanged: document.body.innerHTML === before };
+      const { createInputCompatibility } = (window as unknown as { CompatibilityFixture: Fixture }).CompatibilityFixture;
+      const compatibility = createInputCompatibility();
+      const outcome = await compatibility.check(source, 'en', values);
+      compatibility.close();
+      return { result: outcome.kind === 'ok' ? outcome.snapshot : outcome.kind, opens, writes, unchanged: document.body.innerHTML === before };
     } finally { IDBFactory.prototype.open = open; Storage.prototype.setItem = set; }
   }, { source, values });
+  expect(external()).toEqual([]);
+  return outcome;
 }
 const snapshot = (values: [string, number][]) => ({ version: 1, values });
 const source = '```calc\ninput x = 2 in 1..10\ninput seed = 3 in 0..20\ny = x + seed\n```\n\n:input[x] :value[y]\n\n$y={{y}}$';
 
+// The expectations below are those of the synchronous version: moving to the Worker changes no result.
 test('compatibility uses accepted runtime inputs including model-only values, without visible or stored changes', async ({ page }) => {
   expect(await compatible(page, source, snapshot([['x', 7], ['seed', 8], ['y', 99], ['removed', 4]]))).toEqual({ result: snapshot([['x', 7], ['seed', 8]]), opens: 0, writes: 0, unchanged: true });
 });
@@ -45,13 +76,58 @@ test('changed source skips incompatible names and values and fills current autho
 
 test('invalid envelopes and invalid source are unavailable, while no-input source has accepted empty state', async ({ page }) => {
   for (const invalid of [undefined, { version: 2, values: [] }, snapshot([['x', 4], ['x', 5]]), snapshot([['x', Infinity]])]) {
-    expect((await compatible(page, source, invalid)).result).toBeUndefined();
+    expect((await compatible(page, source, invalid)).result).toBe('invalid');
   }
-  expect((await compatible(page, '```calc\ninput x =\n```', snapshot([]))).result).toBeUndefined();
+  expect((await compatible(page, '```calc\ninput x =\n```', snapshot([]))).result).toBe('invalid');
   expect(await compatible(page, 'Plain Markdown without inputs', snapshot([['x', 7]]))).toEqual({ result: snapshot([]), opens: 0, writes: 0, unchanged: true });
 });
 
 test('all rendered controls can narrow a numeric input beyond its model range', async ({ page }) => {
   const narrowed = source.replace(':input[x]', ':input[x]{min=1 max=6} :input[x]{widget=slider min=1 max=6}');
   expect(await compatible(page, narrowed, snapshot([['x', 7], ['seed', 8]]))).toEqual({ result: snapshot([['x', 2], ['seed', 8]]), opens: 0, writes: 0, unchanged: true });
+});
+
+// A source the Markdown parser needs a while for (nested images, ActiveMD #702), with inputs.
+const heavy = (depth: number) => '```calc\ninput x = 2 in 1..10\n```\n\n:input[x]\n\n' + '!['.repeat(depth) + 'x' + '](b)'.repeat(depth);
+
+test('a slow check leaves the page responsive, and a stale check never answers (#748)', async ({ page }) => {
+  test.setTimeout(90_000);
+  const external = await open(page);
+  const result = await page.evaluate(async ({ slow, quick }) => {
+    const { createInputCompatibility } = (window as unknown as { CompatibilityFixture: Fixture }).CompatibilityFixture;
+    const compatibility = createInputCompatibility({ deadlineMs: 60_000 });
+    const values = { version: 1, values: [['x', 7]] };
+    // Count the page's own timer turns while the check runs, not milliseconds (#755): a render on
+    // this thread would hold every turn until it finished, and a slower machine only adds turns.
+    let done = false, turns = 0;
+    const spin = () => { turns++; if (!done) setTimeout(spin, 0); };
+    setTimeout(spin, 0);
+    const outcome = await compatibility.check(slow, 'en', values);
+    done = true;
+    // An older check that a newer one replaces resolves cancelled, even though it started first.
+    const older = compatibility.check(slow + '\n\nolder', 'en', { version: 1, values: [['x', 9]] });
+    const newer = compatibility.check(quick, 'en', values);
+    const ordered = [await older, await newer].map(outcome => outcome.kind === 'ok' ? outcome.snapshot : outcome.kind);
+    compatibility.close();
+    return { turns, outcome, ordered };
+  }, { slow: heavy(900), quick: heavy(1) });
+  expect(result.turns).toBeGreaterThan(10);
+  expect(result.outcome).toEqual({ kind: 'ok', snapshot: snapshot([['x', 7]]) });
+  expect(result.ordered).toEqual(['cancelled', snapshot([['x', 7]])]);
+  expect(external()).toEqual([]);
+});
+
+test('past the deadline a check is unavailable and the next one still works (#748)', async ({ page }) => {
+  test.setTimeout(60_000);
+  await open(page);
+  const result = await page.evaluate(async ({ slow }) => {
+    const { createInputCompatibility } = (window as unknown as { CompatibilityFixture: Fixture }).CompatibilityFixture;
+    const compatibility = createInputCompatibility({ deadlineMs: 200 });
+    const values = { version: 1, values: [['x', 7]] };
+    const timedOut = await compatibility.check(slow, 'en', values);
+    const next = await compatibility.check('```calc\ninput x = 2 in 1..10\n```\n\n:input[x]', 'en', values);
+    compatibility.close();
+    return [timedOut, next].map(outcome => outcome.kind === 'ok' ? outcome.snapshot : outcome.kind);
+  }, { slow: heavy(2000) });
+  expect(result).toEqual(['unavailable', snapshot([['x', 7]])]);
 });

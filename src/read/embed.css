@@ -9,3 +9,16 @@
 .embed-page {
   min-height: 0;
 }
+/* App-owned attribution above the author's content (#677). Compact: the frame's height is fixed. */
+.embed-page .embed-provenance {
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+/* A paragraph of its own, as on the reading page, so assistive technology does not run it into the title. */
+.embed-page .embed-provenance p {
+  margin: 2px 0 0;
+}
+.embed-page .embed-provenance[hidden] {
+  display: none;
+}

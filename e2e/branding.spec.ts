@@ -33,23 +33,27 @@ test('branding metadata points to the PNG assets and the canonical site', async 
   }
 });
 
-test('approved branding images are precached for offline use', async ({ page, context }) => {
-  await page.goto('/editor.html');
-  await page.evaluate(async () => {
-    const registration = await navigator.serviceWorker.ready;
-    if (!registration.active) throw new Error('Worker did not activate');
-    if (!navigator.serviceWorker.controller) await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  test('approved branding images are precached for offline use', async ({ page, context }) => {
+    await page.goto('/editor.html');
+    await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.ready;
+      if (!registration.active) throw new Error('Worker did not activate');
+      if (!navigator.serviceWorker.controller) await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+    });
+    const cached = await page.evaluate(async names => {
+      const matches = await Promise.all(names.map(name => caches.match('/' + name)));
+      return matches.map(response => !!response);
+    }, files);
+    expect(cached).toEqual(files.map(() => true));
+    await context.setOffline(true);
+    for (const file of files) {
+      expect(await page.evaluate(async url => (await fetch(url)).ok, '/' + file)).toBe(true);
+    }
+    await context.setOffline(false);
   });
-  const cached = await page.evaluate(async names => {
-    const matches = await Promise.all(names.map(name => caches.match('/' + name)));
-    return matches.map(response => !!response);
-  }, files);
-  expect(cached).toEqual(files.map(() => true));
-  await context.setOffline(true);
-  for (const file of files) {
-    expect(await page.evaluate(async url => (await fetch(url)).ok, '/' + file)).toBe(true);
-  }
-  await context.setOffline(false);
 });
 
 // Shared links get a generic preview card in social posts and chats. Crawlers read the served HTML

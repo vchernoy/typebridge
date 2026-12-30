@@ -14,7 +14,7 @@ area = pi * r ^ 2
 circumference = 2 * pi * r
 ```
 
-Radius :slider[Radius]{input=r step=0.5} **:value[r]**
+Radius :slider[Radius]{input=r output=none step=0.5} **:value[r]**
 
 $$
 A = \pi \cdot {{r}}^2 \approx {{area | fixed:2}}

@@ -94,97 +94,101 @@ async function assertStretch(root: Locator): Promise<void> {
   })).toEqual({ stretched: true });
 }
 
-for (const surface of ['reader', 'editor'] as const) {
-  test(`bundled math font stretches delimiters, loads once and works offline in ${surface}`, async ({ page, context }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    const fonts: string[] = [];
-    context.on('request', request => { if (request.resourceType() === 'font') fonts.push(request.url()); });
-    // Install the app's worker before the first renderer use so its font is cached on demand.
-    await page.goto('/editor.html');
-    await expect(page.locator('#editor')).toBeEnabled();
-    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
-    if (surface === 'reader') {
-      const encoded = await encodeSharePayload({ title: 'Stretchy math', text: source, format: 'markdown', view: 'rendered', edit: true });
-      if (!encoded.ok) throw new Error('Cannot encode fixture');
-      await page.goto('/read.html#doc=' + encoded.payload);
-    } else {
-      await page.reload();
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  for (const surface of ['reader', 'editor'] as const) {
+    test(`bundled math font stretches delimiters, loads once and works offline in ${surface}`, async ({ page, context }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const fonts: string[] = [];
+      context.on('request', request => { if (request.resourceType() === 'font') fonts.push(request.url()); });
+      // Install the app's worker before the first renderer use so its font is cached on demand.
+      await page.goto('/editor.html');
       await expect(page.locator('#editor')).toBeEnabled();
-      await page.locator('#editor').fill(source);
-      await page.locator('#doc-menu-open').click();
-      await page.locator('#document-format').selectOption('markdown');
-      await page.locator('#doc-menu-open').click();
-      await page.locator('#document-view-preview').click();
-    }
-    const root = page.locator(surface === 'reader' ? '#read-text' : '#rendered-document');
-    await assertStretch(root);
-    // Live math replaces native markup. Exercise the same mutation path with a
-    // taller nested fraction, then restore it and require the fence to shrink.
-    const original = await root.locator('math').first().evaluate(element => {
-      const fraction = element.querySelector('mfrac')!;
-      const previous = fraction.innerHTML;
-      const row = document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mrow');
-      row.append(fraction.firstElementChild!.cloneNode(true), fraction.cloneNode(true));
-      fraction.replaceChild(row, fraction.firstElementChild!);
-      return previous;
-    });
-    await assertStretch(root);
-    // assertStretch does not prove the app's correction ran: WebKit and Chromium stretch the fence to
-    // the taller fraction by themselves, while the correction waits for an animation frame. Reading the
-    // minimum before that frame records the short one, which the restored fraction then equals (#600).
-    await expect.poll(() => root.locator('math').first().evaluate(element =>
-      parseFloat(element.querySelector('mo')!.getAttribute('minsize')!) - element.querySelector('mfrac')!.getBoundingClientRect().height,
-    )).toBeGreaterThanOrEqual(0);
-    const tallMinimum = await root.locator('math').first().locator('mo').first().getAttribute('minsize');
-    await root.locator('math').first().evaluate((element, original) => { element.querySelector('mfrac')!.innerHTML = original; }, original);
-    await assertStretch(root);
-    await expect.poll(() => root.locator('math').first().locator('mo').first().getAttribute('minsize')).not.toBe(tallMinimum);
-    expect(fonts).toHaveLength(1);
-    const font = new URL(fonts[0]);
-    expect(font.origin).toBe(new URL(page.url()).origin);
-    expect(font.pathname).toMatch(/^\/assets\/FiraMath-Regular-[\w-]+\.woff2$/);
-    // Chromium on this font-free Linux setup reproduces the original defect with a text font.
-    // Keep this negative control separate from the production family and restore it immediately.
-    if (test.info().project.name === 'chromium') {
-      const math = root.locator('math').first();
-      const control = await math.evaluate(element => {
-        const old = element.getAttribute('style');
-        (element as HTMLElement).style.fontFamily = 'serif';
-        const parenthesis = Array.from(element.querySelectorAll('mo')).find(node => node.textContent === '(')!;
-        const result = parenthesis.getBoundingClientRect().height < element.querySelector('mfrac')!.getBoundingClientRect().height;
-        if (old === null) element.removeAttribute('style'); else element.setAttribute('style', old);
-        return result;
-      });
-      expect(control).toBe(true);
-      await assertStretch(root);
-    }
-    if (surface === 'reader') {
-      const encoded = await encodeSharePayload({ title: 'Second render', text: source + '\n\nSecond render', format: 'markdown', view: 'rendered', edit: true });
-      if (!encoded.ok) throw new Error('Cannot encode fixture');
-      await page.evaluate(hash => { location.hash = hash; }, 'doc=' + encoded.payload);
-      await expect(root).toContainText('Second render');
-      await assertStretch(root);
-    } else {
-      await page.locator('#document-view-edit').click();
-      await page.locator('#document-view-preview').click();
-      await assertStretch(root);
-      await expect(page.locator('#save-indicator')).toHaveText('Saved');
-    }
-    expect(fonts).toHaveLength(1);
-    // Wait for the service worker's on-demand response to be durable before cutting connectivity.
-    await expect.poll(() => page.evaluate(async url => {
-      for (const key of await caches.keys()) {
-        if (!key.startsWith('typebridge-')) continue;
-        const cache = await caches.open(key);
-        for (const request of await cache.keys()) if (request.url === url && await cache.match(request)) return true;
+      await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+      if (surface === 'reader') {
+        const encoded = await encodeSharePayload({ title: 'Stretchy math', text: source, format: 'markdown', view: 'rendered', edit: true });
+        if (!encoded.ok) throw new Error('Cannot encode fixture');
+        await page.goto('/read.html#doc=' + encoded.payload);
+      } else {
+        await page.reload();
+        await expect(page.locator('#editor')).toBeEnabled();
+        await page.locator('#editor').fill(source);
+        await page.locator('#doc-menu-open').click();
+        await page.locator('#document-format').selectOption('markdown');
+        await page.locator('#doc-menu-open').click();
+        await page.locator('#document-view-preview').click();
       }
-      return false;
-    }, fonts[0])).toBe(true);
-    await context.setOffline(true);
-    await page.reload();
-    await assertStretch(root);
-  });
-}
+      const root = page.locator(surface === 'reader' ? '#read-text' : '#rendered-document');
+      await assertStretch(root);
+      // Live math replaces native markup. Exercise the same mutation path with a
+      // taller nested fraction, then restore it and require the fence to shrink.
+      const original = await root.locator('math').first().evaluate(element => {
+        const fraction = element.querySelector('mfrac')!;
+        const previous = fraction.innerHTML;
+        const row = document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mrow');
+        row.append(fraction.firstElementChild!.cloneNode(true), fraction.cloneNode(true));
+        fraction.replaceChild(row, fraction.firstElementChild!);
+        return previous;
+      });
+      await assertStretch(root);
+      // assertStretch does not prove the app's correction ran: WebKit and Chromium stretch the fence to
+      // the taller fraction by themselves, while the correction waits for an animation frame. Reading the
+      // minimum before that frame records the short one, which the restored fraction then equals (#600).
+      await expect.poll(() => root.locator('math').first().evaluate(element =>
+        parseFloat(element.querySelector('mo')!.getAttribute('minsize')!) - element.querySelector('mfrac')!.getBoundingClientRect().height,
+      )).toBeGreaterThanOrEqual(0);
+      const tallMinimum = await root.locator('math').first().locator('mo').first().getAttribute('minsize');
+      await root.locator('math').first().evaluate((element, original) => { element.querySelector('mfrac')!.innerHTML = original; }, original);
+      await assertStretch(root);
+      await expect.poll(() => root.locator('math').first().locator('mo').first().getAttribute('minsize')).not.toBe(tallMinimum);
+      expect(fonts).toHaveLength(1);
+      const font = new URL(fonts[0]);
+      expect(font.origin).toBe(new URL(page.url()).origin);
+      expect(font.pathname).toMatch(/^\/assets\/FiraMath-Regular-[\w-]+\.woff2$/);
+      // Chromium on this font-free Linux setup reproduces the original defect with a text font.
+      // Keep this negative control separate from the production family and restore it immediately.
+      if (test.info().project.name === 'chromium') {
+        const math = root.locator('math').first();
+        const control = await math.evaluate(element => {
+          const old = element.getAttribute('style');
+          (element as HTMLElement).style.fontFamily = 'serif';
+          const parenthesis = Array.from(element.querySelectorAll('mo')).find(node => node.textContent === '(')!;
+          const result = parenthesis.getBoundingClientRect().height < element.querySelector('mfrac')!.getBoundingClientRect().height;
+          if (old === null) element.removeAttribute('style'); else element.setAttribute('style', old);
+          return result;
+        });
+        expect(control).toBe(true);
+        await assertStretch(root);
+      }
+      if (surface === 'reader') {
+        const encoded = await encodeSharePayload({ title: 'Second render', text: source + '\n\nSecond render', format: 'markdown', view: 'rendered', edit: true });
+        if (!encoded.ok) throw new Error('Cannot encode fixture');
+        await page.evaluate(hash => { location.hash = hash; }, 'doc=' + encoded.payload);
+        await expect(root).toContainText('Second render');
+        await assertStretch(root);
+      } else {
+        await page.locator('#document-view-edit').click();
+        await page.locator('#document-view-preview').click();
+        await assertStretch(root);
+        await expect(page.locator('#save-indicator')).toHaveText('Saved');
+      }
+      expect(fonts).toHaveLength(1);
+      // Wait for the service worker's on-demand response to be durable before cutting connectivity.
+      await expect.poll(() => page.evaluate(async url => {
+        for (const key of await caches.keys()) {
+          if (!key.startsWith('typebridge-')) continue;
+          const cache = await caches.open(key);
+          for (const request of await cache.keys()) if (request.url === url && await cache.match(request)) return true;
+        }
+        return false;
+      }, fonts[0])).toBe(true);
+      await context.setOffline(true);
+      await page.reload();
+      await assertStretch(root);
+    });
+  }
+});
 
 test('fraction updates measure only the changed formula once per frame', async ({ page }, testInfo) => {
   const encoded = await encodeSharePayload({ title: 'Batched fences', text: formula + '\n\n' + formula, format: 'markdown', view: 'rendered', edit: true });

@@ -149,24 +149,28 @@ test('with every window open, Edit a copy still saves and says how to open it', 
   await expect.poll(async () => (await readStoredDocs(page)).some(row => row.text === document.text)).toBe(true);
 });
 
-test('a share link opens offline once TypeBridge itself was opened (it installs offline support)', async ({ page, context }) => {
-  await page.goto('/editor.html');
-  await page.evaluate(async () => {
-    const registration = await navigator.serviceWorker.ready;
-    if (!registration.active) throw new Error('Offline worker did not activate');
-    if (!navigator.serviceWorker.controller) {
-      await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  test('a share link opens offline once TypeBridge itself was opened (it installs offline support)', async ({ page, context }) => {
+    await page.goto('/editor.html');
+    await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.ready;
+      if (!registration.active) throw new Error('Offline worker did not activate');
+      if (!navigator.serviceWorker.controller) {
+        await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+      }
+    });
+    const document = shared({ text: 'Без интернета 🙂' });
+    await context.setOffline(true);
+    try {
+      await page.goto(await linkFor(document));
+      await expect(page.locator('#read-title')).toHaveText(document.title);
+      await expect(page.locator('#read-text')).toHaveText(document.text);
+    } finally {
+      await context.setOffline(false);
     }
   });
-  const document = shared({ text: 'Без интернета 🙂' });
-  await context.setOffline(true);
-  try {
-    await page.goto(await linkFor(document));
-    await expect(page.locator('#read-title')).toHaveText(document.title);
-    await expect(page.locator('#read-text')).toHaveText(document.text);
-  } finally {
-    await context.setOffline(false);
-  }
 });
 
 test('Edit a copy leaves a restored host Focus and opens the copy in a window (#246 review)', async ({ page }) => {
@@ -247,6 +251,30 @@ test('returning to the reading page from the back-forward cache makes Edit a cop
   await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
   await expect(page.locator('#edit-copy')).toBeEnabled();
   await expect(page.locator('#read-status')).toBeEmpty();
+});
+
+// The renderer keeps supported ActiveMD text inputs, and an author can label one "Password".
+// The attribution must stay above it and in view (#677, follow-up from the #675 review).
+test('reader attribution stays above an author text input labelled Password', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto(await linkFor(shared({
+    title: 'Sign in to Example Bank', heading: false, format: 'markdown', view: 'rendered', edit: false,
+    text: '# Sign in to Example Bank\n\n```calc\ninput pw = ""\n```\n\n:edit[Password]{input=pw}',
+  })));
+  const attribution = page.getByRole('complementary', { name: 'About this shared document' });
+  const field = page.getByRole('textbox', { name: 'Password' });
+  await expect(field).toBeVisible();
+  await expect(page.locator('#read-text h1')).toHaveText('Sign in to Example Bank');
+  await expect(page.locator('#read-title')).toBeHidden();
+  // It is an ordinary text box: no password field or form reaches the page.
+  await expect(field).toHaveAttribute('type', 'text');
+  await expect(page.locator('#read-text input[type=password], #read-text form')).toHaveCount(0);
+  await expect(attribution).toBeVisible();
+  await expect(attribution).toBeInViewport();
+  await expect(attribution).toContainText('Do not enter passwords or payment details');
+  const [notice, input] = await Promise.all([attribution.boundingBox(), field.boundingBox()]);
+  expect(notice!.y + notice!.height).toBeLessThanOrEqual(input!.y);
+  expect(await attribution.evaluate(el => el.compareDocumentPosition(document.querySelector('#read-text input')!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
 });
 
 // App-owned provenance must survive sender-controlled headings and untrusted markup (#674).

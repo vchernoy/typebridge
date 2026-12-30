@@ -15,7 +15,7 @@ saving = abs(basic - unlimited)
 breakEven = included + max(unlimitedFee - basicFee, 0) / max(extraPrice, 0.01)
 ```
 
-I use :slider[Data per month in GB]{input=gb step=1} **:value[gb] GB** a month.
+I use :slider[Data per month in GB]{input=gb output=none step=1} **:value[gb] GB** a month.
 
 | | Basic | Unlimited |
 |---|---|---|

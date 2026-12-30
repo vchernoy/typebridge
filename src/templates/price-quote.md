@@ -17,7 +17,7 @@ total = subtotal - saving + taxed
 |---|---|
 | Quantity | :edit[Quantity]{input=quantity step=1} |
 | Price per item | \$:edit[Price per item]{input=unitPrice step=1} |
-| Discount | :slider[Discount percent]{input=discount step=1} **:value[discount]%** |
+| Discount | :slider[Discount percent]{input=discount output=none step=1} **:value[discount]%** |
 | Tax | :edit[Tax percent]{input=taxRate step=0.5} % |
 | Subtotal | \$:value[subtotal]{format=fixed:2} |
 | Discount | −\$:value[saving]{format=fixed:2} |
