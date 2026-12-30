@@ -56,6 +56,39 @@ function deferred() {
 }
 
 describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
+  test('rotation fences a Live Share create that was checked under the old key before upload', async () => {
+    const f = await fixture(), doc = ID(), generation = ID(), g = await f.grant(), encrypted = next();
+    const entered = deferred(), resume = deferred(), put = f.r2.put.bind(f.r2);
+    f.r2.put = async (key, value) => { if (key.startsWith('live/')) { entered.resolve(); await resume.promise; } await put(key, value); };
+    const stalled = f.request('/live/' + doc, 'POST', f.owner, { generation, original: f.original, ...g.value, ...encrypted });
+    await entered.promise;
+    const newKey = ID();
+    const rotation = await f.request('/account/rotate', 'POST', f.owner, {
+      fromKeyId: KEY_ID, toKeyId: newKey, recovery: { ...wrap(), method: 'recovery-code' },
+      docs: [{ id: f.original.id, revision: f.original.revision, wrappedKey: wrap() }],
+    });
+    resume.resolve();
+    expect(rotation.status).toBe(200);
+    expect((await stalled).status).toBe(409);
+    expect(f.liveObjects()).toBe(0);
+    expect(await f.request('/live/' + doc, 'GET', f.owner)).toMatchObject({ status: 404 });
+    const original = await f.request('/account/docs/' + f.original.id, 'GET', f.owner);
+    const retry = await f.request('/live/' + doc, 'POST', f.owner, { generation, original: { ...f.original, fingerprint: original.body.fingerprint },
+      ...g.value, keyId: newKey, wrappedKey: wrap(), ...next() });
+    expect(retry.status).toBe(201);
+    expect(f.liveObjects()).toBe(1);
+  });
+
+  test('rotation fails if the live copy commits first', async () => {
+    const f = await fixture(), a = await f.create();
+    const rotated = await f.request('/account/rotate', 'POST', f.owner, {
+      fromKeyId: KEY_ID, toKeyId: ID(), recovery: { ...wrap(), method: 'recovery-code' },
+      docs: [{ id: f.original.id, revision: f.original.revision, wrappedKey: wrap() }],
+    });
+    expect(rotated).toMatchObject({ status: 409, body: { error: 'live_share_present' } });
+    expect((await f.request(a.path, 'GET', f.owner)).status).toBe(200);
+  });
+
   test('cross-origin API permits only the deployed site Origin, never credentials', async () => {
     const f = await fixture(), a = await f.create();
     const target = TEST_API + a.path;

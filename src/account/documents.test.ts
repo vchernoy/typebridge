@@ -297,6 +297,64 @@ describe('account documents (#435)', () => {
 });
 
 describe('replacing the master key (#447)', () => {
+  it('keeps the account unlocked after a transient network failure in list and open', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    let offline = false;
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (offline) throw new TypeError('Offline');
+      return server.fetch(input, init);
+    }) as typeof server.fetch;
+    const laptop = await device({ ...server, fetch });
+    await laptop.docs.save('local-1', doc('first'));
+    offline = true;
+    expect(await laptop.docs.list()).toEqual({ ok: false, reason: 'failed' });
+    expect(laptop.account.state.kind).toBe('unlocked');
+    expect(await laptop.docs.open('local-1')).toEqual({ ok: false, reason: 'failed' });
+    expect(laptop.account.state.kind).toBe('unlocked');
+    offline = false;
+    expect(await laptop.docs.open('local-1')).toMatchObject({ ok: true, content: doc('first') });
+  });
+
+  it('locks and discards the pending replacement if another device rotated first', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    const laptop = await device(server);
+    const phone = await device(server, laptop.recoveryCode);
+    await laptop.docs.save('local-1', doc('first'));
+    const lost = await laptop.account.startRecoveryReplacement();
+    const won = await phone.account.startRecoveryReplacement();
+    await phone.account.finishRecoveryReplacement(won);
+    await expect(laptop.account.finishRecoveryReplacement(lost)).rejects.toMatchObject({ keyId: won.keyId });
+    expect(laptop.account.state.kind).toBe('locked');
+    expect(laptop.account.unlocked).toBeNull();
+    await laptop.account.unlock('recovery-code', won.recoveryCode);
+    const next = await laptop.account.startRecoveryReplacement();
+    expect(next.fromKeyId).toBe(won.keyId);
+    expect(next.keyId).not.toBe(lost.keyId);
+  });
+
+  it('locks a revoked key even when the conflict refresh cannot reach the server', async () => {
+    const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
+    let failRefresh = false, reads = 0;
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (failRefresh && ++reads > 1) throw new TypeError('Offline after conflict');
+      return server.fetch(input, init);
+    }) as typeof server.fetch;
+    const laptop = await device({ ...server, fetch });
+    const phone = await device(server, laptop.recoveryCode);
+    const lost = await laptop.account.startRecoveryReplacement();
+    const won = await phone.account.startRecoveryReplacement();
+    await phone.account.finishRecoveryReplacement(won);
+    failRefresh = true;
+    await expect(laptop.account.finishRecoveryReplacement(lost)).rejects.toMatchObject({ keyId: won.keyId });
+    expect(reads).toBe(2);
+    expect(laptop.account.state.kind).toBe('locked');
+    expect(laptop.account.unlocked).toBeNull();
+    failRefresh = false;
+    await laptop.account.unlock('recovery-code', won.recoveryCode);
+    expect(laptop.account.state.kind).toBe('unlocked');
+    expect(laptop.account.unlocked!.keyId).toBe(won.keyId);
+  });
+
   it('locks other pages that still hold the old key, and keeps every device\'s links', async () => {
     const server = accountTestServer({ now: NOW, env: { ACCOUNT_QUOTA_BYTES: '20000' } });
     const laptopStorage = memoryStorage();

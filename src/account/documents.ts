@@ -17,6 +17,7 @@
  */
 import type { Account } from './account';
 import { AccountError, ConflictError } from './client';
+import { WrongKeyError } from './keys';
 import { readRecords, writeRecords, type RecordStorage } from './device-records';
 import { newestSeen, seenRevisions, staleAt, type Marks, type Stale } from './seen';
 import { keyLineage } from './key-lineage';
@@ -281,7 +282,7 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         });
         return { ok: true, keyId: unlocked.keyId, ...listed, docs };
       } catch (error) {
-        if (!(error instanceof AccountError) && (await keyReplaced(unlocked))) return { ok: false, reason: 'locked' };
+        if (error instanceof WrongKeyError && (await keyReplaced(unlocked))) return { ok: false, reason: 'locked' };
         return { ok: false, reason: requestProblem(error) };
       }
     },
@@ -290,9 +291,14 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
       const unlocked = account.use();
       if (!unlocked) return { ok: false, reason: 'locked' };
       const marks = seen.marks(unlocked.keyId);
+      let read;
       try {
-        const read = await account.client.get(accountId);
-        if (!read) return { ok: false, reason: 'missing' };
+        read = await account.client.get(accountId);
+      } catch (error) {
+        return { ok: false, reason: requestProblem(error) };
+      }
+      if (!read) return { ok: false, reason: 'missing' };
+      try {
         const stored = await decryptStoredDocument<unknown>(unlocked, accountId, read);
         learn(unlocked.keyId, accountId, stored.revision, read.fingerprint);
         if (typeof stored.title !== 'string' || !isContent(stored.content)) return { ok: false, reason: 'unreadable' };
@@ -303,7 +309,7 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         if (error instanceof AccountError) return { ok: false, reason: requestProblem(error) };
         // Opening failed in the browser: a key or envelope that does not decrypt, perhaps
         // because another device replaced the master key.
-        return (await keyReplaced(unlocked)) ? { ok: false, reason: 'locked' } : { ok: false, reason: 'unreadable' };
+        return error instanceof WrongKeyError && (await keyReplaced(unlocked)) ? { ok: false, reason: 'locked' } : { ok: false, reason: 'unreadable' };
       }
     },
 

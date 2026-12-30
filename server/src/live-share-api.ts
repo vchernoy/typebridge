@@ -210,7 +210,7 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
       if (!prior || !matches(prior, expectedSource) || prior.original_id !== source.originalId || prior.token_hash !== null ||
           prior.role !== null || prior.original_deleted !== 0 || prior.wrapped_key === newGrant.wrappedKey) return fail(409, 'cannot_continue');
       if (await ctx.store.ownerCount(owner) >= LIVE_MAX_DOCUMENTS) return fail(409, 'owner_limit');
-      const row = await ctx.store.continueFromCap(doc, owner, body.generation, { ...expectedSource, id: source.id,
+      const row = await ctx.store.continueFromCap(doc, owner, keyId, body.generation, { ...expectedSource, id: source.id,
         originalId: source.originalId, objectKey: prior.object_key }, next, newGrant, ctx.now);
       return row ? replyHead(201, row) : await ctx.store.ownerCount(owner) >= LIVE_MAX_DOCUMENTS ? fail(409, 'owner_limit') : fail(409, 'cannot_continue');
     }
@@ -221,11 +221,11 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
           typeof original.fingerprint !== 'string' || !TOKEN_HASH.test(original.fingerprint)) return fail(400, 'bad_original');
       const objectKey = await ctx.originalFence(original.id, original.revision, original.fingerprint);
       if (!objectKey) return fail(409, 'cannot_create');
-      const row = await ctx.store.create(doc, owner, body.generation, { id: original.id, revision: original.revision, objectKey }, next, newGrant, ctx.now);
+      const row = await ctx.store.create(doc, owner, keyId, body.generation, { id: original.id, revision: original.revision, objectKey }, next, newGrant, ctx.now);
       return row ? replyHead(201, row) : fail(409, 'cannot_create');
     }
     if (reissuing && owner !== null && expected) {
-      const row = await ctx.store.reissue(doc, owner, expected, next, newGrant, ctx.now);
+      const row = await ctx.store.reissue(doc, owner, keyId, expected, next, newGrant, ctx.now);
       return row ? replyHead(200, row) : conflict();
     }
     return fail(400, 'bad_generation');

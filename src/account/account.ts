@@ -6,7 +6,7 @@
  * hour without account use (#448).
  */
 import { unlockStamp } from './unlock-identity';
-import { ACCOUNT_API, AccountClient, AccountError } from './client';
+import { ACCOUNT_API, AccountClient, AccountError, ConflictError } from './client';
 import { createSignIn, type SignInProvider } from './sign-in';
 import { browserPasskeys, type PasskeyProvider } from './passkey';
 import type { UnlockMethod } from './keys';
@@ -331,7 +331,24 @@ export class Account {
   async finishRecoveryReplacement(rotation: PendingRotation): Promise<void> {
     const key = this.need();
     this.setPending(null, rotation);
-    const replaced = await commitRotation(this.client, key, rotation);
+    let replaced;
+    try {
+      replaced = await commitRotation(this.client, key, rotation);
+    } catch (error) {
+      // A different winner means this attempt cannot be retried. Do not
+      // discard a newer session's state or an attempt whose answer was lost.
+      if (error instanceof ConflictError && error.keyId && error.keyId !== key.keyId && this.key === key && this.rotation === rotation) {
+        this.setPending(null);
+        const guard = () => this.key === key;
+        try {
+          await this.refresh(guard);
+        } catch {
+          // The conflict already proves this key is no longer current.
+        }
+        if (guard()) this.lock(); // Fail closed even if the refresh was stale or unavailable.
+      }
+      throw error;
+    }
     // Not if the page locked or switched accounts meanwhile.
     if (this.key === key) this.keep(replaced);
     this.setPending(null);

@@ -174,7 +174,7 @@ export class LiveShareStore {
     return { row: again, bytes };
   }
 
-  async create(id: string, owner: string, generation: string, original: { id: string; revision: number; objectKey: string }, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
+  async create(id: string, owner: string, keyId: string, generation: string, original: { id: string; revision: number; objectKey: string }, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
     const object = await this.upload(id, owner, revision.content, now());
     const at = now();
     const won = await this.db
@@ -182,9 +182,10 @@ export class LiveShareStore {
         SELECT ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?
         WHERE ${liveIncarnationCurrent} AND (SELECT COUNT(*) FROM live_share_docs WHERE owner_id = ?) < ? AND ${tokenFree} AND ${claimFree} AND ? > ?
         AND EXISTS (SELECT 1 FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ? AND object_key = ?)
+        AND EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id = ?)
         ON CONFLICT(id) DO NOTHING RETURNING *`)
       .bind(id, this.incarnation, owner, original.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at, at,
-        this.incarnation, owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, this.incarnation, grant.expiresAt, at, owner, original.id, original.revision, original.objectKey)
+        this.incarnation, owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, this.incarnation, grant.expiresAt, at, owner, original.id, original.revision, original.objectKey, owner, keyId)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }
@@ -197,7 +198,7 @@ export class LiveShareStore {
   /** One explicit new copy from the exact revoked cap head. Neither the old
    * content/history nor the private original is written. Unique lineage and
    * account slots are checked atomically with the accepted upload claim. */
-  async continueFromCap(id: string, owner: string, generation: string, source: LiveContinuationSource, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
+  async continueFromCap(id: string, owner: string, keyId: string, generation: string, source: LiveContinuationSource, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
     const object = await this.upload(id, owner, revision.content, now()), at = now();
     const won = await this.db.prepare(`INSERT INTO live_share_docs (id, incarnation, owner_id, original_id, continued_from, generation, revision, commit_id, epoch,
         token_hash, role, expires_at, wrapped_key, object_key, size, updated_at, saved_at)
@@ -206,11 +207,12 @@ export class LiveShareStore {
       AND EXISTS (SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ? AND incarnation = ? AND ${baseSql}
         AND revision = ? AND original_deleted = 0 AND token_hash IS NULL AND role IS NULL AND object_key = ? AND wrapped_key <> ?)
       AND EXISTS (SELECT 1 FROM account_docs WHERE owner_id = ? AND id = ?)
+      AND EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id = ?)
       ON CONFLICT DO NOTHING RETURNING *`)
       .bind(id, this.incarnation, owner, source.originalId, source.id, generation, revision.commitId, grant.tokenHash, grant.role, grant.expiresAt,
         grant.wrappedKey, object, revision.content.byteLength, at, at,
         this.incarnation, owner, LIVE_MAX_DOCUMENTS, grant.tokenHash, object, this.incarnation, grant.expiresAt, at,
-        source.id, owner, source.originalId, this.incarnation, ...baseParams(source), LIVE_MAX_REVISION, source.objectKey, grant.wrappedKey, owner, source.originalId)
+        source.id, owner, source.originalId, this.incarnation, ...baseParams(source), LIVE_MAX_REVISION, source.objectKey, grant.wrappedKey, owner, source.originalId, owner, keyId)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }
@@ -243,7 +245,7 @@ export class LiveShareStore {
       .bind(now, id, owner, scope.originalId, ...this.scopeParams, scope.generation, scope.epoch).first<LiveRow>();
   }
 
-  async reissue(id: string, owner: string, base: LiveBase, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
+  async reissue(id: string, owner: string, keyId: string, base: LiveBase, revision: LiveRevision, grant: LiveGrant, now: () => number): Promise<LiveRow | null> {
     const object = await this.upload(id, owner, revision.content, now());
     const at = now();
     // Reissue advances epoch AND revision even when the logical document did not change. The
@@ -251,9 +253,10 @@ export class LiveShareStore {
     const won = await this.db.prepare(`UPDATE live_share_docs SET revision = revision + 1, commit_id = ?, epoch = epoch + 1,
         token_hash = ?, role = ?, expires_at = ?, wrapped_key = ?, object_key = ?, size = ?, updated_at = ?, saved_at = ?
       WHERE id = ? AND owner_id = ? AND ${incarnationScope} AND ${baseSql} AND original_deleted = 0 AND (role IS NULL OR expires_at <= ?)
-        AND revision < ? AND ${revisionFree} AND ${tokenFree} AND wrapped_key <> ? AND ${claimFree} AND ? > ? AND ${historyRoom} RETURNING *`)
+        AND revision < ? AND ${revisionFree} AND ${tokenFree} AND wrapped_key <> ? AND ${claimFree} AND ? > ? AND ${historyRoom}
+        AND EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id = ?) RETURNING *`)
       .bind(revision.commitId, grant.tokenHash, grant.role, grant.expiresAt, grant.wrappedKey, object, revision.content.byteLength, at, at,
-        id, owner, ...this.scopeParams, ...baseParams(base), at, LIVE_MAX_REVISION, revision.commitId, grant.tokenHash, grant.wrappedKey, object, this.incarnation, grant.expiresAt, at, historyClaimLimit)
+        id, owner, ...this.scopeParams, ...baseParams(base), at, LIVE_MAX_REVISION, revision.commitId, grant.tokenHash, grant.wrappedKey, object, this.incarnation, grant.expiresAt, at, historyClaimLimit, owner, keyId)
       .first<LiveRow>();
     return this.finish(object, won, at);
   }
