@@ -6,14 +6,20 @@
  *   PUT    /api/v1/account/keys/<method>   {wrapped} → 204
  *   DELETE /api/v1/account/keys/<method>?version=<v>&key=<keyId> → 204; 409 last_key, wrong_key
  *   GET    /api/v1/account/docs                    → 200 {docs, usedBytes, quotaBytes}
- *   GET    /api/v1/account/docs/<id>               → 200 {id, revision, wrappedKey, sealedTitle, content}
- *   PUT    /api/v1/account/docs/<id>?base=<rev>&key=<keyId>[&keepDeleted=1]  {wrappedKey, sealedTitle, content}
+ *   GET    /api/v1/account/docs/<id>               → 200 {id, revision, updatedAt, fingerprint, wrappedKey, sealedTitle, content}
+ *   PUT    /api/v1/account/docs/<id>?base=<rev>&key=<keyId>[&keepDeleted=1][&fence=<fingerprint>|new]  {wrappedKey, sealedTitle, content}
  *                                                  → 200 {revision}; 409 {error: conflict, revision};
  *                                                    413 quota_exceeded; 403 document_limit (not when saving a live document)
  *   DELETE /api/v1/account/docs/<id>?revision=<rev>&key=<keyId> → 204; 409 {error: conflict, revision}
  *
  * A write at the revision a document was deleted at creates it again, unless it says
  * `keepDeleted=1`: then it is a conflict like any other write to a deleted document.
+ *
+ * `fingerprint` (in GET) names one exact stored revision. A write with `fence=<fingerprint>`
+ * replaces only that stored revision, so a save from a revision whose history was discarded by a
+ * database restore is a conflict even after the revision number caught up again (#662).
+ * `fence=new` asks the same for a write that has no stored revision to name (a new document, or
+ * one created again). With either, 200 and 409 also carry the `fingerprint` now stored.
  *
  * Any route answers 429 {error: rate_limited} to a user who sends too many requests (api.ts).
  *
@@ -98,6 +104,8 @@ async function readJson(ctx: AccountContext, max: number): Promise<Record<string
 /** The browser's random id for the user's master key. */
 const KEY_ID = /^[A-Za-z0-9_-]{16,64}$/;
 
+const FINGERPRINT = /^[a-f0-9]{64}$/;
+
 const revisionParam = (raw: string | null) => (raw !== null && /^(0|[1-9][0-9]{0,8})$/.test(raw) ? Number(raw) : undefined);
 
 export async function handleAccount(ctx: AccountContext, method: string, path: string[], url: URL): Promise<Response> {
@@ -161,7 +169,7 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
         id: doc.id,
         revision: doc.revision,
         updatedAt: doc.updatedAt,
-        ...(ctx.liveShare ? { fingerprint } : {}),
+        fingerprint,
         wrappedKey: JSON.parse(doc.wrappedKey) as unknown,
         sealedTitle: JSON.parse(doc.sealedTitle) as unknown,
         content: JSON.parse(new TextDecoder().decode(content)) as unknown,
@@ -176,6 +184,8 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
     if (method === 'PUT') {
       const base = revisionParam(url.searchParams.get('base'));
       if (base === undefined) return ctx.reply(400, { error: 'bad_revision' });
+      const fenceParam = url.searchParams.get('fence');
+      if (fenceParam !== null && !(fenceParam === 'new' || (FINGERPRINT.test(fenceParam) && base > 0))) return ctx.reply(400, { error: 'bad_fence' });
       const body = await readJson(ctx, ctx.config.maxDocBytes);
       if (body === 'too-large') return ctx.reply(413, { error: 'too_large' });
       const wrappedKey = body && envelope(body.wrappedKey, WRAPPED_MAX);
@@ -201,7 +211,18 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
         if (!objectKey) return ctx.reply(409, { error: 'conflict' });
         liveGuard = { incarnation: ctx.liveShare.incarnation, id: g.id, generation: g.generation, revision: g.revision, commitId: g.commitId, epoch: g.epoch, grantPresent: g.grantPresent, objectKey, keyId: url.searchParams.get('key')! };
       }
-      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits, url.searchParams.get('keepDeleted') === '1', liveGuard);
+      if (liveGuard && fenceParam !== null) return ctx.reply(400, { error: 'bad_fence' });
+      let fence: string | undefined;
+      if (fenceParam !== null && fenceParam !== 'new') {
+        // A revision that is not stored any more (replaced, deleted or restored away) is a conflict.
+        fence = (await store.resolveFence(userId, item, base, fenceParam)) ?? undefined;
+        if (fence === undefined) {
+          const state = await store.docState(userId, item);
+          return ctx.reply(409, { error: 'conflict', revision: state.revision, ...(state.fingerprint ? { fingerprint: state.fingerprint } : {}), ...(state.deletedRevision ? { deletedRevision: state.deletedRevision } : {}) });
+        }
+      }
+      const result = await store.put(userId, item, base, { wrappedKey, sealedTitle }, bytes, ctx.now(), limits, url.searchParams.get('keepDeleted') === '1', liveGuard, fence);
+      const told = fenceParam !== null && result.fingerprint ? { fingerprint: result.fingerprint } : {};
       // Nothing was saved: the upload outlived its claim (over an hour) and was cleaned up, or a
       // limit refused it and another request has made room since.
       if (!result.ok && result.tryAgain) return ctx.reply(503, { error: 'try_again' });
@@ -209,7 +230,7 @@ export async function handleAccount(ctx: AccountContext, method: string, path: s
       // Here deleting a document would not make room; `deletedIncluded` lets a client say so.
       if (!result.ok && result.documentLimit) return ctx.reply(403, { error: 'document_limit', documentLimit: ctx.config.maxDocuments * TOTAL_DOCUMENTS_FACTOR, deletedIncluded: true });
       if (!result.ok && result.quotaExceeded) return ctx.reply(413, { error: 'quota_exceeded', usedBytes: result.usedBytes, quotaBytes: ctx.config.quotaBytes });
-      return result.ok ? ctx.reply(200, { revision: result.revision }) : ctx.reply(409, { error: 'conflict', revision: result.revision, ...(result.deletedRevision ? { deletedRevision: result.deletedRevision } : {}) });
+      return result.ok ? ctx.reply(200, { revision: result.revision, ...told }) : ctx.reply(409, { error: 'conflict', revision: result.revision, ...told, ...(result.deletedRevision ? { deletedRevision: result.deletedRevision } : {}) });
     }
     if (method === 'DELETE') {
       const revision = revisionParam(url.searchParams.get('revision'));

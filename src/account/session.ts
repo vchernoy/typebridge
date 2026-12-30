@@ -179,18 +179,42 @@ export async function removeUnlockMethod(client: AccountClient, method: UnlockMe
  */
 export async function saveDocument(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument, keepDeleted = false, liveSaveBack?: LiveAccountGuard, guard?: AccountDispatchGuard): Promise<number> {
   const seal = async (from: number) => {
-    const documentKey = await generateKey();
-    await client.put(id, from, unlocked.keyId, {
-      wrappedKey: await wrapDocumentKey(unlocked.masterKey, documentKey, id),
-      sealedTitle: await sealDocument(documentKey, id, from + 1, 'title', document.title),
-      content: await sealDocument(documentKey, id, from + 1, 'content', document.content),
-    }, keepDeleted, liveSaveBack, guard);
+    await client.put(id, from, unlocked.keyId, await sealForAccount(unlocked, id, from, document), keepDeleted, liveSaveBack, guard);
     return from + 1; // What was sealed, whatever number the server answers (#446).
   };
   try {
     return await seal(base);
   } catch (error) {
     if (!keepDeleted && base === 0 && error instanceof ConflictError && error.current === null && error.deletedRevision !== undefined) return seal(error.deletedRevision);
+    throw error;
+  }
+}
+
+/** A fresh document key, wrapped by the master key, and the document sealed for revision `from + 1`. */
+async function sealForAccount(unlocked: Unlocked, id: string, from: number, document: AccountDocument) {
+  const documentKey = await generateKey();
+  return {
+    wrappedKey: await wrapDocumentKey(unlocked.masterKey, documentKey, id),
+    sealedTitle: await sealDocument(documentKey, id, from + 1, 'title', document.title),
+    content: await sealDocument(documentKey, id, from + 1, 'content', document.content),
+  };
+}
+
+/**
+ * Like saveDocument, but the write replaces only the stored revision whose fingerprint is
+ * `fence` (null: any revision `base`), so a save from a history that a database restore
+ * discarded is a ConflictError even when the revision number has caught up (#662). Returns the
+ * revision sealed and the fingerprint the server gave it, if it gave one.
+ */
+export async function saveDocumentFenced(client: AccountClient, unlocked: Unlocked, id: string, base: number, document: AccountDocument, keepDeleted: boolean, fence: string | null): Promise<{ revision: number; fingerprint?: string }> {
+  const seal = async (from: number, fenced: string | null) => {
+    const { fingerprint } = await client.putFenced(id, from, unlocked.keyId, await sealForAccount(unlocked, id, from, document), keepDeleted, fenced);
+    return { revision: from + 1, ...(fingerprint ? { fingerprint } : {}) }; // What was sealed (#446).
+  };
+  try {
+    return await seal(base, fence);
+  } catch (error) {
+    if (!keepDeleted && base === 0 && error instanceof ConflictError && error.current === null && error.deletedRevision !== undefined) return seal(error.deletedRevision, null);
     throw error;
   }
 }

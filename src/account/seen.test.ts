@@ -390,3 +390,41 @@ it('ignores damaged unrelated link entries while retiring valid newer links (#66
   expect(await docs.save('restored-copy', doc('new two'))).toEqual({ ok: true, revision: 2 });
   expect(await docs.save('original', doc('old two'))).toMatchObject({ ok: false, reason: 'conflict', current: 2 });
 });
+
+it('refuses a save from another device whose revision a restore discarded, after the counter caught up (#662)', async () => {
+  const server = accountTestServer({ now: NOW });
+  const laptopStorage = memoryStorage();
+  const laptop = await device(server, undefined, laptopStorage);
+  expect(await laptop.docs.save('original', doc('revision one'))).toEqual({ ok: true, revision: 1 });
+  const restore = server.backUp();
+  await laptop.docs.save('original', doc('revision two'));
+  expect(await laptop.docs.save('original', doc('revision three'))).toEqual({ ok: true, revision: 3 });
+  // The link names the exact stored revision, not only its number.
+  expect(JSON.parse(laptopStorage.getItem('typebridge.accountLinks.v1')!)[laptop.keyId].original).toEqual({ accountId: 'original', revision: 3, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  restore();
+
+  // A phone, which never saw revisions 2 and 3, opens the restored revision 1 and saves twice.
+  const phone = await device(server, laptop.recoveryCode);
+  expect(await phone.docs.open('original')).toMatchObject({ ok: true, revision: 1, content: doc('revision one') });
+  phone.docs.link('phone-copy', 'original', 1, phone.keyId);
+  await phone.docs.save('phone-copy', doc('phone two'));
+  expect(await phone.docs.save('phone-copy', doc('phone three'))).toEqual({ ok: true, revision: 3 });
+
+  // The laptop's revision 3 is of the discarded history: it asks instead of overwriting.
+  expect(await laptop.docs.save('original', doc('laptop four'))).toEqual({ ok: false, reason: 'conflict', current: 3, keyId: laptop.keyId });
+  expect(await phone.docs.open('original')).toMatchObject({ ok: true, revision: 3, content: doc('phone three') });
+  // Replacing on purpose writes on top of the revision the conflict named.
+  expect(await laptop.docs.save('original', doc('laptop four'), { revision: 3, keyId: laptop.keyId, replace: true })).toEqual({ ok: true, revision: 4 });
+  // And now the phone's revision 3 is the one that is out of date.
+  expect(await phone.docs.save('phone-copy', doc('phone four'))).toMatchObject({ ok: false, reason: 'conflict', current: 4 });
+});
+
+it('saves links made before fingerprints as before, and fences them from the next save on (#662)', async () => {
+  const server = accountTestServer({ now: NOW });
+  const storage = memoryStorage();
+  const { docs, keyId } = await device(server, undefined, storage);
+  await docs.save('original', doc('one'));
+  storage.items.set('typebridge.accountLinks.v1', JSON.stringify({ [keyId]: { original: { accountId: 'original', revision: 1 } } }));
+  expect(await docs.save('original', doc('two'))).toEqual({ ok: true, revision: 2 });
+  expect(JSON.parse(storage.getItem('typebridge.accountLinks.v1')!)[keyId].original.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+});

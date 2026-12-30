@@ -28,7 +28,8 @@ export interface KeyRow {
 /** On a conflict: the method's current version (null if absent) and the account's key id. */
 export type KeyResult = { ok: true; version: number } | { ok: false; version: number | null; keyId: string | null };
 
-export type PutResult = { ok: true; revision: number } | { ok: false; revision: number | null; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; documentLimit?: 'live' | 'total'; tryAgain?: true };
+/** `fingerprint` names the exact stored revision (see `fingerprint()`): the written one, or on a refusal the current one. */
+export type PutResult = { ok: true; revision: number; fingerprint: string } | { ok: false; revision: number | null; fingerprint?: string; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; documentLimit?: 'live' | 'total'; tryAgain?: true };
 
 /** What a user may store; null means unlimited (the owner plan). */
 export interface AccountLimits {
@@ -62,7 +63,11 @@ const toDoc = (row: DocRow): AccountDoc => ({
   updatedAt: row.updated_at,
 });
 
-/** Opaque fingerprint of the immutable R2 object identity; never disclose its path. */
+/**
+ * Opaque fingerprint of the immutable R2 object identity; never disclose its path. Every write
+ * gets a fresh random object key, so the fingerprint names one exact stored revision: after a
+ * database restore, a revision number written again has a different fingerprint (#662).
+ */
 async function fingerprint(objectKey: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(objectKey)));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -179,9 +184,13 @@ export class AccountStore {
    * deleted one is created again from the revision it was deleted at (a conflict names it).
    * With `keepDeleted` a deleted one stays deleted and the write is a conflict, so a browser can
    * tell an ordinary save from one that means to bring the document back (#616).
+   * With `fence` (an object key from `resolveFence`) only that exact stored revision is replaced,
+   * so a write from a revision whose history a restore discarded is a conflict even when the
+   * revision number has caught up again (#662).
    */
-  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits, keepDeleted = false, liveGuard?: LiveSaveBackGuard): Promise<PutResult> {
+  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits, keepDeleted = false, liveGuard?: LiveSaveBackGuard, fence?: string): Promise<PutResult> {
     if (liveGuard && (base < 1 || !keepDeleted || !validLiveIncarnation(liveGuard.incarnation))) return { ok: false, revision: null };
+    if (fence !== undefined && (base < 1 || liveGuard)) return { ok: false, revision: null };
     const guard = liveGuard ? ` AND object_key = ? AND EXISTS (
       SELECT 1 FROM live_share_docs WHERE id = ? AND owner_id = ? AND original_id = ? AND incarnation = ? AND ${liveIncarnationCurrent}
       AND original_deleted = 0 AND generation = ? AND revision = ? AND commit_id = ? AND epoch = ? AND (token_hash IS NOT NULL) = ?
@@ -203,8 +212,8 @@ export class AccountStore {
       base === 0
         ? null
         : await this.db
-            .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ? AND ${quota}${guard} RETURNING revision`)
-            .bind(revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...quotaValues, ...guardParams)
+            .prepare(`UPDATE account_docs SET revision = ?, size = ?, wrapped_key = ?, sealed_title = ?, object_key = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND revision = ?${fence === undefined ? '' : ' AND object_key = ?'} AND ${quota}${guard} RETURNING revision`)
+            .bind(revision, size, meta.wrappedKey, meta.sealedTitle, objectKey, now, userId, id, base, ...(fence === undefined ? [] : [fence]), ...quotaValues, ...guardParams)
             .first<{ revision: number }>();
     // The insert adds a live document. A deleted id gives up its deletion record for it, so only an
     // id never stored before adds to the total.
@@ -212,8 +221,8 @@ export class AccountStore {
     const live = '(SELECT COUNT(*) FROM account_docs WHERE owner_id = ?)';
     const hasRoom = `(? IS NULL OR (${live} < ? AND (EXISTS (SELECT 1 FROM account_tombstones WHERE owner_id = ? AND id = ?) OR ${live} + (SELECT COUNT(*) FROM account_tombstones WHERE owner_id = ?) < ?)))`;
     const roomValues = [maxDocuments, userId, maxDocuments, userId, id, userId, userId, maxTotal];
-    // Past revision 0 an insert can only bring back a deleted document.
-    const mayInsert = !liveGuard && (base === 0 || !keepDeleted);
+    // Past revision 0 an insert can only bring back a deleted document; a fenced write names a stored one.
+    const mayInsert = !liveGuard && fence === undefined && (base === 0 || !keepDeleted);
     if (mayInsert) won ??= await this.db
       .prepare(
         `INSERT INTO account_docs (owner_id, id, revision, size, wrapped_key, sealed_title, object_key, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?), 0) = ? AND ${hasRoom} AND ${quota} ON CONFLICT (owner_id, id) DO NOTHING RETURNING revision`,
@@ -222,13 +231,15 @@ export class AccountStore {
       .first<{ revision: number }>();
     // Whatever happened, release what is no longer needed: the losing object, or the replaced one.
     await this.sweep(now, 0, 10);
-    if (won) return { ok: true, revision: won.revision };
+    if (won) return { ok: true, revision: won.revision, fingerprint: await fingerprint(objectKey) };
     const state = await this.docState(userId, id);
     const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ? AND since > 0').bind(objectKey).first();
     await this.release(objectKey);
     if (!claimed) return { ok: false, ...state, tryAgain: true };
     if (liveGuard) return { ok: false, ...state };
     if ((state.revision ?? state.deletedRevision ?? 0) !== base || (!mayInsert && state.revision === null)) return { ok: false, ...state };
+    // Same revision number, another stored revision: its history was replaced (#662).
+    if (fence !== undefined && state.fingerprint !== await fingerprint(fence)) return { ok: false, ...state };
     // Not a conflict, so a limit refused it. Name the one that is reached; of both document limits
     // the total, since deleting a document would not make room then (#623).
     const { live: liveNow, deleted, bytes, otherBytes } = await this.usage(userId, id);
@@ -242,7 +253,7 @@ export class AccountStore {
   }
 
   /** Deletes the document only at `revision`, so a delete never discards a newer save. */
-  async delete(userId: string, id: string, revision: number, now: number): Promise<PutResult> {
+  async delete(userId: string, id: string, revision: number, now: number): Promise<{ ok: true; revision: number } | { ok: false; revision: number | null }> {
     const row = await this.db.prepare('DELETE FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ? RETURNING object_key').bind(userId, id, revision).first<{ object_key: string }>();
     if (!row) {
       const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
@@ -252,10 +263,10 @@ export class AccountStore {
     return { ok: true, revision };
   }
 
-  /** The document's current revision, or, when it is absent, the revision it was deleted at. */
-  private async docState(userId: string, id: string): Promise<{ revision: number | null; deletedRevision?: number }> {
-    const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
-    if (current) return { revision: current.revision };
+  /** The document's current revision and fingerprint, or, when it is absent, the revision it was deleted at. */
+  async docState(userId: string, id: string): Promise<{ revision: number | null; fingerprint?: string; deletedRevision?: number }> {
+    const current = await this.db.prepare('SELECT revision, object_key FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number; object_key: string }>();
+    if (current) return { revision: current.revision, fingerprint: await fingerprint(current.object_key) };
     const tombstone = await this.db.prepare('SELECT revision FROM account_tombstones WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
     return tombstone ? { revision: null, deletedRevision: tombstone.revision } : { revision: null };
   }
