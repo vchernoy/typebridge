@@ -21,7 +21,7 @@ body.host-page {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.4rem 0.75rem;
+  padding: 0.25rem 0.75rem;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   flex: 0 0 auto;
@@ -106,7 +106,7 @@ body.host-page {
   display: flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.25rem 0.35rem 0.25rem 0.35rem;
+  padding: 0.125rem 0.35rem;
   user-select: none;
   background: color-mix(in srgb, var(--background) 85%, var(--accent) 8%);
   border-bottom: 1px solid var(--border);

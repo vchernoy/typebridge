@@ -128,10 +128,16 @@ button:disabled {
 #editable-input-state:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+  gap: 4px 10px;
 }
 #editable-input-state p {
-  flex-basis: 100%;
+  flex: 1 1 18rem;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
 }
 #editable-input-state button {
   max-width: 100%;
