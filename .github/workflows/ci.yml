@@ -79,7 +79,13 @@ jobs:
         uses: actions/upload-pages-artifact@v5
         with:
           path: dist
-  browser:
+  # Browser tests (#705). Each engine runs the full suite split into Playwright shards on
+  # parallel runners: the single-job suites took ~14-16 min (Chromium) and ~19-29 min
+  # (Firefox, WebKit) of pure test time, with under a minute of setup. Every test still runs
+  # in every engine, with the same retries and test timeouts; `--shard` partitions the cases
+  # exactly once. The shared definition lives in the e2e-chromium job (YAML anchors).
+  e2e-chromium:
+    name: e2e chromium (${{ matrix.shard }}/2)
     # Skipped only when the Pages gate calls this workflow. Pull requests and pushes have no inputs,
     # so the value is null there; null compares as 0 and true as 1, so the jobs run.
     if: inputs.skip-browser != true
@@ -87,15 +93,18 @@ jobs:
     timeout-minutes: 35
     # Official image with browsers and system dependencies preinstalled (#168): avoids the
     # per-run `playwright install --with-deps` apt downloads that exhausted the job budget.
-    # The tag must match the locked @playwright/test version; the next step enforces it.
-    container:
+    # The tag must match the locked @playwright/test version; a step below enforces it.
+    container: &playwright-container
       image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --user 1001
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, firefox, webkit]
-    steps:
+        shard: [1, 2]
+    env:
+      BROWSER: chromium
+      SHARD_TOTAL: 2
+    steps: &e2e-steps
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -112,23 +121,91 @@ jobs:
             exit 1
           fi
       - name: Run Playwright tests
-        # The full 745-case suite exceeded 15 minutes near completion (#347), and at 927 cases
-        # Firefox reached 20 minutes with 7 tests left (#431). Keep individual test timeouts and
-        # the full three-browser matrix unchanged.
+        # Keep individual test timeouts, retries and the full three-browser matrix unchanged.
         timeout-minutes: 30
-        run: npx playwright test --project=${{ matrix.browser }}
+        run: npx playwright test --project="$BROWSER" --shard="${{ matrix.shard }}/$SHARD_TOTAL"
       # Also on a green job: a test that passed only on retry keeps its failed attempt's trace (#591).
       # Only failed attempts write these files, so a run without any uploads nothing.
       - name: Upload Playwright traces of failed attempts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-traces-${{ matrix.browser }}-${{ github.run_attempt }}
+          name: playwright-traces-${{ env.BROWSER }}-${{ matrix.shard }}of${{ env.SHARD_TOTAL }}-${{ github.run_attempt }}
           path: |
             test-results/**/trace.zip
             test-results/**/error-context.md
           retention-days: 7
           if-no-files-found: ignore
+  e2e-firefox:
+    name: e2e firefox (${{ matrix.shard }}/3)
+    if: inputs.skip-browser != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    container: *playwright-container
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      BROWSER: firefox
+      SHARD_TOTAL: 3
+    steps: *e2e-steps
+  e2e-webkit:
+    name: e2e webkit (${{ matrix.shard }}/3)
+    if: inputs.skip-browser != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    container: *playwright-container
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      BROWSER: webkit
+      SHARD_TOTAL: 3
+    steps: *e2e-steps
+  # Required checks keep their names: `browser (<engine>)` passes only when every shard of that
+  # engine passed for this head. A failed, cancelled or skipped shard fails the check. They are
+  # skipped together with the shards when the Pages gate calls this workflow.
+  browser-chromium:
+    name: browser (chromium)
+    needs: e2e-chromium
+    if: ${{ !cancelled() && inputs.skip-browser != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Chromium shard to pass
+        env:
+          RESULT: ${{ needs.e2e-chromium.result }}
+        run: |
+          echo "e2e-chromium shards: $RESULT"
+          test "$RESULT" = success
+  browser-firefox:
+    name: browser (firefox)
+    needs: e2e-firefox
+    if: ${{ !cancelled() && inputs.skip-browser != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Firefox shard to pass
+        env:
+          RESULT: ${{ needs.e2e-firefox.result }}
+        run: |
+          echo "e2e-firefox shards: $RESULT"
+          test "$RESULT" = success
+  browser-webkit:
+    name: browser (webkit)
+    needs: e2e-webkit
+    if: ${{ !cancelled() && inputs.skip-browser != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every WebKit shard to pass
+        env:
+          RESULT: ${{ needs.e2e-webkit.result }}
+        run: |
+          echo "e2e-webkit shards: $RESULT"
+          test "$RESULT" = success
   live-share-acceptance:
     # Disabled #692 local preview. No production account, Worker, route, or deploy.
     # One extra runner only on the approved isolated PR (or explicit opt-in for
