@@ -345,3 +345,11 @@ Browsers supporting CSS `superellipse(1.5)` use it for the main editor panel, ed
 Plain secondary actions and fields use the same smooth corners as the toolbar where supported. The Edit/Preview frame owns its corners. Its inner segments stay flush, and the typing switch retains a pill track.
 
 Density is independent of style and colour scheme. Comfortable uses the default spacing. Compact reduces gaps and panel padding while keeping the typing controls and touch targets intact. The choice uses `typebridge.density.v1`, follows the appearance sync and reset path, and stays out of shared links. Hand-drawn uses local [Caveat 600](../public/fonts/Caveat-OFL.txt) for Latin and Cyrillic accents. Paper, Technical and High Contrast follow the colour scheme. The optional stylesheet is temporarily sourced from [ActiveMD](../vendor/active-md/README.md).
+
+### Laptop content space (#787)
+
+Above 640 CSS pixels, the editor uses smaller outer and toolbar spacing while retaining
+its existing control sizes. Host title bars also reduce surrounding padding. Short
+Preview input status and actions share a row when they fit; longer messages and extra
+actions wrap without truncation. Phone spacing and the shared reader are unchanged.
+Standalone Focus keeps its own spacing, and manually resized editor dimensions stay intact.

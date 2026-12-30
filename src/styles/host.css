@@ -397,3 +397,13 @@ body.host-page .update-notice {
   color: var(--text);
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.12);
 }
+
+/* Laptop chrome keeps 44px controls while reducing space around them (#787). */
+@media (min-width: 641px) {
+  .host-toolbar {
+    padding-block: 4px;
+  }
+  .host-window-titlebar {
+    padding-block: 2px;
+  }
+}

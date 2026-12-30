@@ -133,3 +133,14 @@ html[data-embed="1"] #rendered-document {
 html[data-embed="1"] #editable-input-state {
   flex-shrink: 0;
 }
+
+/* Keep the same controls and their targets; reclaim only surrounding laptop space (#787). */
+@media (min-width: 641px) {
+  html[data-embed="1"] .workspace > section {
+    padding-block: 4px;
+  }
+  html[data-embed="1"] .topbar {
+    margin-bottom: 4px;
+    padding-bottom: 4px;
+  }
+}

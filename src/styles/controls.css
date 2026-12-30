@@ -137,6 +137,33 @@ button:disabled {
   max-width: 100%;
 }
 
+/* Laptop editors: short status and actions share a row; long messages still wrap.
+   Leave the phone layout and the controls' 44px targets unchanged (#787). */
+@media (min-width: 641px) {
+  #editable-input-state:not([hidden]) {
+    align-items: center;
+  }
+  #editable-input-state p {
+    flex: 1 1 18rem;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  html:not([data-embed="1"]) .editor-page:not(.focus-mode) .workspace {
+    padding-block: 20px;
+  }
+  html:not([data-embed="1"], [data-density="compact"]) .editor-page:not(.focus-mode) .workspace > section {
+    padding-block: 16px;
+  }
+  html:not([data-embed="1"]) .editor-page:not(.focus-mode) .topbar {
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+  }
+  html:not([data-embed="1"]) .editor-page:not(.focus-mode) .toolbar {
+    margin-bottom: 12px;
+  }
+}
+
 /* Plain only. A superellipse fills more of the corner than a circle. Extending
    the curve by about 1.35 keeps the diagonal inset close to the original. */
 @supports (corner-shape: superellipse(1.5)) {
