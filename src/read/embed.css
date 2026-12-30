@@ -9,3 +9,15 @@
 .embed-page {
   min-height: 0;
 }
+/* App-owned attribution above the author's content (#677). Compact: the frame's height is fixed. */
+.embed-page .embed-provenance {
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+.embed-page .embed-provenance span {
+  color: var(--muted);
+}
+.embed-page .embed-provenance[hidden] {
+  display: none;
+}

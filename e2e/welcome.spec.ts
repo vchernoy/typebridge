@@ -11,6 +11,9 @@ test('a first visit shows a live example that writes nothing until the visitor c
   await page.goto('/');
   await expect(dialog(page)).toBeVisible();
   await expect(page.locator('#welcome-copy')).toBeFocused();
+  // The example is TypeBridge's own, so the embed's author attribution is left out here only (#677).
+  await expect(example(page).locator('#embed-content .active-doc')).toBeVisible();
+  await expect(example(page).locator('#embed-provenance')).toBeHidden();
   // The example is interactive: moving data use changes the verdict.
   await expect(example(page).locator('.callout-title', { hasText: 'Unlimited is cheaper' })).toBeHidden();
   await example(page).getByRole('slider').first().fill('20');

@@ -6,6 +6,7 @@ import { decodeSharePayload, sharePayloadFromHash, type DecodeFailure } from '..
 import { keepShareFragment } from './local-anchors';
 import { readingView, suppliesPageHeading } from './view';
 import { renderFailureText } from '../view/render-failure';
+import { framedByTypeBridge } from './embed-frame';
 
 const heading = document.querySelector<HTMLElement>('#embed-title')!;
 const content = document.querySelector<HTMLElement>('#embed-content')!;
@@ -20,6 +21,8 @@ const FAILURE_MESSAGES: Record<DecodeFailure, string> = {
   'too-large': 'This document is too large to open.',
   malformed: 'This shared document cannot be opened.',
 };
+
+if (framedByTypeBridge()) document.querySelector<HTMLElement>('#embed-provenance')!.hidden = true;
 
 // Local anchors scroll inside the frame; any other link opens outside it, never inside the frame.
 keepShareFragment(content);

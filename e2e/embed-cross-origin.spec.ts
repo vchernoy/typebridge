@@ -51,6 +51,8 @@ test('an actual cross-origin iframe stays interactive without storage or host ac
     await page.goto(parentOrigin + '/');
     const frame = page.frameLocator('#embed');
     await expect(frame.locator('#embed-title')).toHaveText('Cross-origin calculator');
+    // App-owned attribution stays in a real third-party frame (#677).
+    await expect(frame.getByRole('complementary', { name: 'About this embedded document' })).toBeVisible();
     await expect(frame.locator('#embed-content output[data-active-value="y"]')).toHaveText('6');
     // Confirm the parent really cannot inspect the child through the same-origin policy.
     expect(await page.evaluate(() => {
