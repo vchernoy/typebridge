@@ -231,7 +231,19 @@ async function readLimited(request: Request, max: number): Promise<Uint8Array | 
   return bytes;
 }
 
-const clientKey = (request: Request) => request.headers.get('CF-Connecting-IP') ?? 'unknown';
+/**
+ * What the per-address rate limits count: an IPv4 address, or the first 64 bits of an IPv6 one,
+ * because one connection normally has all the addresses below its /64.
+ */
+export function clientKey(request: Request): string {
+  const address = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  // An IPv4 address, also one written inside IPv6 (::ffff:192.0.2.1).
+  if (!address.includes(':') || address.includes('.')) return address;
+  const [before, after] = address.toLowerCase().split('::').map((part) => (part === '' ? [] : part.split(':')));
+  const zeros = after ? Math.max(0, 8 - before.length - after.length) : 0;
+  const groups = [...before, ...Array<string>(zeros).fill('0'), ...(after ?? [])];
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
 
 async function create(deps: Deps, request: Request, url: URL): Promise<Response> {
   const { config } = deps;
