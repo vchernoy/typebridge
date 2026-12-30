@@ -1,0 +1,23 @@
+/* Host theme spacing not included in ActiveMD 0.45.0.
+   Keep until upgrading to a release containing ActiveMD #785. */
+/* A standalone toggle has a text node beside its input. Groups already have a gap. */
+.active-doc .active-toggle:not(.active-input-toggles > .active-toggle) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5em;
+  max-width: 100%;
+}
+.active-doc .active-toggle:not(.active-input-toggles > .active-toggle) > input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+}
+.active-doc .active-controls > .active-toggle:not(.active-input-toggles > .active-toggle) {
+  display: flex;
+}
+[data-density="compact"] .active-doc :is(.active-controls, .active-question, .callout, details) {
+  margin-block: 0.45em;
+  padding-block: 0.4em;
+}
+[data-density="compact"] .active-doc table :is(td, th) {
+  padding-block: 0.2em;
+}

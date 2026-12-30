@@ -135,7 +135,7 @@ replacement has mounted and settled in a connected, hidden staging host. Accepte
 keep their exact document/source/epoch guards and remain available in Edit; retained DOM is never
 read for capture. Document/view changes and render failures clear retained content.
 Edit-mode diagnostics (#638, #728) use the published render client and the same
-`view/render-worker.ts` entry/bundle as Preview with `{ diagnosticsOnly: true }` (ActiveMD 0.44.0),
+`view/render-worker.ts` entry/bundle as Preview with `{ diagnosticsOnly: true }` (ActiveMD 0.45.0),
 so the Worker replies with `html: ''`, avoiding HTML structured-clone overhead and HTML-driven
 `result-size` rejections while preserving messages and quiz metadata.
 Each check still owns a dedicated one-job,
@@ -148,11 +148,11 @@ separate 10 s startup and 3.5 s work deadline, termination on completion/change/
 revision guards. There is no synchronous fallback or main-thread Markdown rendering. The shared
 Worker bundle is lazy-cached after first online use and reused by either path for offline checks.
 Preview, the Share preview, the reading page and embeds render in a Worker too: `view/render-worker.ts`,
-the self-contained renderer that ActiveMD 0.44.0 publishes. The source is limited to 1 MB, the result
+the self-contained renderer that ActiveMD 0.45.0 publishes. The source is limited to 1 MB, the result
 to 8 MiB / 2,000 messages, with a separate 60 s to load the Worker and a 3.5 s render deadline. A newer render or leaving the view
 terminates the Worker. No synchronous fallback: past a limit the editor says so, and the reading page and
 embeds show the source with a notice. `mount()` still runs on the page's thread, under Calc's limits.
-Input compatibility checks (`createInputCompatibility` in `src/view/input-compatibility.ts`, #748) render the source in the same bounded `render-worker.ts` module Worker as Preview and Edit's problem check, with a 10 s startup and 3.5 s work deadline, and only then run ActiveMD 0.44.0's `inspectInputs()` on the sanitized HTML in a detached root on the page, without mounting DOM or importing KaTeX. A newer check, `cancel()` or `close()` makes an older one resolve `cancelled`, so a late Worker reply never replaces a newer result. Without Workers, past a deadline or over 1 MB the outcome is `unavailable` and callers use the authored defaults: there is no render on the page's thread (#690). The Worker is same-origin, so the reading pages' `worker-src 'self'` allows it. A caller closes the checker after a one-off check, since the Worker otherwise stays for the next one. The 1 MB source bound is Preview's too (8 MiB is the result bound, also shared), but startup here allows 10 s against Preview's 60 s, so a slow first download can give `unavailable` where Preview renders; a caller tells the user when values fall back to the defaults (#755).
+Input compatibility checks (`createInputCompatibility` in `src/view/input-compatibility.ts`, #748) render the source in the same bounded `render-worker.ts` module Worker as Preview and Edit's problem check, with a 10 s startup and 3.5 s work deadline, and only then run ActiveMD 0.45.0's `inspectInputs()` on the sanitized HTML in a detached root on the page, without mounting DOM or importing KaTeX. A newer check, `cancel()` or `close()` makes an older one resolve `cancelled`, so a late Worker reply never replaces a newer result. Without Workers, past a deadline or over 1 MB the outcome is `unavailable` and callers use the authored defaults: there is no render on the page's thread (#690). The Worker is same-origin, so the reading pages' `worker-src 'self'` allows it. A caller closes the checker after a one-off check, since the Worker otherwise stays for the next one. The 1 MB source bound is Preview's too (8 MiB is the result bound, also shared), but startup here allows 10 s against Preview's 60 s, so a slow first download can give `unavailable` where Preview renders; a caller tells the user when values fall back to the defaults (#755).
 Exported HTML files allow no Worker, so `standalone/render-document.ts` renders them synchronously.
 `view/active-renderer.ts` is the dynamic-import boundary for the render client, active-runtime,
 calc and KaTeX. Only `renderActive`'s sanitized HTML enters `innerHTML`; raw document text is

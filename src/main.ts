@@ -44,6 +44,7 @@ import { createTakeover } from './view/takeover';
 import { createTitleEditing } from './ui/title-edits';
 import { setupDeletedInput } from './view/deleted-input';
 import { setupMarkdownView } from './view/markdown-view';
+import { setupMarkdownOffer } from './ui/markdown-offer';
 import { createEditDiagnostics } from './view/edit-diagnostics';
 import { setupSourceGutter } from './ui/source-gutter';
 import { chooseTemplate } from './ui/templates';
@@ -215,6 +216,7 @@ const webLocks: LockManager | undefined = typeof navigator.locks?.request === 'f
 /** True when the UI must refuse mutations (viewer, non-owner, or frozen for ownership transfer). */
 let renderedMode = false;
 let markdownView: ReturnType<typeof setupMarkdownView> | undefined = undefined;
+let markdownOffer: ReturnType<typeof setupMarkdownOffer> | undefined = undefined;
 const ownershipReadOnly = (): boolean => viewMode || liveRemoteBlocked || state.editBlock !== '' || state.transferFrozen;
 const readOnlyNow = (): boolean => renderedMode || ownershipReadOnly();
 /** Replays keys held while a deleted document is kept as a new one (set up with the input handlers). */
@@ -551,6 +553,7 @@ for (const event of ['pointerenter', 'focus']) {
 registerEscapeLayer(saveIndicator, 40,
   () => { saveIndicator.dataset.tooltipDismissed = 'true'; },
   () => !saveIndicator.dataset.tooltipDismissed && saveIndicator.matches(':hover, :focus-visible'));
+const formatLocked = (): boolean => field.disabled || viewMode || liveRemoteBlocked || state.editBlock !== '' || state.transferFrozen || state.transitioning;
 /** Persistence state, independent of action feedback retained in the live status line. */
 function updateSaveIndicator(): void {
   const clearButton = document.querySelector<HTMLButtonElement>('#clear-document-data');
@@ -566,8 +569,9 @@ function updateSaveIndicator(): void {
   if (saveIndicator.getAttribute('aria-label') !== label) saveIndicator.setAttribute('aria-label', label);
   saveIndicator.dataset.state = indicator;
   documentFormatSelect.value = documentFormat(state.active);
-  documentFormatSelect.disabled = field.disabled || viewMode || liveRemoteBlocked || state.editBlock !== '' || state.transferFrozen || state.transitioning;
+  documentFormatSelect.disabled = formatLocked();
   markdownView?.sync();
+  markdownOffer?.sync();
 }
 // Viewers use their own key namespace so they never overwrite an editor's saved offsets.
 // Window id scopes positions when multiple instances share one tab's sessionStorage (#175).
@@ -1231,6 +1235,7 @@ if (!liveLease) setupComparisonOpen({
   announce: announceAction,
 });
 
+const composingNow = (): boolean => [editor, titleEditor, findEditor, replaceEditor].some(input => input.composing);
 markdownView = setupMarkdownView({
   key: scopeSessionKey('typebridge.documentView.v1', windowId),
   ...(liveSeed ? { memoryView: liveSeed.mode === 'view' ? 'rendered' as const : 'edit' as const } : {}),
@@ -1245,7 +1250,7 @@ markdownView = setupMarkdownView({
   revealSelection: () => editor.revealSelection(),
   createChecker: createEditDiagnostics,
   sourceGutter: setupSourceGutter(field, scopeSessionKey('typebridge.editor.lineNumbers.v1', windowId)),
-  canChangeView: () => ![editor, titleEditor, findEditor, replaceEditor].some(input => input.composing),
+  canChangeView: () => !composingNow(),
   changedView: rendered => {
     if (renderedMode === rendered) return;
     renderedMode = rendered;
@@ -1254,17 +1259,27 @@ markdownView = setupMarkdownView({
     liveSession?.visibilityChanged();
   },
 });
-documentFormatSelect.addEventListener('change', () => {
-  if (field.disabled || viewMode || liveRemoteBlocked || state.editBlock || state.transferFrozen || state.transitioning || [editor, titleEditor, findEditor, replaceEditor].some(input => input.composing)) {
-    documentFormatSelect.value = documentFormat(state.active); return;
-  }
-  const format = documentFormat({ format: documentFormatSelect.value });
+function changeFormat(format: DocumentFormat): void {
   if (format === documentFormat(state.active)) return;
   if (format === 'plain') markdownView?.edit();
   state.active.format = format;
+  // Whoever has changed the format knows where Preview is.
+  markdownOffer?.answered();
   scheduleSave();
   autosaveToggle?.noteWritableSnapshot();
   markdownView?.sync();
+}
+documentFormatSelect.addEventListener('change', () => {
+  if (formatLocked() || composingNow()) {
+    documentFormatSelect.value = documentFormat(state.active); return;
+  }
+  changeFormat(documentFormat({ format: documentFormatSelect.value }));
+});
+if (!liveLease && !viewMode) markdownOffer = setupMarkdownOffer({
+  field, shown: () => state.active,
+  canChangeFormat: () => !formatLocked(), composing: composingNow, mayRemember: mayWrite,
+  accept: () => { changeFormat('markdown'); markdownView?.preview(); },
+  revealSelection: () => editor.revealSelection(),
 });
 
 /** A new saved document with this content, then opened here (Import and templates). */

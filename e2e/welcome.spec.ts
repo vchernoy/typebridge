@@ -49,13 +49,32 @@ test('Make my copy saves the example as a Markdown document and opens it rendere
   await expect(dialog(page)).toHaveCount(0);
 });
 
-test('Start with a blank document leaves the usual empty editor', async ({ page }) => {
+test('Start with a blank document leaves an empty Markdown editor, where a typed calculator has a Preview (#764)', async ({ page }) => {
   await page.goto('/');
   await page.locator('#welcome-blank').click();
   await expect(dialog(page)).toHaveCount(0);
-  const editor = page.frameLocator('.host-window[data-window-id="main"] iframe').locator('#editor');
+  const main = page.frameLocator('.host-window[data-window-id="main"] iframe');
+  const editor = main.locator('#editor');
   await expect(editor).toBeEnabled();
   await expect(editor).toHaveValue('');
+  await expect(main.locator('#document-view')).toBeVisible();
+  // Nothing is saved yet, so a reload starts the blank document again: still Markdown.
+  await page.reload();
+  await expect(editor).toBeEnabled();
+  await expect(main.locator('#document-view')).toBeVisible();
+  expect(await readStoredDocs(page)).toEqual([]);
+  await editor.pressSequentially('# Loan\n\n```calc\ninput rate = 5 in 1..10\ncost = rate * 100\n```\n\n:slider[Rate]{input=rate} Cost: :value[cost]');
+  await main.locator('#document-view-preview').click();
+  const preview = main.locator('#rendered-document');
+  await expect(preview.getByRole('heading', { name: 'Loan' })).toBeVisible();
+  await preview.getByRole('slider', { name: 'Rate' }).fill('7');
+  await expect(preview.locator('output[data-active-value="cost"]')).toHaveText('700');
+  await expect.poll(async () => (await readStoredDocs(page, true)).map(doc => doc.format)).toEqual(['markdown']);
+  // Only the document started from the welcome: New keeps the default format.
+  await main.locator('#doc-menu-open').click();
+  await main.locator('#new-draft').click();
+  await expect(editor).toHaveValue('');
+  await expect(main.locator('#document-view')).toBeHidden();
 });
 
 test('a visitor who already has documents never sees the welcome', async ({ page }) => {

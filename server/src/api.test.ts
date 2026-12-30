@@ -188,6 +188,26 @@ describe('short-link API rules', () => {
     expect(calls).toEqual(['upload', 'read']);
   });
 
+  it('counts an IPv4 address by itself and IPv6 addresses by their /64', async () => {
+    const keys: string[] = [];
+    const limiter: Limiter = { allow: async (_kind, key) => (keys.push(key), true) };
+    const { create } = await setup(new MemoryStore(), { limiter });
+    const addresses = {
+      '192.0.2.1': '192.0.2.1',
+      '::ffff:192.0.2.1': '::ffff:192.0.2.1',
+      '2001:db8:1:2:3:4:5:6': '2001:db8:1:2::/64',
+      '2001:DB8:1:2::7': '2001:db8:1:2::/64',
+      '2001:0db8:0001:0002:ffff::': '2001:db8:1:2::/64',
+      '2001:db8:1:3::7': '2001:db8:1:3::/64',
+      '2001:db8::7': '2001:db8:0:0::/64',
+      '2001:db8:0:0:1::': '2001:db8:0:0::/64',
+      '::1': '0:0:0:0::/64',
+    };
+    for (const address of Object.keys(addresses)) expect((await create('', { 'CF-Connecting-IP': address })).response.status).toBe(201);
+    await create();
+    expect(keys).toEqual([...Object.values(addresses), 'unknown']);
+  });
+
   it('answers unknown paths, ids and methods without touching storage', async () => {
     const { call } = await setup(new MemoryStore());
     expect((await call('GET', '/api/v1/s/short')).status).toBe(404);
