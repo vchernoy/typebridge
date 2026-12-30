@@ -60,7 +60,7 @@ const keyId = randomBytes(16).toString('hex');
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwks = { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'synthetic', alg: 'RS256' }] };
 const jwt = (sub) => {
-  const segments = [ { alg: 'RS256', kid: 'synthetic' }, { iss: issuer, sub, azp: origin, exp: Math.floor(Date.now()/1000) + 600 } ].map(v => Buffer.from(JSON.stringify(v)).toString('base64url')).join('.');
+  const segments = [ { alg: 'RS256', kid: 'synthetic' }, { iss: issuer, sub, azp: origin, sid: 'sess_synthetic', exp: Math.floor(Date.now()/1000) + 600 } ].map(v => Buffer.from(JSON.stringify(v)).toString('base64url')).join('.');
   return 'Bearer ' + segments + '.' + sign('RSA-SHA256', Buffer.from(segments), privateKey).toString('base64url');
 };
 const owner = jwt('owner'), other = jwt('other');

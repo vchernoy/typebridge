@@ -93,7 +93,10 @@ export async function verifySessionToken(token: string | undefined, config: Auth
   if (typeof claims.exp !== 'number' || claims.exp + SKEW_SECONDS < now) return { ok: false, reason: 'expired' };
   if (typeof claims.nbf === 'number' && claims.nbf - SKEW_SECONDS > now) return { ok: false, reason: 'invalid' };
   if (typeof claims.iat === 'number' && claims.iat - SKEW_SECONDS > now) return { ok: false, reason: 'invalid' };
-  if (claims.azp !== undefined && (typeof claims.azp !== 'string' || !config.authorizedParties.includes(claims.azp))) return { ok: false, reason: 'invalid' };
+  // Only a session token for this app (#448): Clerk puts the session in `sid`, which tokens from
+  // its other templates for the same instance lack, and the requesting origin in `azp`.
+  if (typeof claims.azp !== 'string' || !config.authorizedParties.includes(claims.azp)) return { ok: false, reason: 'invalid' };
+  if (typeof claims.sid !== 'string' || !claims.sid) return { ok: false, reason: 'invalid' };
   if (!config.allowedUsers.includes(claims.sub)) return { ok: false, reason: 'not-invited' };
   return { ok: true, userId: claims.sub };
 }

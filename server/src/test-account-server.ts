@@ -27,7 +27,7 @@ const keys: KeySource = { keys: async () => TEST_JWKS.keys };
 /** A session token for `sub`, valid for `seconds` (a minute) after `now`, presented by `origin`. */
 export async function testToken(sub: string, now: number, options: { seconds?: number; origin?: string } = {}): Promise<string> {
   const s = Math.floor(now / 1000);
-  const head = `${json({ alg: 'RS256', kid: 'k1' })}.${json({ iss: TEST_ISSUER, sub, exp: s + (options.seconds ?? 60), azp: options.origin ?? TEST_ORIGIN })}`;
+  const head = `${json({ alg: 'RS256', kid: 'k1' })}.${json({ iss: TEST_ISSUER, sub, exp: s + (options.seconds ?? 60), azp: options.origin ?? TEST_ORIGIN, sid: `sess_${sub}` })}`;
   return `${head}.${b64url(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(head))))}`;
 }
 

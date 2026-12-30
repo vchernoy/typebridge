@@ -98,7 +98,7 @@ The Worker can also verify sign-in for the coming account features ([#435](https
 - `401` when the token is missing, invalid or expired;
 - `403` when the user is not invited.
 
-Tokens must be RS256 and are checked against the issuer's published keys, which are cached for an hour.
+Tokens must be RS256 and are checked against the issuer's published keys, which are cached for an hour. They must also be Clerk **session** tokens for this app ([#448](https://github.com/vchernoy/typebridge/issues/448)): `azp` must be one of `AUTH_AUTHORIZED_PARTIES`, and `sid` (the session id) must be present. Other tokens from the same Clerk instance, such as custom JWT templates, lack `sid` and are refused with `401`. After deploying this check, sign in once on the site and save a document to the account; if that fails with an expired sign-in, deploy the previous Worker version and report it on #448.
 
 ### Clerk (the sign-in service)
 
