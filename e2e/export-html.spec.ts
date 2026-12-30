@@ -292,6 +292,35 @@ test('a document without inputs is exported in one step', async ({ page }) => {
   }
 });
 
+test('values entered in Preview before the first save commits can still be exported (#599)', async ({ page }, testInfo) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await page.clock.install({ time: new Date('2026-11-17T05:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-11-17T05:00:01Z'));
+  // Hold the first save: it starts 300 ms after the edit and then waits five more seconds, so
+  // Preview opens on a document with no saved row yet and the save commits while it is shown.
+  await page.evaluate(() => { (window as unknown as { __typebridgeDelayPersistMs: number }).__typebridgeDelayPersistMs = 5000; });
+  await page.locator('#draft-title').fill('Before the first save');
+  await page.locator('#editor').fill(source);
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#document-format').selectOption('markdown');
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#document-view-preview').click();
+  await page.clock.runFor(150);
+  await page.getByRole('slider', { name: 'Amount' }).fill('7');
+  await expect(page.locator('#rendered-document output[data-active-value="y"]')).toHaveText('21');
+  await expect(page.locator('#save-indicator')).not.toHaveText('Saved');
+  await page.clock.runFor(6000);
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  await page.clock.resume();
+
+  await documentAction(page, '#export-html');
+  // Before #594 the values were unavailable here, so the next step waited until the test timed out.
+  await expect(exportDialog(page).getByLabel('Current values')).toBeEnabled();
+  await exportDialog(page).getByLabel('Current values').check();
+  expect(payload(await confirmExport(page, testInfo.outputPath('before-first-save.html')))).toMatchObject({ inputs: { values: [['x', 7]] } });
+});
+
 test.describe('without the viewer', () => {
   // The offline service worker would fetch the template itself, outside page.route.
   test.use({ serviceWorkers: 'block' });
