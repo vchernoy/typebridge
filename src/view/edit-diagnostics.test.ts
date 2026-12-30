@@ -41,6 +41,7 @@ describe('live Edit diagnostics reusing render-worker (#728)', () => {
     expect(job.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       markdown: 'new',
       options: { locale: 'en-US', quizManifest: true },
+      diagnosticsOnly: true,
     }));
     job.emit({ id: job.lastId(), kind: 'ok', payload: { html: '<p>ignored</p>', messages, quiz: { groups: [{}] } } });
     await flush();

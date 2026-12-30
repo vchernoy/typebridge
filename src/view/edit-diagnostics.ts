@@ -33,7 +33,7 @@ export function createEditDiagnostics(onReply: (reply: Exclude<DiagnosticReply, 
         startupMs: STARTUP_MS,
         deadlineMs: WORK_MS,
       });
-      void current.render(request.text, { locale: request.locale, quizManifest: true }).then(outcome => {
+      void current.render(request.text, { locale: request.locale, quizManifest: true }, { diagnosticsOnly: true }).then(outcome => {
         if (client !== current) return;
         stop();
         if (outcome.kind === 'cancelled') return;
