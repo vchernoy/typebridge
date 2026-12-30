@@ -97,10 +97,15 @@ export function parseImportFile(name: string, content: string): { title: string;
 
 function downloadText(filename: string, content: string, mime: string): void {
   const url = URL.createObjectURL(new Blob([content], { type: mime }));
-  const link = document.createElement('a');
+  // Download from the same-origin host when this is one of its editor windows.
+  // Firefox/WebKit otherwise check the blob against the parent's frame-src policy.
+  // Keep that policy strict: the file is a download, never a new editor-frame document.
+  let owner = document;
+  if (window.frameElement?.closest('.host-window')) owner = window.parent.document;
+  const link = owner.createElement('a');
   link.href = url;
   link.download = filename;
-  document.body.append(link);
+  owner.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);

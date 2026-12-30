@@ -172,10 +172,16 @@ test('a first visit, Preview, Share, export and the account sign-in stay within 
   await main.locator('#document-view-preview').click();
   await expect(main.locator('#rendered-document output[data-active-value="cost"]')).toHaveText('500');
 
+  const hostUrl = page.url();
+  const source = await main.locator('#editor').inputValue();
   const download = page.waitForEvent('download');
   for (const id of ['#doc-menu-open', '#export-open', '#export-html']) await main.locator(id).click();
   await main.getByRole('dialog', { name: 'Export interactive HTML' }).getByRole('button', { name: 'Export' }).click();
   expect((await download).suggestedFilename()).toContain('.html');
+  // A download must not navigate the host/editor or open a spare tab to escape the policy.
+  expect(page.url()).toBe(hostUrl);
+  await expect(main.locator('#editor')).toHaveValue(source);
+  expect(context.pages()).toEqual([page]);
 
   await main.locator('#share-open').click();
   const share = main.getByRole('dialog', { name: 'Share link', exact: true });
