@@ -183,3 +183,7 @@ another control while the document remounts is preserved.
 Shared reading pages identify themselves above the author content as **Shared document · TypeBridge**, explain that the link’s author provides the content, and advise against entering passwords or payment details. This app-owned attribution remains visible when a sender hides the document heading and on source, unsupported-format and error views (#674). It is anti-impersonation hardening, not a claim that Google Safe Browsing has cleared the site.
 
 After Keep/Cancel in an account-document question, Open from account returns only when it would not cover another pending confirmation (including Close without saving?). Otherwise that confirmation keeps focus and the current text is preserved (#666).
+
+### Plain editor corners
+
+Browsers supporting CSS `superellipse(1.5)` use it for the main editor panel, editing actions and text area. The longer curves keep roughly the same diagonal inset as the circular 16, 8 and 10 px fallbacks. Changing the document style restores its own outlines. Switches and the segmented view picker keep their shapes.
