@@ -48,7 +48,7 @@ Open questions: none from the previous list ([#7](https://github.com/vchernoy/ty
 
 [Audit #71](https://github.com/vchernoy/typebridge/issues/71) records baseline code, exact verification limits and AI handoff. #62 tracks search correctness/UX; #72 excluded core unit tests; #73 a recovery confirmation-test wait cycle; #74 stale documentation; #75 the Pages release gate. Existing #66–#70 own status feedback, Escape, macOS shortcut conflict, centralized shortcut settings and editor resizing. Design-dependent issues require their specified UX decision before implementation.
 
-This document is a snapshot. A merged implementation and a production-verified release are different stages; consult linked issues/PRs for later changes. Markdown source, per-window Edit/Rendered views and Markdown share links are merged in #287/#288 ([#244](https://github.com/vchernoy/typebridge/issues/244)). Plain documents retain their interpretation and do not download the renderer. The shell is precached; Markdown rendering becomes available offline after its first online use. Rich editing, Copy Rich Text, additional export formats, retained version snapshots and advanced navigation/indentation remain future work. [Main Pages run 43610530821](https://github.com/vchernoy/typebridge/actions/runs/43610530821) passed quality and all three browser gates before deploying the checked #288 artifact; this is not manual production/device verification. Go to line and the caret line/column readout are the first shipped slice of [#60](https://github.com/vchernoy/typebridge/issues/60); see [navigation](NAVIGATION.md).
+This document is a snapshot. A merged implementation and a production-verified release are different stages; consult linked issues/PRs for later changes. Markdown source, per-window Edit/Rendered views and Markdown share links are merged in #287/#288 ([#244](https://github.com/vchernoy/typebridge/issues/244)). Plain documents retain their interpretation and do not download the renderer. The shell is precached; Markdown rendering becomes available offline after its first online use. Rich editing, Copy Rich Text, additional export formats and advanced navigation/indentation remain future work. Retained version snapshots are implemented; see [document history](ARCHITECTURE.md#document-history-37). [Main Pages run 43610530821](https://github.com/vchernoy/typebridge/actions/runs/43610530821) passed quality and all three browser gates before deploying the checked #288 artifact; this is not manual production/device verification. Go to line and the caret line/column readout are the first shipped slice of [#60](https://github.com/vchernoy/typebridge/issues/60); see [navigation](NAVIGATION.md).
 
 ## P0 — Reliability and unfinished work
 
@@ -89,7 +89,6 @@ This document is a snapshot. A merged implementation and a production-verified r
 
 ## P2 — Further exploration
 
-- Versioned document snapshots / restore previous versions (distinct from undo history).
 - Smart paste / clean text formatting.
 - Copy for Facebook: preserve line breaks and consider optional Unicode formatting.
 - Typography and accessibility preferences (System/Light/Dark appearance is shipped).

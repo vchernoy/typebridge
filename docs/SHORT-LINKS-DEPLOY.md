@@ -147,6 +147,6 @@ The tables come from `server/migrations/0002_accounts.sql`; run the `d1 migratio
 
 ## Privacy
 
-- The server stores only ciphertext (for account documents, also the wrapped keys), its size, its creation and expiry times, a hash of the delete token, and whether the owner created it (with the owner key or signed in on the owner plan; never which user).
+- Short-link payloads are stored encrypted, alongside their id, size, creation and expiry times, delete-token hash, and whether the owner created the link (with the owner key or signed in on the owner plan; not which user). Enabling **Show title in link previews** additionally stores the preview title, description and card image unencrypted and makes them public ([sharing](SHARING.md#link-previews)). Account documents also store wrapped document keys and authenticated ownership metadata, as described in the account sections above.
 - The decryption key is in the link's fragment, which browsers never send to any server. The Worker never logs request bodies, tokens or keys.
 - Cloudflare's own request logs may record IP addresses and paths such as `/api/v1/s/<id>`. They never contain the key.
