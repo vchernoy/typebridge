@@ -47,6 +47,23 @@ describe('session tokens (#435)', () => {
     expect(await check('not-a-token')).toBe('invalid');
   });
 
+  it('accepts only this app\'s session tokens: azp and sid are required (#448)', async () => {
+    const { privateKey, jwk } = await keyPair('k1');
+    const source = fixed([jwk]);
+    const without = (claim: 'azp' | 'sid') => {
+      const claims: Record<string, unknown> = { ...good };
+      delete claims[claim];
+      return claims;
+    };
+    // A token from another template of the same Clerk instance has no session id.
+    expect(await verifySessionToken(await sign(privateKey, without('sid')), config, source, NOW)).toEqual({ ok: false, reason: 'invalid' });
+    expect(await verifySessionToken(await sign(privateKey, without('azp')), config, source, NOW)).toEqual({ ok: false, reason: 'invalid' });
+    for (const bad of [{ sid: '' }, { sid: 7 }, { azp: 7 }, { azp: '' }]) {
+      expect(await verifySessionToken(await sign(privateKey, { ...good, ...bad }), config, source, NOW)).toEqual({ ok: false, reason: 'invalid' });
+    }
+    expect((await verifySessionToken(await sign(privateKey, good), config, source, NOW)).ok).toBe(true);
+  });
+
   it('checks time claims with a small skew', async () => {
     const { privateKey, jwk } = await keyPair('k1');
     const source = fixed([jwk]);

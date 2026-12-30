@@ -27,7 +27,7 @@ const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const issuer='https://live-preview.invalid';
 const jwks={keys:[{...publicKey.export({format:'jwk'}),kid:'local-preview',alg:'RS256'}]};
 const token=()=>{
-  const fields=[{alg:'RS256',kid:'local-preview'},{iss:issuer,sub:'local-preview-owner',azp:origin,exp:Math.floor(Date.now()/1000)+3600}].map(v=>Buffer.from(JSON.stringify(v)).toString('base64url'));
+  const fields=[{alg:'RS256',kid:'local-preview'},{iss:issuer,sub:'local-preview-owner',azp:origin,sid:'sess_local_preview',exp:Math.floor(Date.now()/1000)+3600}].map(v=>Buffer.from(JSON.stringify(v)).toString('base64url'));
   return fields.join('.')+'.'+sign('RSA-SHA256',Buffer.from(fields.join('.')),privateKey).toString('base64url');
 };
 const marker=randomBytes(16).toString('hex');
