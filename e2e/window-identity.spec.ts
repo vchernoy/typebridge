@@ -19,9 +19,11 @@ async function openDocMenu(frame: FrameLocator): Promise<void> {
 }
 
 async function reloadFrame(page: Page, iframeSelector: string): Promise<void> {
-  await page.locator(iframeSelector).evaluate((el: HTMLIFrameElement) => {
+  // The old editor can stay enabled while the replacement document is still loading.
+  await page.locator(iframeSelector).evaluate((el: HTMLIFrameElement) => new Promise<void>(resolve => {
+    el.addEventListener('load', () => resolve(), { once: true });
     el.contentWindow!.location.reload();
-  });
+  }));
 }
 
 test('unscoped / keeps legacy sessionStorage key names', async ({ page }) => {
@@ -40,6 +42,40 @@ test('the two-window test page is not part of the published build', async ({ req
   const worker = await (await request.get('/sw.js')).text();
   expect(worker).toContain('/read.html');
   expect(worker).not.toContain('window-identity-harness');
+});
+
+test('iframe reload waits for the new document before menu interactions (#784)', async ({ page }) => {
+  await page.goto('/window-identity-harness.html');
+  const beta = page.frameLocator('#win-beta');
+  await waitReady(beta);
+  await beta.locator('#editor').fill('Beta retained');
+  await expect(beta.locator('#save-indicator')).toHaveText('Saved');
+  await beta.locator('html').evaluate(el => { el.setAttribute('data-before-reload', 'yes'); });
+
+  let release!: () => void;
+  let held!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const requestHeld = new Promise<void>(resolve => { held = resolve; });
+  await page.route('**/editor.html?window=beta', async route => {
+    held();
+    await blocked;
+    await route.continue();
+  });
+  let finished = false;
+  const reloading = reloadFrame(page, '#win-beta').then(() => { finished = true; });
+  try {
+    await requestHeld;
+    // A round trip through the persistent parent flushes the old evaluate reply, without a sleep.
+    await page.evaluate(() => document.readyState);
+    expect(finished).toBe(false);
+  } finally {
+    release();
+  }
+  await reloading;
+  await waitReady(beta);
+  await expect(beta.locator('html')).not.toHaveAttribute('data-before-reload', 'yes');
+  await expect(beta.locator('#editor')).toHaveValue('Beta retained');
+  await openDocMenu(beta);
 });
 
 test('two iframe windows isolate session hints and share document ownership', async ({ page }) => {
