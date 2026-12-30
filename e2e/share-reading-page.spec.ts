@@ -149,24 +149,28 @@ test('with every window open, Edit a copy still saves and says how to open it', 
   await expect.poll(async () => (await readStoredDocs(page)).some(row => row.text === document.text)).toBe(true);
 });
 
-test('a share link opens offline once TypeBridge itself was opened (it installs offline support)', async ({ page, context }) => {
-  await page.goto('/editor.html');
-  await page.evaluate(async () => {
-    const registration = await navigator.serviceWorker.ready;
-    if (!registration.active) throw new Error('Offline worker did not activate');
-    if (!navigator.serviceWorker.controller) {
-      await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  test('a share link opens offline once TypeBridge itself was opened (it installs offline support)', async ({ page, context }) => {
+    await page.goto('/editor.html');
+    await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.ready;
+      if (!registration.active) throw new Error('Offline worker did not activate');
+      if (!navigator.serviceWorker.controller) {
+        await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+      }
+    });
+    const document = shared({ text: 'Без интернета 🙂' });
+    await context.setOffline(true);
+    try {
+      await page.goto(await linkFor(document));
+      await expect(page.locator('#read-title')).toHaveText(document.title);
+      await expect(page.locator('#read-text')).toHaveText(document.text);
+    } finally {
+      await context.setOffline(false);
     }
   });
-  const document = shared({ text: 'Без интернета 🙂' });
-  await context.setOffline(true);
-  try {
-    await page.goto(await linkFor(document));
-    await expect(page.locator('#read-title')).toHaveText(document.title);
-    await expect(page.locator('#read-text')).toHaveText(document.text);
-  } finally {
-    await context.setOffline(false);
-  }
 });
 
 test('Edit a copy leaves a restored host Focus and opens the copy in a window (#246 review)', async ({ page }) => {

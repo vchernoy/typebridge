@@ -203,21 +203,25 @@ test('opt-out in another tab during hashing cancels the automatic write', async 
   expect(await rows(other)).toEqual([]);
 });
 
-test('unknown-format received source reopens from the library offline after shell installation', async ({ page, context }) => {
-  const p = await payload('Future format', 'Exact future source', 'future-format');
-  await page.goto('/read.html#doc=' + p); await remembered(page);
-  await page.goto('/editor.html'); await expect(page.locator('#editor')).toBeEnabled();
-  await page.evaluate(async () => { await navigator.serviceWorker.ready;
-    if (!navigator.serviceWorker.controller) await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+test.describe('with the offline service worker', () => {
+  // The suite blocks service workers by default (#683); this case needs the real one.
+  test.use({ serviceWorkers: 'allow' });
+  test('unknown-format received source reopens from the library offline after shell installation', async ({ page, context }) => {
+    const p = await payload('Future format', 'Exact future source', 'future-format');
+    await page.goto('/read.html#doc=' + p); await remembered(page);
+    await page.goto('/editor.html'); await expect(page.locator('#editor')).toBeEnabled();
+    await page.evaluate(async () => { await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) await new Promise<void>(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
+    });
+    await context.setOffline(true);
+    try {
+      await page.locator('#doc-menu-open').click(); await page.getByText('Shared with me', { exact: true }).click();
+      const opened = context.waitForEvent('page'); await page.getByRole('link', { name: 'Future format (shared, opens a new tab)' }).click();
+      const reader = await opened; await expect(reader.locator('#read-text')).toHaveText('Exact future source');
+      await expect(reader.locator('#read-notice')).toContainText('cannot show yet'); await remembered(reader);
+      expect(await rows(reader, 'documents')).toEqual([]);
+    } finally { await context.setOffline(false); }
   });
-  await context.setOffline(true);
-  try {
-    await page.locator('#doc-menu-open').click(); await page.getByText('Shared with me', { exact: true }).click();
-    const opened = context.waitForEvent('page'); await page.getByRole('link', { name: 'Future format (shared, opens a new tab)' }).click();
-    const reader = await opened; await expect(reader.locator('#read-text')).toHaveText('Exact future source');
-    await expect(reader.locator('#read-notice')).toContainText('cannot show yet'); await remembered(reader);
-    expect(await rows(reader, 'documents')).toEqual([]);
-  } finally { await context.setOffline(false); }
 });
 
 test('phone library links wrap and removal remains keyboard accessible', async ({ page }) => {
