@@ -14,7 +14,7 @@ import { readHostLayout } from './layout';
 import { migrateStandaloneSession } from './session-migration';
 import { installToolbarFit } from './toolbar-fit';
 import { installWindowManager } from './window-manager';
-import { consumeWelcomeCopy, maybeShowWelcome } from './welcome';
+import { consumeWelcomeCopy, maybeShowWelcome, prepareWelcomeBlank } from './welcome';
 
 const root = document.querySelector<HTMLElement>('#host-root')!;
 const toolbar = document.querySelector<HTMLElement>('#host-toolbar')!;
@@ -77,6 +77,7 @@ try {
   if (requestedDocument !== null && isDocumentId(requestedDocument)
     && !sessionStorage.getItem(scopeSessionKey(ACTIVE_DRAFT_KEY_BASE, 'main'))) initialDocumentId = requestedDocument;
 } catch { /* Optional first-visit optimization; openDocument still handles the request below. */ }
+if (requestedDocument === null) prepareWelcomeBlank();
 const manager = installWindowManager({
   root,
   toolbar,

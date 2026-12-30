@@ -4,7 +4,7 @@
  * at it writes nothing; only **Make my copy** saves it, as a normal Markdown document.
  */
 import exampleSource from './welcome-example.md?raw';
-import { ACTIVE_DRAFT_KEY_BASE, newDraft } from '../editor/drafts';
+import { ACTIVE_DRAFT_KEY_BASE, newDraft, WELCOME_BLANK_KEY } from '../editor/drafts';
 import { listStoredDrafts, openDraftDatabase, reuseOrCreateSharedCopy } from '../editor/indexeddb';
 import { encodeSharePayload } from '../editor/share-link';
 import { sharedCopyFields } from '../editor/shared-copy';
@@ -41,6 +41,12 @@ function seen(): boolean {
 }
 function markSeen(): void {
   try { localStorage.setItem(WELCOME_SEEN_KEY, '1'); } catch { /* Shown again next visit. */ }
+}
+
+/** Before the first window opens: its blank document will be the welcome's, so it is Markdown (#764). */
+export function prepareWelcomeBlank(): void {
+  if (seen()) return;
+  try { sessionStorage.setItem(WELCOME_BLANK_KEY, '1'); } catch { /* The blank document is then plain text. */ }
 }
 
 /** Whether this browser has any saved document; unknown (storage failure) counts as yes. */
@@ -90,7 +96,11 @@ export function consumeWelcomeCopy(openId: string | null): void {
 
 export async function maybeShowWelcome(): Promise<void> {
   if (seen()) return;
-  if (await hasDocuments()) { markSeen(); return; }
+  if (await hasDocuments()) {
+    markSeen();
+    try { sessionStorage.removeItem(WELCOME_BLANK_KEY); } catch { /* It could not be set either. */ }
+    return;
+  }
   if (seen()) return; // Another tab chose meanwhile.
   startNewVisitorInLatin();
   const encoded = await encodeSharePayload({ title: WELCOME_EXAMPLE_TITLE, text: WELCOME_EXAMPLE_SOURCE, format: 'markdown', view: 'rendered', edit: false });

@@ -11,7 +11,9 @@ const prefixes = ['typebridge.recovery.v1.', 'typebridge.pendingDraft.', 'typebr
   // …and the newest account revisions seen here (#446).
   'typebridge.accountLinks.v1', 'typebridge.accountSeen.v1',
   // The short link a tab opened, with its key and document (#568).
-  OPENED_SHORT_STORAGE];
+  OPENED_SHORT_STORAGE,
+  // Which documents were offered Markdown, and that a tab began with the welcome's blank one (#764).
+  'typebridge.markdownOffer.v1', 'typebridge.welcomeBlank.v1'];
 export function clearContentMetadata(storage: Storage): void {
   for (const key of Object.keys(storage)) {
     if ((key === 'typebridge.host.windows.v1' || key.startsWith('typebridge.host.windows.v1.')) || prefixes.some(prefix => key.startsWith(prefix))) storage.removeItem(key);

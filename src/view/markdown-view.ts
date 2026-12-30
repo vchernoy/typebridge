@@ -111,11 +111,12 @@ export function setupMarkdownView(deps: {
       for (const control of visibleStage.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>('input, button, select, textarea')) control.disabled = true;
     }
   };
-  function edit(): void {
-    preferred = 'edit';
+  function show(view: 'edit' | 'rendered'): void {
+    preferred = view;
     if (!deps.memoryView) try { sessionStorage.setItem(deps.key, preferred); } catch { /* Per-window preference is optional. */ }
     sync();
   }
+  const edit = (): void => show('edit');
   async function render(text: string): Promise<void> {
     const started = generation;
     if (!visibleStage) root.textContent = 'Rendering…';
@@ -208,10 +209,7 @@ export function setupMarkdownView(deps: {
   }
   for (const [button, view] of [[editButton, 'edit'], [previewButton, 'rendered']] as const) {
     button.addEventListener('click', () => {
-      if (!deps.canChangeView()) return;
-      preferred = view;
-      if (!deps.memoryView) try { sessionStorage.setItem(deps.key, preferred); } catch { /* Optional. */ }
-      sync();
+      if (deps.canChangeView()) show(view);
     });
   }
   for (const event of ['input', 'historychange']) field.addEventListener(event, sync);
@@ -224,6 +222,7 @@ export function setupMarkdownView(deps: {
     if (pageActive && documentFormat(draft) === 'markdown' && acceptedSource?.id === draft.id && acceptedSource.text === deps.text()) return acceptedSource;
   }
   return { sync, edit,
+    preview: () => show('rendered'),
     /** Preview is the shown view, whether or not its values could be read yet. */
     previewOpen: () => !root.hidden,
     /** Only share values accepted against this exact document and source. */
