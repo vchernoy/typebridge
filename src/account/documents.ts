@@ -19,6 +19,7 @@ import type { Account } from './account';
 import { AccountError, ConflictError } from './client';
 import { readRecords, writeRecords, type RecordStorage } from './device-records';
 import { newestSeen, seenRevisions, staleAt, type Marks, type Stale } from './seen';
+import { keyLineage } from './key-lineage';
 import { decryptStoredDocument, deleteStoredDocument, listDocuments, saveDocumentFenced } from './session';
 
 export const ACCOUNT_LINKS_STORAGE = 'typebridge.accountLinks.v1';
@@ -120,12 +121,14 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
   // Deletes that may have landed although their answer was lost; the next list settles them.
   let unanswered: { accountId: string; revision: number; key: string }[] = [];
   const getLink = (localId: string) => {
-    const key = keyId();
+    const id = keyId();
+    const key = id && keyLineage(id);
     const link = key ? (unstored[key]?.[localId] ?? readRecords<Link>(storage, ACCOUNT_LINKS_STORAGE)[key]?.[localId]) : undefined;
     return link && typeof link.accountId === 'string' && typeof link.revision === 'number' ? link : null;
   };
   // Always under the key that made the request: the page may have switched accounts since.
-  const setLink = (localId: string, accountId: string, revision: number, key: string, fingerprint?: string) => {
+  const setLink = (localId: string, accountId: string, revision: number, keyId: string, fingerprint?: string) => {
+    const key = keyLineage(keyId);
     const link: Link = { accountId, revision, ...(fingerprint ? { fingerprint } : {}) };
     const links = readRecords<Link>(storage, ACCOUNT_LINKS_STORAGE);
     links[key] = { ...links[key], [localId]: link };
@@ -143,7 +146,8 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
 
   // A restored account can eventually reuse an old revision number. Copies from the
   // discarded newer history must ask again, even after the counter catches up (#662).
-  const invalidateNewerLinks = (accountId: string, revision: number, key: string) => {
+  const invalidateNewerLinks = (accountId: string, revision: number, keyId: string) => {
+    const key = keyLineage(keyId);
     const invalidate = (links: Links | undefined): Links | undefined => {
       const newer = Object.entries(links ?? {}).filter(([, link]) => link && typeof link === 'object' && link.accountId === accountId && Number.isSafeInteger(link.revision) && link.revision > revision);
       return newer.length ? { ...links, ...Object.fromEntries(newer.map(([localId]) => [localId, { accountId, revision: 0 }])) } : undefined;
@@ -161,8 +165,9 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
    * `before`: the account's seen marks, read before the request that showed the delete. `goneAt`:
    * the newest revision that may have been deleted.
    */
-  const markDeleted = (accountId: string, revision: number, key: string, before: Marks, goneAt = revision) => {
-    seen.deleted(key, accountId, goneAt, before);
+  const markDeleted = (accountId: string, revision: number, keyId: string, before: Marks, goneAt = revision) => {
+    seen.deleted(keyId, accountId, goneAt, before);
+    const key = keyLineage(keyId);
     const mark = (links: Links | undefined): Links | undefined => {
       const at = Object.entries(links ?? {}).filter(([, link]) => link.accountId === accountId && link.revision === revision);
       return at.length > 0 ? { ...links, ...Object.fromEntries(at.map(([localId, link]) => [localId, { ...link, deleted: true as const }])) } : undefined;
@@ -172,6 +177,13 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
     const links = readRecords<Link>(storage, ACCOUNT_LINKS_STORAGE);
     const marked = mark(links[key]);
     if (marked && !writeRecords(storage, ACCOUNT_LINKS_STORAGE, { ...links, [key]: marked })) unstored[key] = { ...marked, ...unstored[key] };
+  };
+
+  /** After a key that does not decrypt: whether the account's master key is no longer `unlocked`'s, which locks this page. */
+  const keyReplaced = async (unlocked: { keyId: string }): Promise<boolean> => {
+    if (account.unlocked?.keyId !== unlocked.keyId) return true;
+    await account.keyChanged();
+    return account.unlocked?.keyId !== unlocked.keyId;
   };
 
   return {
@@ -234,7 +246,11 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
           return { ok: false, reason: 'document_limit', documentLimit: typeof limit === 'number' ? limit : null, ...(error.body.deletedIncluded === true ? { deletedIncluded: true as const } : {}) };
         }
         if (error instanceof AccountError && error.status === 429) return { ok: false, reason: 'rate_limited' };
-        if (error instanceof AccountError && (error.status === 401 || error.code === 'wrong_key')) return { ok: false, reason: 'locked' };
+        if (error instanceof AccountError && error.code === 'wrong_key') {
+          await account.keyChanged(); // Another device may have replaced the key (#447).
+          return { ok: false, reason: 'locked' };
+        }
+        if (error instanceof AccountError && error.status === 401) return { ok: false, reason: 'locked' };
         return { ok: false, reason: 'failed', status: error instanceof AccountError ? error.status : null };
       }
     },
@@ -258,6 +274,7 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         });
         return { ok: true, keyId: unlocked.keyId, ...listed, docs };
       } catch (error) {
+        if (!(error instanceof AccountError) && (await keyReplaced(unlocked))) return { ok: false, reason: 'locked' };
         return { ok: false, reason: requestProblem(error) };
       }
     },
@@ -277,8 +294,9 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         return { ok: true, id: accountId, revision: stored.revision, keyId: unlocked.keyId, content: { title: stored.title, text: stored.content.text, format: stored.content.format }, ...(stale ? { stale } : {}) };
       } catch (error) {
         if (error instanceof AccountError) return { ok: false, reason: requestProblem(error) };
-        // Opening failed in the browser: a key or envelope that does not decrypt.
-        return { ok: false, reason: 'unreadable' };
+        // Opening failed in the browser: a key or envelope that does not decrypt, perhaps
+        // because another device replaced the master key.
+        return (await keyReplaced(unlocked)) ? { ok: false, reason: 'locked' } : { ok: false, reason: 'unreadable' };
       }
     },
 
@@ -291,7 +309,10 @@ export function accountDocuments(account: Account, given?: RecordStorage): Accou
         await deleteStoredDocument(account.client, unlocked, accountId, revision);
       } catch (error) {
         if (error instanceof ConflictError) return { ok: false, reason: 'conflict' };
-        if (error instanceof AccountError && error.code === 'wrong_key') return { ok: false, reason: 'locked' };
+        if (error instanceof AccountError && error.code === 'wrong_key') {
+          await account.keyChanged();
+          return { ok: false, reason: 'locked' };
+        }
         if (!(error instanceof AccountError) || error.status !== 404) {
           const reason = requestProblem(error);
           if (reason === 'failed') unanswered.push({ accountId, revision, key });

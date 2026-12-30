@@ -8,6 +8,7 @@
  * or anything on a device that never saw the newer revision. Two windows writing at once can
  * leave a mark slightly low, which only weakens the check.
  */
+import { keyLineage } from './key-lineage';
 import { readRecords, writeRecords, type RecordStorage } from './device-records';
 
 export const ACCOUNT_SEEN_STORAGE = 'typebridge.accountSeen.v1';
@@ -40,13 +41,15 @@ export function seenRevisions(storage: () => RecordStorage) {
     for (const [key, marks] of Object.entries(unstored)) all[key] = { ...all[key], ...marks };
     return all;
   };
-  const set = (key: string, changes: Marks) => {
+  // Per account, not per master key: a rotation keeps them (#447).
+  const set = (keyId: string, changes: Marks) => {
+    const key = keyLineage(keyId);
     const all = load();
     all[key] = { ...all[key], ...changes };
     if (writeRecords(storage, ACCOUNT_SEEN_STORAGE, all)) unstored = {};
     else unstored = { ...unstored, [key]: { ...unstored[key], ...changes } };
   };
-  const marks = (key: string): Marks => load()[key] ?? {};
+  const marks = (keyId: string): Marks => load()[keyLineage(keyId)] ?? {};
 
   return {
     /**

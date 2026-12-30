@@ -3,7 +3,7 @@
  * unlock it, manage unlock methods, and save, open and list encrypted documents. The master key
  * exists only in memory here; the server sees wrapped keys and ciphertext only.
  */
-import { AccountClient, ConflictError, type LiveAccountGuard, type StoredDoc, type AccountDispatchGuard } from './client';
+import { AccountClient, AccountError, ConflictError, type LiveAccountGuard, type StoredDoc, type AccountDispatchGuard } from './client';
 import {
   generateKey,
   generateRecoveryCode,
@@ -13,10 +13,14 @@ import {
   unwrapMasterKey,
   wrapDocumentKey,
   wrapMasterKey,
+  rewrapDocumentKey,
   WrongKeyError,
   type UnlockMethod,
 } from './keys';
 import type { PasskeyProvider } from './passkey';
+import { randomId, rotatedKeyId } from './key-lineage';
+
+export { keyLineage } from './key-lineage';
 
 /** The unlocked master key and its id, which every unlock method of the account shares. */
 export interface Unlocked {
@@ -60,8 +64,7 @@ export interface DocumentEntry {
 }
 
 function newKeyId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return `mk_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+  return `mk_${randomId()}`;
 }
 
 export async function accountState(client: AccountClient): Promise<AccountState> {
@@ -154,14 +157,57 @@ export async function unlockWithPasskey(client: AccountClient, passkeys: Passkey
   return { masterKey: await unwrapMasterKey(stored.wrapped, secret), keyId: stored.keyId };
 }
 
+/** A replacement master key and its recovery code, made in the browser but not stored yet (#447). */
+export interface PendingRotation extends PendingSetUp {
+  /** The key it replaces. */
+  fromKeyId: string;
+}
+
+/** The account has Live Share copies, whose keys the current master key wraps: it cannot be replaced yet. */
+export class LiveSharePresentError extends Error {
+  constructor() {
+    super('This account has Live Share copies; its key cannot be replaced');
+    this.name = 'LiveSharePresentError';
+  }
+}
+
+/** Makes a new master key to replace `unlocked`'s, with `recoveryCode` (or a new one); stores nothing. */
+export async function prepareRotation(unlocked: Unlocked, recoveryCode = generateRecoveryCode()): Promise<PendingRotation> {
+  return { masterKey: await generateKey(), keyId: rotatedKeyId(unlocked.keyId), recoveryCode, fromKeyId: unlocked.keyId };
+}
+
 /**
- * Replaces the server's recovery wrapper; old wrapper copies are not revoked (#447). Make the code with
- * generateRecoveryCode and show it before calling, and keep it if this fails: a write whose
- * answer was lost may already have replaced the old code.
+ * Replaces the master key with a prepared one, which revokes every old unlock method (#447): the
+ * recovery code changes, every document's key is wrapped again by the new master key, and the
+ * passkey and passphrase, which wrap the old key, are removed. Afterwards the old code, or a kept
+ * copy of an old wrapper, opens no current document key. Copies of document rows taken before
+ * still open those revisions until they are saved again.
+ *
+ * Safe to retry with the same `pending`: a rotation whose answer was lost counts as done. Lists
+ * again when a save or delete changed the documents meanwhile. Throws ConflictError when the
+ * account's key is not `unlocked`'s any more, LiveSharePresentError while it has Live Share copies.
  */
-export async function replaceRecoveryCode(client: AccountClient, unlocked: Unlocked, recoveryCode: string): Promise<string> {
-  await setUnlockMethod(client, unlocked, 'recovery-code', recoveryCode);
-  return recoveryCode;
+export async function commitRotation(client: AccountClient, unlocked: Unlocked, pending: PendingRotation): Promise<Unlocked> {
+  const result = { masterKey: pending.masterKey, keyId: pending.keyId };
+  if (pending.fromKeyId !== unlocked.keyId) throw new Error('This rotation replaces another key');
+  const recovery = await wrapMasterKey(pending.masterKey, 'recovery-code', pending.recoveryCode);
+  for (let attempt = 0; ; attempt++) {
+    // Already replaced, by this rotation or another: then the listed keys are not the old key's.
+    const keys = await client.keys();
+    if (keys.length > 0 && keys.every((key) => key.keyId === pending.keyId)) return result;
+    if (keys.some((key) => key.keyId !== unlocked.keyId)) throw new ConflictError({ error: 'conflict', keyId: keys.find((key) => key.keyId !== unlocked.keyId)!.keyId });
+    const { docs } = await client.list();
+    const rewrapped = await Promise.all(docs.map(async (doc) => ({ id: doc.id, revision: doc.revision, wrappedKey: await rewrapDocumentKey(unlocked.masterKey, pending.masterKey, doc.wrappedKey, doc.id) })));
+    try {
+      await client.rotate({ fromKeyId: unlocked.keyId, toKeyId: pending.keyId, recovery, docs: rewrapped });
+      return result;
+    } catch (error) {
+      if (error instanceof AccountError && error.code === 'live_share_present') throw new LiveSharePresentError();
+      if (!(error instanceof ConflictError)) throw error;
+      if (error.keyId === pending.keyId) return result; // An earlier attempt landed.
+      if (error.keyId !== unlocked.keyId || attempt >= 4) throw error;
+    }
+  }
 }
 
 /** Removes an unlock method; the server refuses to remove the last one. */

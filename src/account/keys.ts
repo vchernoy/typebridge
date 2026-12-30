@@ -176,6 +176,20 @@ export async function unwrapDocumentKey(masterKey: CryptoKey, wrapped: Sealed, d
   return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, `dk:${documentId}`), false);
 }
 
+/**
+ * Wrap a document key again with another master key (#447), without making it a usable key on
+ * the page: the raw bytes exist only between the two operations and are cleared afterwards.
+ */
+export async function rewrapDocumentKey(fromMasterKey: CryptoKey, toMasterKey: CryptoKey, wrapped: Sealed, documentId: string): Promise<Sealed> {
+  if (wrapped.v !== 1) throw new Error('Unsupported key version');
+  const raw = await open(fromMasterKey, wrapped.iv, wrapped.ct, `dk:${documentId}`);
+  try {
+    return { v: 1, ...(await seal(toMasterKey, raw, `dk:${documentId}`)) };
+  } finally {
+    raw.fill(0);
+  }
+}
+
 /** Which field of a stored document a ciphertext holds. */
 export type DocumentField = 'title' | 'content';
 

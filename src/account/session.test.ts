@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
 import { AccountClient, AccountError, accountsAvailable, ConflictError } from './client';
-import { generateRecoveryCode, WrongKeyError } from './keys';
+import { generateRecoveryCode, unwrapDocumentKey, unwrapMasterKey, WrongKeyError } from './keys';
 import {
   accountState,
   AlreadySetUpError,
@@ -12,7 +12,10 @@ import {
   NoSuchMethodError,
   openStoredDocument,
   removeUnlockMethod,
-  replaceRecoveryCode,
+  commitRotation,
+  keyLineage,
+  LiveSharePresentError,
+  prepareRotation,
   saveDocument,
   setPasskey,
   setUnlockMethod,
@@ -132,8 +135,9 @@ describe('account client and session (#435)', () => {
     await setUnlockMethod(device, created, 'passphrase', 'another long passphrase');
     await expect(unlock(device, 'passphrase', 'correct horse battery staple')).rejects.toBeInstanceOf(WrongKeyError);
 
-    // A new recovery code retires the old one.
-    const code = await replaceRecoveryCode(device, created, generateRecoveryCode());
+    // A new recovery code wrapper replaces the old one on the server (the key stays: see #447 below).
+    const code = generateRecoveryCode();
+    await setUnlockMethod(device, created, 'recovery-code', code);
     await expect(unlock(device, 'recovery-code', created.recoveryCode)).rejects.toBeInstanceOf(WrongKeyError);
     expect((await unlock(device, 'recovery-code', code)).keyId).toBe(created.keyId);
 
@@ -146,6 +150,62 @@ describe('account client and session (#435)', () => {
     await removeUnlockMethod(device, 'passkey-prf');
     await expect(removeUnlockMethod(device, 'recovery-code')).rejects.toMatchObject({ status: 409, code: 'last_key' });
     await expect(removeUnlockMethod(device, 'passphrase')).rejects.toBeInstanceOf(NoSuchMethodError);
+  });
+
+  it('replaces the master key so that old unlock methods and kept copies of their wrappers open nothing (#447)', async () => {
+    const { server, client } = await devices();
+    const device = await client('user_a');
+    const created = await setUpAccount(device);
+    await setUnlockMethod(device, created, 'passphrase', 'correct horse battery staple');
+    await saveDocument(device, created, 'doc-1', 0, { title: 'One', content: 'first' });
+    await saveDocument(device, created, 'doc-2', 0, { title: 'Two', content: 'second' });
+    await saveDocument(device, created, 'doc-3', 0, { title: 'Three', content: 'gone' });
+    await deleteStoredDocument(device, created, 'doc-3', 1);
+    // What someone who read the wrappers before could have kept.
+    const keptWrapper = (await device.keys()).find((key) => key.method === 'recovery-code')!.wrapped;
+
+    // A save from another tab lands while the rotation is under way: it lists again.
+    let raced = false;
+    const racing = new AccountClient(`${TEST_API}/`, async () => testToken('user_a', NOW), async (input, init) => {
+      if (!raced && init?.method === 'POST') {
+        raced = true;
+        await saveDocument(device, created, 'doc-2', 1, { title: 'Two', content: 'second, edited' });
+      }
+      return server.fetch(input, init);
+    });
+    const pending = await prepareRotation(created);
+    expect(keyLineage(pending.keyId)).toBe(created.keyId);
+    const replaced = await commitRotation(racing, created, pending);
+    expect(raced).toBe(true);
+    expect(replaced.keyId).toBe(pending.keyId);
+
+    await expect(unlock(device, 'recovery-code', created.recoveryCode)).rejects.toBeInstanceOf(WrongKeyError);
+    await expect(unlock(device, 'passphrase', 'correct horse battery staple')).rejects.toBeInstanceOf(NoSuchMethodError);
+    expect((await accountState(device)).methods).toEqual(['recovery-code']);
+    // The kept wrapper still opens the old master key, which opens no current document key.
+    const oldKey = await unwrapMasterKey(keptWrapper, created.recoveryCode);
+    for (const doc of (await device.list()).docs) await expect(unwrapDocumentKey(oldKey, doc.wrappedKey, doc.id)).rejects.toBeInstanceOf(WrongKeyError);
+
+    const unlocked = await unlock(device, 'recovery-code', pending.recoveryCode);
+    expect(unlocked.keyId).toBe(pending.keyId);
+    expect(await openStoredDocument(device, unlocked, 'doc-2')).toEqual({ revision: 2, title: 'Two', content: 'second, edited' });
+    expect((await listDocuments(device, unlocked)).docs.map((doc) => doc.title).sort()).toEqual(['One', 'Two']);
+    // A page still holding the old key can no longer write.
+    await expect(saveDocument(device, created, 'doc-1', 1, { title: 'One', content: 'stale' })).rejects.toMatchObject({ code: 'wrong_key' });
+    expect(await saveDocument(device, unlocked, 'doc-1', 1, { title: 'One', content: 'new key' })).toBe(2);
+    // A retry of a rotation whose answer was lost succeeds; one from the replaced key does not.
+    expect((await commitRotation(device, created, pending)).keyId).toBe(pending.keyId);
+    await expect(commitRotation(device, created, await prepareRotation(created))).rejects.toMatchObject({ code: 'conflict', keyId: pending.keyId });
+  });
+
+  it('does not replace the master key while the account has Live Share copies (#447)', async () => {
+    const { server, client } = await devices();
+    const device = await client('user_a');
+    const created = await setUpAccount(device);
+    const columns = (server.d1.db.prepare('PRAGMA table_info(live_share_versions)').all() as { name: string; notnull: number }[]).filter((c) => c.notnull);
+    server.d1.db.prepare(`INSERT INTO live_share_versions (${columns.map((c) => c.name).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(...columns.map((c) => (c.name === 'owner_id' ? 'user_a' : c.name.endsWith('_at') || ['revision', 'epoch', 'size'].includes(c.name) ? 1 : 'a'.repeat(32))));
+    await expect(commitRotation(device, created, await prepareRotation(created))).rejects.toBeInstanceOf(LiveSharePresentError);
+    expect((await unlock(device, 'recovery-code', created.recoveryCode)).keyId).toBe(created.keyId);
   });
 
   it('saves with revisions, reports conflicts, lists and deletes', async () => {

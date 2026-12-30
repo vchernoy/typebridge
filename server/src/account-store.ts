@@ -29,7 +29,19 @@ export interface KeyRow {
 export type KeyResult = { ok: true; version: number } | { ok: false; version: number | null; keyId: string | null };
 
 /** `fingerprint` names the exact stored revision (see `fingerprint()`): the written one, or on a refusal the current one. */
-export type PutResult = { ok: true; revision: number; fingerprint: string } | { ok: false; revision: number | null; fingerprint?: string; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; documentLimit?: 'live' | 'total'; tryAgain?: true };
+/** `wrongKey`: the write named another master key than the account's now (its id, null if none). */
+export type PutResult = { ok: true; revision: number; fingerprint: string } | { ok: false; revision: number | null; fingerprint?: string; deletedRevision?: number; quotaExceeded?: true; usedBytes?: number; documentLimit?: 'live' | 'total'; tryAgain?: true; wrongKey?: string | null };
+
+/** A master key replacement (#447): every live document's key wrapped again by the new master key. */
+export interface Rotation {
+  fromKeyId: string;
+  toKeyId: string;
+  /** The new master key wrapped by the new recovery code (a stored envelope). */
+  recovery: string;
+  docs: { id: string; revision: number; wrappedKey: string }[];
+}
+
+export type RotateResult = { ok: true; version: number } | { ok: false; reason: 'conflict'; keyId: string | null } | { ok: false; reason: 'live_share' };
 
 /** What a user may store; null means unlimited (the owner plan). */
 export interface AccountLimits {
@@ -135,6 +147,65 @@ export class AccountStore {
     return { ok: false, ...state };
   }
 
+  /** The account's master key id, or null before set-up. */
+  async keyId(userId: string): Promise<string | null> {
+    const row = await this.db.prepare('SELECT key_id FROM account_keys WHERE user_id = ? LIMIT 1').bind(userId).first<{ key_id: string }>();
+    return row?.key_id ?? null;
+  }
+
+  /**
+   * Replaces the master key (#447) in one transaction: every live document's key wrapped again,
+   * the recovery code's wrapper switched to the new key, and every other unlock method, which
+   * wraps the old key, removed. Only if `fromKeyId` is the account's key and `docs` names every
+   * live document at its current revision; otherwise nothing changes. Asked again after it
+   * succeeded (a lost answer), it succeeds again. Refused while the account has Live Share copies,
+   * whose keys the old master key wraps.
+   */
+  async rotate(userId: string, rotation: Rotation, now: number): Promise<RotateResult> {
+    if (!this.db.batch) throw new Error('D1 batch is required');
+    const docs = JSON.stringify(rotation.docs);
+    // Everything is decided by this condition, evaluated before anything changes; each statement
+    // repeats it, and the batch is one transaction.
+    const ready = `EXISTS (SELECT 1 FROM account_keys WHERE user_id = ?1 AND key_id = ?2)
+      AND NOT EXISTS (SELECT 1 FROM account_keys WHERE user_id = ?1 AND key_id <> ?2)
+      AND NOT EXISTS (SELECT 1 FROM live_share_docs WHERE owner_id = ?1)
+      AND NOT EXISTS (SELECT 1 FROM live_share_versions WHERE owner_id = ?1)
+      AND (SELECT COUNT(*) FROM account_docs WHERE owner_id = ?1) = json_array_length(?4)
+      AND NOT EXISTS (SELECT 1 FROM json_each(?4) AS j WHERE NOT EXISTS (
+        SELECT 1 FROM account_docs AS d WHERE d.owner_id = ?1 AND d.id = json_extract(j.value, '$.id') AND d.revision = json_extract(j.value, '$.revision')))`;
+    const [, switched] = await this.db.batch<{ version: number }>([
+      // The materialized list drives the join, one primary-key lookup per document; joined to
+      // json_each directly, SQLite scans the list once per document (seconds for 2,000).
+      this.db
+        .prepare(
+          `WITH j(id, wrapped) AS MATERIALIZED (SELECT json_extract(value, '$.id'), json_extract(value, '$.wrappedKey') FROM json_each(?4))
+           UPDATE account_docs SET wrapped_key = j.wrapped, size = size - length(wrapped_key) + length(j.wrapped)
+           FROM j WHERE account_docs.owner_id = ?1 AND account_docs.id = j.id AND ${ready}`,
+        )
+        .bind(userId, rotation.fromKeyId, rotation.toKeyId, docs),
+      this.db
+        .prepare(
+          `INSERT INTO account_keys (user_id, method, key_id, wrapped, version, updated_at)
+           SELECT ?1, 'recovery-code', ?3, ?5, COALESCE((SELECT version FROM account_key_tombstones WHERE user_id = ?1 AND method = 'recovery-code'), 0) + 1, ?6 WHERE ${ready}
+           ON CONFLICT (user_id, method) DO UPDATE SET key_id = excluded.key_id, wrapped = excluded.wrapped, version = account_keys.version + 1, updated_at = excluded.updated_at
+           RETURNING version`,
+        )
+        .bind(userId, rotation.fromKeyId, rotation.toKeyId, docs, rotation.recovery, now),
+      // Only once the recovery code wraps the new key: the methods that still wrap the old one.
+      this.db
+        .prepare(`DELETE FROM account_keys WHERE user_id = ?1 AND key_id <> ?3 AND EXISTS (SELECT 1 FROM account_keys WHERE user_id = ?1 AND method = 'recovery-code' AND key_id = ?3)`)
+        .bind(userId, rotation.fromKeyId, rotation.toKeyId),
+    ]);
+    const version = switched?.results[0]?.version;
+    if (version !== undefined) return { ok: true, version };
+    const keys = await this.keys(userId);
+    const recovery = keys.find((key) => key.method === 'recovery-code');
+    if (recovery?.key_id === rotation.toKeyId && keys.every((key) => key.key_id === rotation.toKeyId)) return { ok: true, version: recovery.version };
+    const live = await this.db.prepare('SELECT (EXISTS (SELECT 1 FROM live_share_docs WHERE owner_id = ?1) OR EXISTS (SELECT 1 FROM live_share_versions WHERE owner_id = ?1)) AS present').bind(userId).first<{ present: number }>();
+    if (live?.present) return { ok: false, reason: 'live_share' };
+    return { ok: false, reason: 'conflict', keyId: keys[0]?.key_id ?? null };
+  }
+
   private async keyState(userId: string, method: UnlockMethod): Promise<{ version: number | null; keyId: string | null }> {
     const rows = await this.keys(userId);
     return { version: rows.find((row) => row.method === method)?.version ?? null, keyId: rows[0]?.key_id ?? null };
@@ -187,8 +258,10 @@ export class AccountStore {
    * With `fence` (an object key from `resolveFence`) only that exact stored revision is replaced,
    * so a write from a revision whose history a restore discarded is a conflict even when the
    * revision number has caught up again (#662).
+   * With `keyId` the write also needs the account's master key to be that one, checked in the
+   * same statement, so a save sealed with a key replaced meanwhile is refused (#447).
    */
-  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits, keepDeleted = false, liveGuard?: LiveSaveBackGuard, fence?: string): Promise<PutResult> {
+  async put(userId: string, id: string, base: number, meta: { wrappedKey: string; sealedTitle: string }, content: Uint8Array, now: number, { quotaBytes, maxDocuments }: AccountLimits, keepDeleted = false, liveGuard?: LiveSaveBackGuard, fence?: string, keyId?: string): Promise<PutResult> {
     if (liveGuard && (base < 1 || !keepDeleted || !validLiveIncarnation(liveGuard.incarnation))) return { ok: false, revision: null };
     if (fence !== undefined && (base < 1 || liveGuard)) return { ok: false, revision: null };
     const guard = liveGuard ? ` AND object_key = ? AND EXISTS (
@@ -204,8 +277,9 @@ export class AccountStore {
     await this.objects.put(objectKey, content);
     // The quota, and the upload's claim: if a cleanup has fenced or collected the claim (and so
     // may be deleting the object), the row must not take the object.
-    const quota = '(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?) AND EXISTS (SELECT 1 FROM account_orphans WHERE object_key = ? AND since > 0)';
-    const quotaValues = [quotaBytes, userId, id, size, quotaBytes, objectKey];
+    const ownKey = keyId === undefined ? '' : ' AND EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id = ?)';
+    const quota = `(? IS NULL OR (SELECT COALESCE(SUM(size), 0) FROM account_docs WHERE owner_id = ? AND id <> ?) + ? <= ?) AND EXISTS (SELECT 1 FROM account_orphans WHERE object_key = ? AND since > 0)${ownKey}`;
+    const quotaValues = [quotaBytes, userId, id, size, quotaBytes, objectKey, ...(keyId === undefined ? [] : [userId, keyId])];
     // The new revision is always base + 1, which the browser sealed the content for. An existing
     // document must be at `base`; an absent one must have been deleted at `base` (0 if never).
     let won =
@@ -236,6 +310,10 @@ export class AccountStore {
     const claimed = await this.db.prepare('SELECT 1 AS one FROM account_orphans WHERE object_key = ? AND since > 0').bind(objectKey).first();
     await this.release(objectKey);
     if (!claimed) return { ok: false, ...state, tryAgain: true };
+    if (keyId !== undefined) {
+      const current = await this.keyId(userId);
+      if (current !== keyId) return { ok: false, ...state, wrongKey: current };
+    }
     if (liveGuard) return { ok: false, ...state };
     if ((state.revision ?? state.deletedRevision ?? 0) !== base || (!mayInsert && state.revision === null)) return { ok: false, ...state };
     // Same revision number, another stored revision: its history was replaced (#662).
@@ -253,9 +331,14 @@ export class AccountStore {
   }
 
   /** Deletes the document only at `revision`, so a delete never discards a newer save. */
-  async delete(userId: string, id: string, revision: number, now: number): Promise<{ ok: true; revision: number } | { ok: false; revision: number | null }> {
-    const row = await this.db.prepare('DELETE FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ? RETURNING object_key').bind(userId, id, revision).first<{ object_key: string }>();
+  async delete(userId: string, id: string, revision: number, now: number, keyId?: string): Promise<{ ok: true; revision: number } | { ok: false; revision: number | null; wrongKey?: string | null }> {
+    const ownKey = keyId === undefined ? '' : ' AND EXISTS (SELECT 1 FROM account_keys WHERE user_id = ? AND key_id = ?)';
+    const row = await this.db.prepare(`DELETE FROM account_docs WHERE owner_id = ? AND id = ? AND revision = ?${ownKey} RETURNING object_key`).bind(userId, id, revision, ...(keyId === undefined ? [] : [userId, keyId])).first<{ object_key: string }>();
     if (!row) {
+      if (keyId !== undefined) {
+        const current = await this.keyId(userId);
+        if (current !== keyId) return { ok: false, revision: null, wrongKey: current };
+      }
       const current = await this.db.prepare('SELECT revision FROM account_docs WHERE owner_id = ? AND id = ?').bind(userId, id).first<{ revision: number }>();
       return { ok: false, revision: current?.revision ?? null };
     }
