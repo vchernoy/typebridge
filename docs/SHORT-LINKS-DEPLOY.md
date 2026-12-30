@@ -21,7 +21,7 @@ The Cloudflare free plan is enough: Workers, D1 (the metadata table), R2 (the en
 - **Owner key.** Requests with `Authorization: Bearer <owner key>` may choose `never` or any number of days, may change the expiry of an existing blob, may delete any blob, and skip the rate limits. The Worker keeps only the key's SHA-256 hash.
 - **Owner plan ([#435](https://github.com/vchernoy/typebridge/issues/435)).** With sign-in on, a session token of a user listed in `ACCOUNT_UNLIMITED_USERS` may also create links with `never` or any number of days and change an existing link's expiry, so the owner needs no owner key while signed in. A free-plan user's token gets only the free choices. The link records only that the owner made it, never the user id. The app sends the token only for an expiry beyond the free ones, so free links stay anonymous even when signed in. `GET /api/v1/me` returns `{userId, plan, shortLinkExpiries}`; `plan` is `owner` or `free` for now. Paid plans later change only where the plan comes from (`server/src/plans.ts`).
 - **Size.** At most `MAX_BLOB_BYTES` (default 36,029): 36,000 compressed bytes, the long-link budget, plus the version byte, IV and authentication tag.
-- **Rate limits.** 10 uploads and 120 reads per minute per IP address; see `[[ratelimits]]` in `wrangler.toml`.
+- **Rate limits.** 10 uploads and 120 reads per minute per IPv4 address or IPv6 /64 network; see `[[ratelimits]]` in `wrangler.toml`.
 - **Browsers.** Only `https://typebridge.net` (`ALLOWED_ORIGIN`) may call the API from a page; other sites get `403`.
 
 ## One-time setup

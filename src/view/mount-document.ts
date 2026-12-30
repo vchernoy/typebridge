@@ -7,7 +7,7 @@ import '@vchernoy/active-runtime/style.css';
 // Keep the host palette available even before the reader loads.
 import '../../vendor/active-md/styles.css';
 import './active-renderer.css';
-import './document-controls.css';
+import './theme-controls.css';
 import { fitFractionFences } from './math-fences';
 
 /**
