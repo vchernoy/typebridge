@@ -127,3 +127,31 @@ test('embedded attribution stays above an author text input labelled Password', 
     await expect(attribution).toBeVisible();
   }
 });
+
+// Only the first-visit welcome's own example leaves the attribution out; any other same-origin
+// page that frames embed.html, such as the editor, keeps it (#755, follow-up from #747).
+test('a same-origin parent other than the welcome example keeps the embedded attribution', async ({ page }) => {
+  const src = await link(markdown('Framed by another TypeBridge page.'));
+  await page.route('**/frame-parent.html', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><title>Parent</title>
+    <iframe id="plain" src="${src}" title="Plain"></iframe>
+    <iframe id="lookalike" class="welcome-example" src="${src}" title="Look-alike"></iframe>
+    <dialog id="welcome-dialog" open><iframe id="welcome" class="welcome-example" src="${src}" title="Welcome"></iframe></dialog>` }));
+  await page.goto('/frame-parent.html');
+  for (const id of ['plain', 'lookalike', 'welcome']) {
+    await expect(page.frameLocator('#' + id).locator('#embed-content')).toContainText('Framed by another TypeBridge page.');
+  }
+  await expect(page.frameLocator('#plain').getByRole('complementary', { name: 'About this embedded document' })).toBeVisible();
+  await expect(page.frameLocator('#lookalike').getByRole('complementary', { name: 'About this embedded document' })).toBeVisible();
+  await expect(page.frameLocator('#welcome').locator('#embed-provenance')).toBeHidden();
+});
+
+// The title and the sentence are separate for assistive technology, not "…TypeBridge Content…" (#755).
+test('the embedded attribution title and its sentence are separate in the accessibility tree', async ({ page }) => {
+  await page.goto(await link(markdown('Text.')));
+  const attribution = page.getByRole('complementary', { name: 'About this embedded document' });
+  await expect(attribution).toMatchAriaSnapshot(`
+    - complementary "About this embedded document":
+      - strong: Embedded document · TypeBridge
+      - paragraph: Content is provided by the document’s author. Do not enter passwords or payment details in shared documents.
+  `);
+});

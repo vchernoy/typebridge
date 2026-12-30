@@ -1,23 +1,19 @@
 import { expect, it } from 'vitest';
-import { framedByTypeBridge } from './embed-frame';
+import { framedByWelcomeExample } from './embed-frame';
 
-type Win = Parameters<typeof framedByTypeBridge>[0];
-const at = (origin: string) => ({ origin }) as Location;
+type Win = Parameters<typeof framedByWelcomeExample>[0];
+/** A same-origin parent's iframe element; `matches` stands in for the selector the welcome satisfies. */
+const frame = (welcome: boolean) => ({ frameElement: { matches: (selector: string) => welcome && selector === '#welcome-dialog > iframe.welcome-example' } }) as unknown as Win;
 
-it('keeps the embed attribution unless a same-origin TypeBridge page frames it (#677)', () => {
-  const top = { location: at('https://typebridge.net') } as { parent?: unknown; location: Location };
-  top.parent = top;
-  expect(framedByTypeBridge(top as Win)).toBe(false);
-
-  const sameOrigin = { parent: { location: at('https://typebridge.net') }, location: at('https://typebridge.net') };
-  expect(framedByTypeBridge(sameOrigin as unknown as Win)).toBe(true);
-
-  const otherSite = { parent: { location: at('https://blog.example') }, location: at('https://typebridge.net') };
-  expect(framedByTypeBridge(otherSite as unknown as Win)).toBe(false);
-
-  // A cross-origin parent's location throws on read in real browsers; sandboxed frames are opaque.
-  const crossOrigin = { parent: { get location(): Location { throw new DOMException('blocked', 'SecurityError'); } }, location: at('https://typebridge.net') };
-  expect(framedByTypeBridge(crossOrigin as unknown as Win)).toBe(false);
-  const sandboxed = { parent: { location: at('https://typebridge.net') }, location: at('null') };
-  expect(framedByTypeBridge(sandboxed as unknown as Win)).toBe(false);
+it('leaves out the embed attribution only inside the welcome example frame (#677, #755)', () => {
+  expect(framedByWelcomeExample(frame(true))).toBe(true);
+  // Another same-origin TypeBridge page, such as the editor, framing embed.html keeps the notice.
+  expect(framedByWelcomeExample(frame(false))).toBe(false);
+  // Top level, another site, and a frame sandboxed without allow-same-origin all see a null
+  // frameElement: the sandboxed document's own origin is opaque (`self.origin === 'null'`),
+  // although its `location.origin` still names TypeBridge.
+  expect(framedByWelcomeExample({ frameElement: null })).toBe(false);
+  // A browser that refuses the access instead of returning null keeps the notice too.
+  const refused = { get frameElement(): Element { throw new DOMException('blocked', 'SecurityError'); } };
+  expect(framedByWelcomeExample(refused)).toBe(false);
 });
