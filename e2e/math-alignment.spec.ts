@@ -7,6 +7,10 @@ input x = 8
 
 :input[x]
 
+Compare $i$ with $x^i=i$ and $\frac{355}{113}$ in prose.
+
+Wide $a=1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18+19+20$
+
 $$
 \begin{aligned}
 P_n &= P_0(1+r/100)^n \\
@@ -24,6 +28,29 @@ x = 1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18+19+20
 $$`.replaceAll('\\`', '`');
 
 async function assertAligned(root: Locator): Promise<void> {
+  const inline = root.locator('p').filter({ hasText: 'Compare' }).locator('.active-math');
+  await expect(inline).toHaveCount(3);
+  // Zero-height inline blocks sit on the baseline of the surrounding line.
+  const offsets = await inline.evaluateAll(async formulas => {
+    await document.fonts.ready;
+    return formulas.map(formula => {
+      const outer = document.createElement('span');
+      outer.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+      const inner = outer.cloneNode() as HTMLElement;
+      formula.before(outer);
+      formula.querySelector('math')!.before(inner);
+      const offset = inner.getBoundingClientRect().top - outer.getBoundingClientRect().top;
+      outer.remove();
+      inner.remove();
+      return Math.abs(offset);
+    });
+  });
+  expect(Math.max(...offsets)).toBeLessThan(0.5);
+  const wideInline = root.locator('p').filter({ hasText: 'Wide' }).locator('.active-math');
+  expect(await wideInline.evaluate(el => {
+    el.scrollLeft = el.scrollWidth;
+    return el.scrollLeft > 0 && el.clientWidth <= el.parentElement!.clientWidth;
+  })).toBe(true);
   const signs = root.locator('mtable[columnalign="right left"] > mtr > mtd:nth-child(2) mo').filter({ hasText: /^(=|≈)$/ });
   await expect(signs).toHaveCount(3);
   await expect.poll(async () => {

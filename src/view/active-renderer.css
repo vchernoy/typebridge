@@ -75,11 +75,13 @@
   max-width: 100%;
   box-sizing: border-box;
 }
+/* A scrollable inline-block loses its text baseline. Inline flex exports
+   the first item's baseline while keeping wide formulas scrollable. */
 .active-reading .active-math {
-  display: inline-block;
+  display: inline-flex;
   max-width: 100%;
   overflow-x: auto;
-  vertical-align: middle;
+  vertical-align: baseline;
 }
 .active-reading .active-math-display {
   display: block;
