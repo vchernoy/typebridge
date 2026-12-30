@@ -249,6 +249,30 @@ test('returning to the reading page from the back-forward cache makes Edit a cop
   await expect(page.locator('#read-status')).toBeEmpty();
 });
 
+// The renderer keeps supported ActiveMD text inputs, and an author can label one "Password".
+// The attribution must stay above it and in view (#677, follow-up from the #675 review).
+test('reader attribution stays above an author text input labelled Password', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto(await linkFor(shared({
+    title: 'Sign in to Example Bank', heading: false, format: 'markdown', view: 'rendered', edit: false,
+    text: '# Sign in to Example Bank\n\n```calc\ninput pw = ""\n```\n\n:edit[Password]{input=pw}',
+  })));
+  const attribution = page.getByRole('complementary', { name: 'About this shared document' });
+  const field = page.getByRole('textbox', { name: 'Password' });
+  await expect(field).toBeVisible();
+  await expect(page.locator('#read-text h1')).toHaveText('Sign in to Example Bank');
+  await expect(page.locator('#read-title')).toBeHidden();
+  // It is an ordinary text box: no password field or form reaches the page.
+  await expect(field).toHaveAttribute('type', 'text');
+  await expect(page.locator('#read-text input[type=password], #read-text form')).toHaveCount(0);
+  await expect(attribution).toBeVisible();
+  await expect(attribution).toBeInViewport();
+  await expect(attribution).toContainText('Do not enter passwords or payment details');
+  const [notice, input] = await Promise.all([attribution.boundingBox(), field.boundingBox()]);
+  expect(notice!.y + notice!.height).toBeLessThanOrEqual(input!.y);
+  expect(await attribution.evaluate(el => el.compareDocumentPosition(document.querySelector('#read-text input')!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
+});
+
 // App-owned provenance must survive sender-controlled headings and untrusted markup (#674).
 test('shared content cannot replace reader attribution or introduce credential forms', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
