@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { encodeSharePayload } from '../src/editor/share-link';
-import { openSettings } from './settings-helpers';
+import { closeSettings, openSettings } from './settings-helpers';
 
 // Settings → Appearance → Style (ActiveMD 0.13.0 styles.css): the app and rendered documents.
 const source = '```calc\ninput x = 2 in 0..10\n```\n\n:slider[Amount]{input=x step=1}\n\n:::question{type=single}\nPick\n\n::choice[A]{correct}\n::choice[B]\n:::\n\n::quiz-submit[Check]';
@@ -35,7 +35,7 @@ test('Style restyles the app and rendered documents, persists, reaches shared pa
   await expect(html(page)).not.toHaveAttribute('data-active-style');
 
   await openSettings(page);
-  await expect(styleSelect(page).locator('option')).toHaveText(['Plain', 'Hand-drawn', 'Bold (neo-brutalism)', 'Notebook', 'Chalkboard']);
+  await expect(styleSelect(page).locator('option')).toHaveText(['Plain', 'Hand-drawn', 'Bold (neo-brutalism)', 'Notebook', 'Chalkboard', 'Paper', 'Technical', 'High Contrast']);
   await expect(styleSelect(page)).toHaveValue('plain');
   await styleSelect(page).selectOption('brutal');
   await expect(html(page)).toHaveAttribute('data-active-style', 'brutal');
@@ -156,7 +156,7 @@ test('plain corners follow browser support and reset when changing styles', asyn
 test('document navigation, secondary actions and fields use the selected profile', async ({ page }) => {
   await page.goto('/editor.html');
   await openSettings(page);
-  for (const style of ['plain', 'sketch', 'brutal', 'notebook', 'chalkboard']) {
+  for (const style of ['plain', 'sketch', 'brutal', 'notebook', 'chalkboard', 'paper', 'technical', 'contrast']) {
     await styleSelect(page).selectOption(style);
     const radius = (selector: string) => page.locator(selector).first().evaluate(el => getComputedStyle(el).borderTopLeftRadius);
     expect(await radius('#share-open')).toBe(await radius('#settings-open'));
@@ -172,4 +172,51 @@ test('document navigation, secondary actions and fields use the selected profile
       expect(await radius('#doc-menu')).toBe('16px');
     }
   }
+});
+
+test('new profiles and compact density persist together across reload', async ({ page }) => {
+  await page.goto('/editor.html');
+  await openSettings(page);
+  await page.locator('#density').selectOption('compact');
+  await page.locator('#appearance').selectOption('dark');
+  for (const id of ['paper', 'technical', 'contrast']) {
+    await styleSelect(page).selectOption(id);
+    await expect(html(page)).toHaveAttribute('data-active-style', id);
+    await expect(page.locator('#settings-open')).toHaveCSS('border-top-width', id === 'contrast' ? '3px' : '2px');
+  }
+  await page.reload();
+  await expect(html(page)).toHaveAttribute('data-density', 'compact');
+  await expect(html(page)).toHaveAttribute('data-active-style', 'contrast');
+  await expect(html(page)).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+});
+
+// The 0.45.0 upgrade removes the old controls shim, but its new theme spacing is unreleased.
+test('standalone toggles and compact groups keep theme spacing after the runtime upgrade (#779)', async ({ page }) => {
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await page.locator('#editor').fill('```calc\ninput enabled = 1 in 0..1\n```\n\n:checkbox[Include fee]{input=enabled}\n\n:::controls[Options]\n:checkbox[Include tax]{input=enabled}\n:::\n\n:value[enabled]');
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#document-format').selectOption('markdown');
+  await page.locator('#doc-menu-open').click();
+  await page.locator('#document-view-preview').click();
+  const root = page.locator('#rendered-document');
+  const toggle = root.locator('.active-toggle').first();
+  const box = toggle.locator('input[type="checkbox"]');
+  for (const style of ['plain', 'sketch', 'brutal', 'notebook', 'chalkboard', 'paper', 'technical', 'contrast']) {
+    await openSettings(page);
+    await styleSelect(page).selectOption(style);
+    await closeSettings(page);
+    expect(await toggle.evaluate(el => parseFloat(getComputedStyle(el).columnGap))).toBeGreaterThan(0);
+    await expect(box).toBeChecked();
+    await box.focus();
+    await page.keyboard.press('Space');
+    await expect(root.locator('output[data-active-value="enabled"]')).toHaveText('0');
+    await page.keyboard.press('Space');
+    await expect(root.locator('output[data-active-value="enabled"]')).toHaveText('1');
+  }
+  const comfortable = await root.locator('.active-controls').evaluate(el => parseFloat(getComputedStyle(el).paddingBlockStart));
+  await openSettings(page);
+  await page.locator('#density').selectOption('compact');
+  await closeSettings(page);
+  expect(await root.locator('.active-controls').evaluate(el => parseFloat(getComputedStyle(el).paddingBlockStart))).toBeLessThan(comfortable);
 });

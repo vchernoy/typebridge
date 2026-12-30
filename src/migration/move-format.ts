@@ -17,6 +17,7 @@ export const MOVE_VERSION = 1;
 /** Settings worth carrying over: preferences people chose, not window layout or transient state. */
 export const MOVED_SETTINGS = [
   'typebridge.appearance.v1',
+  'typebridge.density.v1',
   'typebridge.style.v1',
   'typebridge.sketch.v1',
   'typebridge.transliteration.enabled.v1',
