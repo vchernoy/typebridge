@@ -35,7 +35,7 @@ test('Style restyles the app and rendered documents, persists, reaches shared pa
   await expect(html(page)).not.toHaveAttribute('data-active-style');
 
   await openSettings(page);
-  await expect(styleSelect(page).locator('option')).toHaveText(['Plain', 'Hand-drawn', 'Bold (neo-brutalism)', 'Notebook', 'Chalkboard']);
+  await expect(styleSelect(page).locator('option')).toHaveText(['Plain', 'Hand-drawn', 'Bold (neo-brutalism)', 'Notebook', 'Chalkboard', 'Paper', 'Technical', 'High Contrast']);
   await expect(styleSelect(page)).toHaveValue('plain');
   await styleSelect(page).selectOption('brutal');
   await expect(html(page)).toHaveAttribute('data-active-style', 'brutal');
@@ -156,7 +156,7 @@ test('plain corners follow browser support and reset when changing styles', asyn
 test('document navigation, secondary actions and fields use the selected profile', async ({ page }) => {
   await page.goto('/editor.html');
   await openSettings(page);
-  for (const style of ['plain', 'sketch', 'brutal', 'notebook', 'chalkboard']) {
+  for (const style of ['plain', 'sketch', 'brutal', 'notebook', 'chalkboard', 'paper', 'technical', 'contrast']) {
     await styleSelect(page).selectOption(style);
     const radius = (selector: string) => page.locator(selector).first().evaluate(el => getComputedStyle(el).borderTopLeftRadius);
     expect(await radius('#share-open')).toBe(await radius('#settings-open'));
@@ -172,4 +172,20 @@ test('document navigation, secondary actions and fields use the selected profile
       expect(await radius('#doc-menu')).toBe('16px');
     }
   }
+});
+
+test('new profiles and compact density persist together across reload', async ({ page }) => {
+  await page.goto('/editor.html');
+  await openSettings(page);
+  await page.locator('#density').selectOption('compact');
+  await page.locator('#appearance').selectOption('dark');
+  for (const id of ['paper', 'technical', 'contrast']) {
+    await styleSelect(page).selectOption(id);
+    await expect(html(page)).toHaveAttribute('data-active-style', id);
+    await expect(page.locator('#settings-open')).toHaveCSS('border-top-width', id === 'contrast' ? '3px' : '2px');
+  }
+  await page.reload();
+  await expect(html(page)).toHaveAttribute('data-density', 'compact');
+  await expect(html(page)).toHaveAttribute('data-active-style', 'contrast');
+  await expect(html(page)).toHaveCSS('background-color', 'rgb(0, 0, 0)');
 });

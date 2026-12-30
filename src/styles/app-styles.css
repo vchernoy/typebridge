@@ -19,7 +19,7 @@
   --app-tilt: -0.4deg;
   --app-button-fill: var(--button-background);
   --app-button-text: var(--button-text);
-  --app-font: inherit;
+  --app-font: "Caveat", "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive;
 }
 :root[data-active-style="brutal"] {
   --app-ink: var(--text);
@@ -155,7 +155,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   :is(section, .confirm-dialog) {
   border: var(--app-border) solid var(--app-ink);
@@ -166,7 +169,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   .settings-group {
   border-radius: var(--app-shape-1);
@@ -177,7 +183,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   button:not(.text-button, .resize-grip, .active-doc *) {
   border: var(--app-border) solid var(--app-ink);
@@ -193,7 +202,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   button:not(.text-button, .resize-grip, .active-doc *, .document-view *):hover:not(:disabled) {
   box-shadow: var(--app-shadow-hover) var(--app-ink);
@@ -203,7 +215,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   button:not(.text-button, .resize-grip, .active-doc *, .document-view *):active:not(:disabled) {
   box-shadow: none;
@@ -213,7 +228,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   button:not(.text-button, .resize-grip, .active-doc *):disabled {
   border-style: dashed;
@@ -226,7 +244,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   button[aria-pressed="true"]:not(.text-button, .resize-grip, .active-doc *) {
   background: var(--app-ink);
@@ -239,7 +260,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   :is(textarea, select, input:is([type="text"], [type="search"], [type="number"], [type="url"], :not([type]))):not(
     .active-doc *
@@ -253,7 +277,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   input[type="checkbox"]:not([role="switch"], .active-doc *) {
   appearance: none;
@@ -274,7 +301,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   input[type="checkbox"]:not([role="switch"], .active-doc *)::before {
   content: "";
@@ -291,7 +321,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   input[type="checkbox"]:not([role="switch"], .active-doc *):checked::before {
   transform: scale(1);
@@ -302,7 +335,10 @@
     [data-active-style="sketch"],
     [data-active-style="brutal"],
     [data-active-style="notebook"],
-    [data-active-style="chalkboard"]
+    [data-active-style="chalkboard"],
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"]
   )
   :focus-visible {
   outline: 3px dashed var(--focus);
@@ -366,4 +402,89 @@
 }
 :root[data-active-style="brutal"] #clear {
   color: #702f00;
+}
+
+/* Caveat 600, @fontsource/caveat 6.0.1 (SIL OFL 1.1, /fonts/Caveat-OFL.txt). */
+@font-face {
+  font-family: "Caveat";
+  font-weight: 600;
+  font-display: swap;
+  src: url("./caveat/latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+2010-205E, U+20AC;
+}
+
+/* Caveat 600, @fontsource/caveat 6.0.1 (SIL OFL 1.1, /fonts/Caveat-OFL.txt). */
+@font-face {
+  font-family: "Caveat";
+  font-weight: 600;
+  font-display: swap;
+  src: url("./caveat/cyrillic.woff2") format("woff2");
+  unicode-range: U+0400-045F, U+0490-0491, U+2116;
+}
+
+/* Bind the editor and reader to the same palette, including dark mode. */
+:root:is([data-active-style="paper"], [data-active-style="technical"], [data-active-style="contrast"]) {
+  --background: var(--theme-bg);
+  --surface: var(--theme-surface);
+  --dialog-surface: var(--surface);
+  --text: var(--theme-text);
+  --muted: color-mix(in srgb, var(--text) 82%, var(--surface));
+  --border: color-mix(in srgb, var(--text) var(--as-box-mix), var(--surface));
+  --control-border: var(--text);
+  --panel-border: var(--border);
+  --button-background: var(--theme-action);
+  --button-text: var(--theme-on-action);
+  --accent: var(--theme-action);
+  --brand: var(--accent);
+  --focus: var(--accent);
+  --switch-border: var(--text);
+  --switch-active-knob: var(--theme-on-action);
+  --app-ink: var(--text);
+  --app-border: var(--as-border);
+  --app-shape-1: var(--as-shape-1);
+  --app-shape-2: var(--as-shape-2);
+  --app-shape-3: var(--as-shape-3);
+  --app-shadow: var(--as-shadow);
+  --app-shadow-hover: var(--as-shadow-hover);
+  --app-card-shadow: var(--as-box-shadow);
+  --app-tilt: 0deg;
+  --app-button-fill: var(--surface);
+  --app-button-text: var(--text);
+  --app-font: var(--as-font);
+}
+:root:is(
+    [data-active-style="paper"],
+    [data-active-style="technical"],
+    [data-active-style="contrast"],
+    [data-active-style="sketch"]
+  )
+  :is(h1, h2, h3) {
+  font-family: var(--app-font);
+}
+:root[data-active-style="contrast"] {
+  --muted: var(--text);
+  --warning: var(--text);
+}
+:root[data-density="compact"] .workspace > section {
+  padding: 12px;
+}
+:root[data-density="compact"] :is(.toolbar, .top-actions, .settings-group) {
+  gap: 6px;
+}
+:root[data-density="compact"] .active-reading {
+  padding: 0.6rem;
+}
+:root[data-active-style="sketch"] .toolbar button:not(.text-button, .resize-grip) {
+  position: relative;
+}
+:root[data-active-style="sketch"] .toolbar button:not(.text-button, .resize-grip)::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  pointer-events: none;
+  background: currentColor;
+  mask: var(--sketch-stroke) center / 100% 100% no-repeat;
+}
+:root[data-active-style="sketch"] .toolbar button:nth-child(even)::after {
+  transform: scaleX(-1);
 }

@@ -4,8 +4,8 @@ import type { RenderPayload } from '@vchernoy/active-runtime/render';
 import katex from 'katex';
 import { mount, type QuizState } from '@vchernoy/active-runtime';
 import '@vchernoy/active-runtime/style.css';
-// Optional document styles (ActiveMD 0.13.0); inert unless <html> has data-active-style.
-import '@vchernoy/active-runtime/styles.css';
+// Keep the host palette available even before the reader loads.
+import '../../vendor/active-md/styles.css';
 import './active-renderer.css';
 import './document-controls.css';
 import { fitFractionFences } from './math-fences';

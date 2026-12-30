@@ -1,5 +1,5 @@
-/* ActiveMD #777 compatibility for active-runtime 0.44.0.
-   Remove when upgrading to a release containing the document control rules. */
+/* ActiveMD #777 and #785 compatibility for active-runtime 0.44.0.
+   Remove with the temporary optional stylesheet when upgrading. */
 /* Plain document controls share geometry across hosts. Keep native choice controls. */
 .active-doc:where(
     :not(
@@ -7,7 +7,10 @@
           [data-active-style="sketch"],
           [data-active-style="brutal"],
           [data-active-style="notebook"],
-          [data-active-style="chalkboard"]
+          [data-active-style="chalkboard"],
+          [data-active-style="paper"],
+          [data-active-style="technical"],
+          [data-active-style="contrast"]
         )
         *,
       .active-sketch *
@@ -32,7 +35,10 @@
           [data-active-style="sketch"],
           [data-active-style="brutal"],
           [data-active-style="notebook"],
-          [data-active-style="chalkboard"]
+          [data-active-style="chalkboard"],
+          [data-active-style="paper"],
+          [data-active-style="technical"],
+          [data-active-style="contrast"]
         )
         *,
       .active-sketch *
@@ -53,7 +59,10 @@
           [data-active-style="sketch"],
           [data-active-style="brutal"],
           [data-active-style="notebook"],
-          [data-active-style="chalkboard"]
+          [data-active-style="chalkboard"],
+          [data-active-style="paper"],
+          [data-active-style="technical"],
+          [data-active-style="contrast"]
         )
         *,
       .active-sketch *
@@ -69,7 +78,10 @@
           [data-active-style="sketch"],
           [data-active-style="brutal"],
           [data-active-style="notebook"],
-          [data-active-style="chalkboard"]
+          [data-active-style="chalkboard"],
+          [data-active-style="paper"],
+          [data-active-style="technical"],
+          [data-active-style="contrast"]
         )
         *,
       .active-sketch *
@@ -88,7 +100,10 @@
             [data-active-style="sketch"],
             [data-active-style="brutal"],
             [data-active-style="notebook"],
-            [data-active-style="chalkboard"]
+            [data-active-style="chalkboard"],
+            [data-active-style="paper"],
+            [data-active-style="technical"],
+            [data-active-style="contrast"]
           )
           *,
         .active-sketch *
@@ -104,7 +119,10 @@
             [data-active-style="sketch"],
             [data-active-style="brutal"],
             [data-active-style="notebook"],
-            [data-active-style="chalkboard"]
+            [data-active-style="chalkboard"],
+            [data-active-style="paper"],
+            [data-active-style="technical"],
+            [data-active-style="contrast"]
           )
           *,
         .active-sketch *
@@ -120,7 +138,10 @@
             [data-active-style="sketch"],
             [data-active-style="brutal"],
             [data-active-style="notebook"],
-            [data-active-style="chalkboard"]
+            [data-active-style="chalkboard"],
+            [data-active-style="paper"],
+            [data-active-style="technical"],
+            [data-active-style="contrast"]
           )
           *,
         .active-sketch *
@@ -142,7 +163,10 @@
             [data-active-style="sketch"],
             [data-active-style="brutal"],
             [data-active-style="notebook"],
-            [data-active-style="chalkboard"]
+            [data-active-style="chalkboard"],
+            [data-active-style="paper"],
+            [data-active-style="technical"],
+            [data-active-style="contrast"]
           )
           *,
         .active-sketch *
@@ -154,142 +178,24 @@
   }
 }
 
-/* Buttons: a card with a hard shadow, pressed on click */
-:is(
-    [data-active-style="sketch"],
-    [data-active-style="brutal"],
-    [data-active-style="notebook"],
-    [data-active-style="chalkboard"],
-    .active-sketch
-  )
-  .active-doc
-  button.active-apply {
-  border: var(--as-border) solid var(--as-ink);
-  border-radius: var(--as-shape-3);
-  background: var(--as-accent);
-  /* The text is painted separately so color (and with it currentColor, the outline and the
-     shadow) stays the document's ink even when the button text needs another colour. */
-  color: inherit;
-  -webkit-text-fill-color: var(--as-accent-ink);
-  font-family: var(--as-font);
-  font-weight: 700;
-  box-shadow: var(--as-shadow) var(--as-ink);
-  transform: rotate(var(--as-tilt));
-  cursor: pointer;
+/* A standalone toggle has a text node beside its input. Groups already have a gap. */
+.active-doc .active-toggle:not(.active-input-toggles > .active-toggle) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5em;
+  max-width: 100%;
 }
-:is(
-    [data-active-style="sketch"],
-    [data-active-style="brutal"],
-    [data-active-style="notebook"],
-    [data-active-style="chalkboard"],
-    .active-sketch
-  )
-  .active-doc
-  button.active-apply:hover:not(:disabled) {
-  background: var(--as-accent);
-  transform: rotate(var(--as-tilt-hover)) translate(-1px, -1px);
-  box-shadow: var(--as-shadow-hover) var(--as-ink);
+.active-doc .active-toggle:not(.active-input-toggles > .active-toggle) > input[type="checkbox"] {
+  margin: 0;
+  flex: none;
 }
-:is(
-    [data-active-style="sketch"],
-    [data-active-style="brutal"],
-    [data-active-style="notebook"],
-    [data-active-style="chalkboard"],
-    .active-sketch
-  )
-  .active-doc
-  button.active-apply:active:not(:disabled) {
-  transform: translate(2px, 3px);
-  box-shadow: none;
+.active-doc .active-controls > .active-toggle:not(.active-input-toggles > .active-toggle) {
+  display: flex;
 }
-:is(
-    [data-active-style="sketch"],
-    [data-active-style="brutal"],
-    [data-active-style="notebook"],
-    [data-active-style="chalkboard"],
-    .active-sketch
-  )
-  .active-doc
-  button.active-apply:disabled {
-  border-style: dashed;
-  box-shadow: none;
-  opacity: 0.6;
-  cursor: not-allowed;
+[data-density="compact"] .active-doc :is(.active-controls, .active-question, .callout, details) {
+  margin-block: 0.45em;
+  padding-block: 0.4em;
 }
-:is(
-    [data-active-style="sketch"],
-    [data-active-style="brutal"],
-    [data-active-style="notebook"],
-    [data-active-style="chalkboard"],
-    .active-sketch
-  )
-  .active-doc
-  .active-controls {
-  border: var(--as-border) solid color-mix(in srgb, var(--as-ink) var(--as-box-mix), transparent);
-  border-radius: var(--as-shape-2);
-  box-shadow: var(--as-box-shadow) var(--as-ink);
-}
-
-/* Steppers stay compact inside formatted fields, including at narrow widths. */
-:is(
-    [data-active-style="sketch"],
-    [data-active-style="brutal"],
-    [data-active-style="notebook"],
-    [data-active-style="chalkboard"],
-    .active-sketch
-  )
-  .active-doc
-  .active-stepper
-  > button {
-  border-radius: var(--as-shape-1);
-  color: var(--as-ink);
-  box-shadow: inset 0 0 0 1px currentColor;
-}
-:is(
-    [data-active-style="sketch"],
-    [data-active-style="brutal"],
-    [data-active-style="notebook"],
-    [data-active-style="chalkboard"],
-    .active-sketch
-  )
-  .active-doc
-  .active-stepper
-  > button:enabled:hover {
-  opacity: 1;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :is(
-      [data-active-style="sketch"],
-      [data-active-style="brutal"],
-      [data-active-style="notebook"],
-      [data-active-style="chalkboard"],
-      .active-sketch
-    )
-    .active-doc
-    button.active-apply,
-  :is(
-      [data-active-style="sketch"],
-      [data-active-style="brutal"],
-      [data-active-style="notebook"],
-      [data-active-style="chalkboard"],
-      .active-sketch
-    )
-    .active-doc
-    button.active-apply:enabled:is(:hover, :active) {
-    transform: none;
-  }
-}
-@media (forced-colors: active) {
-  :is(
-      [data-active-style="sketch"],
-      [data-active-style="brutal"],
-      [data-active-style="notebook"],
-      [data-active-style="chalkboard"],
-      .active-sketch
-    )
-    .active-doc
-    button.active-apply {
-    -webkit-text-fill-color: currentColor;
-  }
+[data-density="compact"] .active-doc table :is(td, th) {
+  padding-block: 0.2em;
 }

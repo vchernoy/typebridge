@@ -9,7 +9,7 @@ test('unknown or corrupt appearance preferences fall back to System', () => {
 });
 
 test('the style list matches ActiveMD; unknown or corrupt styles are Plain', () => {
-  expect([...STYLE_IDS]).toEqual(ACTIVE_STYLES.map(style => style.id));
+  expect([...STYLE_IDS]).toEqual([...ACTIVE_STYLES.map(style => style.id), 'paper', 'technical', 'contrast']);
   for (const id of STYLE_IDS) expect(styleChoice(id)).toBe(id);
   for (const value of [null, undefined, '', 'Sketch', 'on', 'url(x)', 1, {}]) expect(styleChoice(value)).toBe('plain');
 });
