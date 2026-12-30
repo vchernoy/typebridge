@@ -52,10 +52,12 @@ including subsequent preparations that cannot reopen storage. A stale UI epoch c
 relabel that cache through repeated Edit/Rendered remounts. Only the current active
 attachment records an observation; canceled preparations cannot replace it.
 
-A separate lazy `compatibleInputSnapshot` preparation boundary accepts captured source
-and an explicitly supplied bounded envelope. It uses sanitized `renderActive` output
-and supported runtime initialization in a detached root, copies only accepted numeric
-inputs, and destroys the runtime immediately. Unknown/removed names and incompatible
+A separate lazy compatibility preparation boundary (`createInputCompatibility`, formerly
+the synchronous `compatibleInputSnapshot`) accepts captured source and an explicitly
+supplied bounded envelope. It renders in the bounded render Worker (#748), inspects the
+sanitized output in a detached root, and copies only accepted numeric inputs. A superseded
+or cancelled check resolves `cancelled`; no Worker, a deadline or an oversized source is
+`unavailable`, with no render on the page's thread. Unknown/removed names and incompatible
 values use the current authored defaults; every rendered control's narrower bounds
 also apply. Invalid envelopes/source are unavailable, and no-input source has a valid
 empty snapshot. It does not inspect another document, read saved state, attach visible
