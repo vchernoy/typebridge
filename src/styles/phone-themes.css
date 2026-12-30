@@ -195,6 +195,7 @@
 }
 
 #appearance,
+#density,
 #doc-style,
 #window-layout {
   min-height: 44px;

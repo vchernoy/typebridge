@@ -19,7 +19,8 @@
           choice === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : choice;
         try {
           const style = localStorage.getItem('typebridge.style.v1') ?? (localStorage.getItem('typebridge.sketch.v1') === 'on' ? 'sketch' : null);
-          if (['sketch', 'brutal', 'notebook', 'chalkboard'].includes(style)) document.documentElement.dataset.activeStyle = style;
+          if (['sketch', 'brutal', 'notebook', 'chalkboard', 'paper', 'technical', 'contrast'].includes(style)) document.documentElement.dataset.activeStyle = style;
+          if (localStorage.getItem("typebridge.density.v1") === "compact") document.documentElement.dataset.density = "compact";
         } catch {
           /* The plain look remains when storage is blocked. */
         }
