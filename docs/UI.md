@@ -138,6 +138,8 @@ While the editor is starting the list is disabled (`aria-disabled`). Escape, a c
 closes the menu; Escape and actions return focus to the trigger. New documents get distinct defaults
 (`Untitled document`, then `Untitled document 2`, …).
 
+Embedded editors use tight spacing around the toolbar and status row. Preview input status and reset actions share a row when space allows. On narrow screens, messages and conflict actions wrap below the scrollable preview.
+
 The host page has one compact top bar: the TypeBridge name, New window, Tile side by side, Tile stacked, the
 shared **Latin / Кириллица** switch with its shortcut (one switch for every window; the shortcut in any window
 flips it) and Settings. The bar stays on one line: when it would wrap it first drops the shortcut hint, then

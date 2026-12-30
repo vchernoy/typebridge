@@ -15,8 +15,8 @@
   }
   .topbar {
     gap: 6px 10px;
-    margin-bottom: 10px;
-    padding-bottom: 10px;
+    margin-bottom: 6px;
+    padding-bottom: 6px;
   }
   /* Wraps when text is enlarged; at the default size everything fits on one row. */
   .top-actions {

@@ -45,3 +45,5 @@ Shipped, Refs #257/#255: separately confirmed per-document and all-content clear
 - [#543 — Persist and share structured ActiveMD inputs](https://github.com/vchernoy/typebridge/issues/543) covers array-only reset, record actions and legacy numeric links. See [Shared reader inputs](SHARING.md#shared-reader-inputs-324).
 
 - [#774 — Eight styles, theme-aware content and density preferences](https://github.com/vchernoy/typebridge/issues/774)
+
+- [#787 — Reclaim vertical space in the editor and interactive preview](https://github.com/vchernoy/typebridge/issues/787)

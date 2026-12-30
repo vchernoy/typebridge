@@ -31,7 +31,7 @@ html[data-embed="1"] .workspace > section {
   flex-direction: column;
   height: 100%;
   box-sizing: border-box;
-  padding: 8px 12px 6px;
+  padding: 5px 12px 4px;
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -39,8 +39,15 @@ html[data-embed="1"] .workspace > section {
 html[data-embed="1"] .topbar {
   flex-wrap: wrap;
   gap: 6px 8px;
-  margin: 0 0 8px;
-  padding-bottom: 8px;
+  margin: 0 0 5px;
+  padding-bottom: 5px;
+}
+html[data-embed="1"] .bottom {
+  margin-top: 5px;
+  row-gap: 4px;
+}
+html[data-embed="1"] .actions {
+  gap: 6px;
 }
 html[data-embed="1"] .topbar > .doc {
   flex: 0 0 auto;
@@ -82,7 +89,7 @@ html[data-embed="1"] #focus-mode .btn-text {
 html[data-embed="1"] .editor-shell {
   flex: 1 1 0;
   min-height: 0;
-  margin-bottom: 6px;
+  margin-bottom: 0;
 }
 html[data-embed="1"] .editor-shell > label[for="editor"],
 html[data-embed="1"] #mode-announcement {
@@ -98,7 +105,7 @@ html[data-embed="1"] #editor {
   width: 100% !important;
   height: auto !important;
   max-width: none !important;
-  margin-bottom: 0;
+  margin-block: 0;
   /* The window sizes the field; a textarea resize corner would do nothing here. */
   resize: none !important;
 }

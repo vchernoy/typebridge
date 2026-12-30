@@ -468,6 +468,10 @@
 :root[data-density="compact"] .workspace > section {
   padding: 12px;
 }
+/* Compact must not add padding back to embedded editors. */
+:root[data-density="compact"][data-embed="1"] .workspace > section {
+  padding: 4px 8px;
+}
 :root[data-density="compact"] :is(.toolbar, .top-actions, .settings-group) {
   gap: 6px;
 }
