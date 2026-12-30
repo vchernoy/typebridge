@@ -7,7 +7,6 @@ import '@vchernoy/active-runtime/style.css';
 // Optional document styles (ActiveMD 0.13.0); inert unless <html> has data-active-style.
 import '@vchernoy/active-runtime/styles.css';
 import './active-renderer.css';
-import './document-controls.css';
 import { fitFractionFences } from './math-fences';
 
 /**
