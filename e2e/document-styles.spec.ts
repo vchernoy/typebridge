@@ -190,7 +190,7 @@ test('new profiles and compact density persist together across reload', async ({
   await expect(html(page)).toHaveCSS('background-color', 'rgb(0, 0, 0)');
 });
 
-// The 0.45.0 upgrade removes the old controls shim, but its new theme spacing is unreleased.
+// Theme spacing for standalone toggles and compact groups ships in ActiveMD 0.46.0 (#785).
 test('standalone toggles and compact groups keep theme spacing after the runtime upgrade (#779)', async ({ page }) => {
   await page.goto('/editor.html');
   await expect(page.locator('#editor')).toBeEnabled();

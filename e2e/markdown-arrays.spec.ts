@@ -185,3 +185,33 @@ test('a shared document with a 0.30.0 rows= table follows an input', async ({ pa
   await expect(root.locator('.active-table .active-chart-status')).toBeHidden();
   await expect(root.locator('.active-error')).toHaveCount(0);
 });
+
+// ActiveMD 0.46.0: record patterns in parameters, loops and fold, and `_` as a placeholder.
+const patterns = [
+  '```calc',
+  'input k = 2 in 1..5',
+  'pts = [{ x: 1, y: 10 }, { x: -2, y: 20 }, { x: 3, y: 30 }]',
+  'fn scale({ x, y: _ }, _) x * k',
+  'ys = for { x, y } in pts if x > 0 then y',
+  'total = fold s = 0 for { x, y } in pts do s + x * y',
+  'sums = fold { n, t } = { n: 0, t: 0 } for { y } in pts do { n: n + 1, t: t + y }',
+  'reps = sum(for _ in range(1, k) do 1)',
+  'first = scale(pts[0], 99)',
+  '```',
+  '',
+  ':slider[Scale]{input=k step=1}',
+  '',
+  'Kept :value[sum(ys)], total :value[total], count :value[sums.n] of :value[sums.t], reps :value[reps], first :value[first].',
+  '',
+].join('\n');
+
+test('a shared document with 0.46.0 record patterns and _ updates live', async ({ page }) => {
+  const encoded = await encodeSharePayload({ title: 'Patterns', text: patterns, format: 'markdown', view: 'rendered', edit: false });
+  if (!encoded.ok) throw new Error('Share encoding failed');
+  await page.goto('/read.html#doc=' + encoded.payload);
+  const root = page.locator('#read-text');
+  await expect(root).toContainText('Kept 40, total 60, count 3 of 60, reps 2, first 2.');
+  await root.getByRole('slider', { name: 'Scale' }).fill('4');
+  await expect(root).toContainText('reps 4, first 4.');
+  await expect(root.locator('.active-error')).toHaveCount(0);
+});
