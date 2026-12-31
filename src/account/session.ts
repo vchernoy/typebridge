@@ -226,13 +226,22 @@ export async function commitRotation(client: AccountClient, unlocked: Unlocked, 
   const result = { masterKey: pending.masterKey, keyId: pending.keyId };
   if (pending.fromKeyId !== unlocked.keyId) throw new Error('This rotation replaces another key');
   const recovery = pending.recovery;
+  // Verify the saved replacement code opens this master key before changing server state (#790).
+  const verified = await openMasterKeyCopy(recovery, pending.recoveryCode, pending.masterKey);
+  verified.drop();
   for (let attempt = 0; ; attempt++) {
     // Already replaced, by this rotation or another: then the listed keys are not the old key's.
     const keys = await client.keys();
     if (keys.length > 0 && keys.every((key) => key.keyId === pending.keyId)) return result;
     if (keys.some((key) => key.keyId !== unlocked.keyId)) throw new ConflictError({ error: 'conflict', keyId: keys.find((key) => key.keyId !== unlocked.keyId)!.keyId });
     const { docs } = await client.list();
-    const rewrapped = await Promise.all(docs.map(async (doc) => ({ id: doc.id, revision: doc.revision, wrappedKey: await rewrapDocumentKey(unlocked.masterKey, pending.masterKey, doc.wrappedKey, doc.id) })));
+    const rewrapped = await Promise.all(docs.map(async (doc) => {
+      const wrappedKey = await rewrapDocumentKey(unlocked.masterKey, pending.masterKey, doc.wrappedKey, doc.id);
+      // Opening the existing title checks both the new wrapper and its document-key identity.
+      const key = await unwrapDocumentKey(pending.masterKey, wrappedKey, doc.id);
+      await openDocument(key, doc.id, doc.revision, 'title', doc.sealedTitle);
+      return { id: doc.id, revision: doc.revision, wrappedKey };
+    }));
     try {
       await client.rotate({ fromKeyId: unlocked.keyId, toKeyId: pending.keyId, recovery, docs: rewrapped });
       return result;
