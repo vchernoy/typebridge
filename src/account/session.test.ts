@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
 import { AccountClient, AccountError, accountsAvailable, ConflictError } from './client';
+import * as keyHelpers from './keys';
 import { generateRecoveryCode, openMasterKeyCopy, unwrapDocumentKey, unwrapMasterKey, WrongKeyError, type UnlockMethod } from './keys';
 import {
   accountState,
@@ -212,6 +213,43 @@ describe('account client and session (#435)', () => {
     // A retry of a rotation whose answer was lost succeeds; one from the replaced key does not.
     expect((await commitRotation(device, created, pending)).keyId).toBe(pending.keyId);
     await expect(commitRotation(device, created, await prepareRotation(created))).rejects.toMatchObject({ code: 'conflict', keyId: pending.keyId });
+  });
+
+  it.each([false, true])('refuses an invalid prepared recovery wrapper before posting, even without documents (matching code: %s)', async (matchingCode) => {
+    const { client } = await devices();
+    const device = await client('user_a');
+    const created = await setUpAccount(device);
+    const pending = await prepareRotation(created);
+    const other = await prepareRotation(created);
+    const rotate = vi.spyOn(device, 'rotate');
+    await expect(commitRotation(device, created, {
+      ...pending, recovery: other.recovery,
+      ...(matchingCode ? { recoveryCode: other.recoveryCode } : {}),
+    })).rejects.toBeInstanceOf(WrongKeyError);
+    expect(rotate).not.toHaveBeenCalled();
+    expect((await unlock(device, 'recovery-code', created.recoveryCode)).keyId).toBe(created.keyId);
+    expect((await device.list()).docs).toEqual([]);
+  });
+
+  it.each([false, true])('refuses an unusable replacement document wrapper before posting rotation (opens with another document key: %s)', async (wrongDocumentKey) => {
+    const { client } = await devices();
+    const device = await client('user_a');
+    const created = await setUpAccount(device);
+    await saveDocument(device, created, 'doc-1', 0, { title: 'One', content: 'first' });
+    const pending = await prepareRotation(created);
+    const unusableWrapper = wrongDocumentKey
+      ? await keyHelpers.wrapDocumentKey(pending.masterKey, await keyHelpers.generateKey(), 'doc-1')
+      : (await device.list()).docs[0]!.wrappedKey;
+    const rotate = vi.spyOn(device, 'rotate');
+    const rewrap = vi.spyOn(keyHelpers, 'rewrapDocumentKey').mockResolvedValueOnce(unusableWrapper);
+    try {
+      await expect(commitRotation(device, created, pending)).rejects.toBeInstanceOf(WrongKeyError);
+      expect(rotate).not.toHaveBeenCalled();
+    } finally {
+      rewrap.mockRestore();
+    }
+    expect((await unlock(device, 'recovery-code', created.recoveryCode)).keyId).toBe(created.keyId);
+    expect(await openStoredDocument(device, created, 'doc-1')).toEqual({ revision: 1, title: 'One', content: 'first' });
   });
 
   it('keeps the master key non-extractable after set-up, unlock and rotation (#448)', async () => {
