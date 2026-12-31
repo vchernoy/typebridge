@@ -146,3 +146,36 @@ test('Rename… in a tab that is not editing selects the newer name once it can 
   await expect.poll(() => title.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd]))
     .toEqual([0, 'Свежее'.length]);
 });
+
+test('Rename… in a tab that is not editing still moves editing when the lock frees after the release message (#501)', async ({ page, context }) => {
+  // WebKit frees a Web Lock in another process: the editing tab can announce its release before
+  // the lock is actually free. Hold every lock this tab gives up a little longer to force that order.
+  await page.addInitScript(() => {
+    const request = LockManager.prototype.request as (this: LockManager, name: string, options: LockOptions, callback: LockGrantedCallback<unknown>) => Promise<unknown>;
+    LockManager.prototype.request = function (this: LockManager, name: string, options: LockOptions, callback: LockGrantedCallback<unknown>) {
+      return request.call(this, name, options, async (lock: Lock | null) => {
+        const result: unknown = await callback(lock);
+        if (lock) await new Promise(resolve => setTimeout(resolve, 300));
+        return result;
+      });
+    } as LockManager['request'];
+  });
+  await page.goto('/editor.html');
+  await expect(page.locator('#editor')).toBeEnabled();
+  await page.locator('#editor').fill('тело');
+  await expect(page.locator('#save-indicator')).toHaveText('Saved');
+  const other = await context.newPage();
+  await other.goto('/editor.html');
+  await expect(other.locator('html')).toHaveAttribute('data-role', 'reader');
+  await page.getByRole('textbox', { name: 'Document title' }).fill('Свежее');
+  await expect(other.getByRole('textbox', { name: 'Document title' })).toHaveValue('Свежее');
+  await other.getByRole('button', { name: 'Documents', exact: true }).click();
+  await other.getByRole('button', { name: 'Rename…' }).click();
+  const title = other.getByRole('textbox', { name: 'Document title' });
+  await expect(other.locator('html')).toHaveAttribute('data-role', 'editor');
+  await expect(page.locator('html')).toHaveAttribute('data-role', 'reader');
+  await expect(title).toBeFocused();
+  await expect.poll(() => title.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd]))
+    .toEqual([0, 'Свежее'.length]);
+  await expect(other.locator('#editor')).toHaveValue('тело');
+});

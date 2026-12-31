@@ -21,21 +21,47 @@ vi.mock('./indexeddb', () => ({
 
 import { acquireEditOwnership } from './edit-ownership';
 
-/** Exclusive-only LockManager with ifAvailable and steal, enough for ownership semantics. */
+/**
+ * Exclusive-only LockManager with ifAvailable, steal and waiting with a signal, enough for
+ * ownership semantics. `freeDelayMs` frees a lock that long after its holder let go, the way
+ * WebKit frees it in another process (#501).
+ */
 class FakeLocks {
   private held = new Map<string, { abort: (error: unknown) => void }>();
+  private waiters = new Map<string, (() => void)[]>();
+  freeDelayMs = 0;
   isHeld(name: string): boolean { return this.held.has(name); }
   request(name: string, options: LockOptions, callback: (lock: Lock | null) => unknown): Promise<unknown> {
     if (options.steal && this.held.has(name)) this.steal(name);
     if (options.ifAvailable && this.held.has(name)) return Promise.resolve(callback(null));
+    if (options.signal && this.held.has(name)) {
+      const signal = options.signal;
+      return new Promise((resolve, reject) => {
+        const queue = this.waiters.get(name) ?? [];
+        const grant = (): void => { signal.removeEventListener('abort', abort); this.request(name, {}, callback).then(resolve, reject); };
+        const abort = (): void => {
+          queue.splice(queue.indexOf(grant), 1);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        signal.addEventListener('abort', abort);
+        queue.push(grant);
+        this.waiters.set(name, queue);
+      });
+    }
     return new Promise((resolve, reject) => {
       const entry = { abort: reject };
       this.held.set(name, entry);
+      const free = (): void => {
+        if (this.held.get(name) !== entry) return;
+        this.held.delete(name);
+        this.waiters.get(name)?.shift()?.();
+      };
+      const freeLater = (): void => { if (this.freeDelayMs) setTimeout(free, this.freeDelayMs); else free(); };
       Promise.resolve(callback({ name, mode: 'exclusive' } as Lock)).then(value => {
-        if (this.held.get(name) === entry) this.held.delete(name);
+        freeLater();
         resolve(value);
       }, error => {
-        if (this.held.get(name) === entry) this.held.delete(name);
+        freeLater();
         reject(error);
       });
     });
@@ -189,5 +215,37 @@ describe('acquireEditOwnership', () => {
     expect(second.status).toBe('acquired');
     if (second.status !== 'acquired') return;
     await expect(second.ownership.writeFence()).resolves.toEqual({ instanceId: 'b', fence: 2 });
+  });
+
+  it('waits for a lock the owner released but the browser frees a moment later (#501)', async () => {
+    locks.freeDelayMs = 50;
+    const first = await acquire('a');
+    if (first.status !== 'acquired') throw new Error('not acquired');
+    await first.ownership.release();
+    expect(locks.isHeld(LOCK)).toBe(true);
+    expect((await acquire('b')).status).toBe('busy');
+    const waited = await acquireEditOwnership({ db, locks: locks as unknown as LockManager,
+      documentId: DOC, instanceId: 'b', onLost: () => undefined, waitMs: 1_000 });
+    expect(waited.status).toBe('acquired');
+    if (waited.status !== 'acquired') return;
+    await expect(waited.ownership.writeFence()).resolves.toEqual({ instanceId: 'b', fence: 2 });
+  });
+
+  it('stays busy after the wait when the lock is still held', async () => {
+    vi.useFakeTimers();
+    try {
+      const onLost = vi.fn();
+      const first = await acquire('a');
+      expect(first.status).toBe('acquired');
+      const waiting = acquireEditOwnership({ db, locks: locks as unknown as LockManager,
+        documentId: DOC, instanceId: 'b', onLost, waitMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(waiting).resolves.toEqual({ status: 'busy' });
+      expect(storage.fences.get(DOC)).toBe(1);
+      if (first.status === 'acquired') await first.ownership.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(locks.isHeld(LOCK)).toBe(false);
+      expect(onLost).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 });

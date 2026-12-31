@@ -18,6 +18,12 @@ export const HANDOFF_YIELD_TIMEOUT_MS = 2_000;
 export const HANDOFF_CONFIRM_TIMEOUT_MS = 5_000;
 /** How long an owner lets a running save finish before refusing; well inside the requester's wait (#501). */
 export const HANDOFF_SAVING_WAIT_MS = 1_000;
+/**
+ * How long a requester waits for the edit lock after the owner said it released it. The owner's
+ * release can be announced before the browser frees the lock (WebKit frees it in another process,
+ * #501); well inside the owner's confirmation wait.
+ */
+export const HANDOFF_LOCK_WAIT_MS = 1_000;
 
 export type HandoffSnapshot = Pick<import('../editor/indexeddb').StoredDraft, 'format' | 'find' | 'replace' | 'titleHistory' | 'findHistory' | 'replaceHistory'> & {
   text: string;

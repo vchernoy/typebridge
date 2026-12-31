@@ -10,7 +10,7 @@ import { documentAutosaveChecked } from '../editor/privacy';
 import type { EditAccessControl } from './edit-access';
 import type { EditorState } from './editor-state';
 import type { FocusHandoffController } from './focus-handoff';
-import { handoffRefuseGuidance, mapSelectionAcrossTextChange, type HandoffRefuseReason, type HandoffSnapshot } from './handoff';
+import { HANDOFF_LOCK_WAIT_MS, handoffRefuseGuidance, mapSelectionAcrossTextChange, type HandoffRefuseReason, type HandoffSnapshot } from './handoff';
 import { mayRetryEditOwnership } from './ownership';
 import type { createSinglePaneWorkspace } from './workspace';
 
@@ -97,7 +97,9 @@ export function createTakeover(state: EditorState, deps: TakeoverDeps) {
         unfreezeEditorsAfterTransition();
         return false;
       }
-      const access = await acquireFor(input.documentId, { steal: input.steal });
+      // Without steal the owner has said it released the lock, which the browser may free a moment
+      // later (#501): wait briefly instead of reading it as still busy.
+      const access = await acquireFor(input.documentId, input.steal ? { steal: true } : { waitMs: HANDOFF_LOCK_WAIT_MS });
       if (!access.ownership) {
         unfreezeEditorsAfterTransition();
         return false;

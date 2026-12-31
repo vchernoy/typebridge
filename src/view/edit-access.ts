@@ -85,8 +85,11 @@ export function createEditAccess(state: EditorState, statusLine: StatusLine, dep
     updateSaveIndicator();
   }
 
-  /** Try to own `documentId` without waiting; pass `steal` only for #175 suspended-owner handoff. */
-  async function acquireFor(documentId: string, options: { steal?: boolean } = {}): Promise<EditAccess> {
+  /**
+   * Try to own `documentId` without waiting; pass `steal` only for #175 suspended-owner handoff and
+   * `waitMs` only after the owner said it released the lock (#501).
+   */
+  async function acquireFor(documentId: string, options: { steal?: boolean; waitMs?: number } = {}): Promise<EditAccess> {
     // Without storage nothing can be written, so there is nothing to own.
     if (viewMode || !state.db) return { block: '', generation: state.storageGeneration };
     const generation = state.storageGeneration;
@@ -103,6 +106,7 @@ export function createEditAccess(state: EditorState, statusLine: StatusLine, dep
         db: state.db, locks: webLocks, documentId, instanceId,
         onLost: () => { if (held && state.ownership === held) loseOwnership(); },
         steal: options.steal,
+        waitMs: options.waitMs,
       });
       // E2E: hold the lock briefly before returning so a mid-flight versionchange can be asserted.
       const afterMs = testKnob('__typebridgeDelayAfterAcquireMs');
