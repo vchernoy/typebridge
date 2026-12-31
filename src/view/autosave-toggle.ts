@@ -13,23 +13,23 @@ import {
   privateSessionOn,
 } from '../editor/privacy';
 import {
-  deleteStoredDraft,
   EditOwnershipLostError,
   updateDocumentPrivateFlag,
   type StoredDraft,
 } from '../editor/indexeddb';
 import { AUTOSAVE_OFF } from '../editor/status';
-import { askConfirmChoice } from '../ui/confirm-dialog';
 import type { StatusLine } from '../ui/status-line';
+import { createClearDocumentData } from './clear-document-data';
 import type { EditorState } from './editor-state';
 import { createPrivacyControl } from './privacy-control';
 import { createPrivacyTransition } from './privacy-transition';
+import { createSavedCopyDeletion } from './saved-copy-deletion';
 import type { LastBeforePrivacyOptions, SaveResult } from './saver';
 import type { DocumentSignal } from './signals';
 import type { Workspace } from './workspace';
 import { createWritableSnapshot } from './writable-snapshot';
 
-export const SHORT_LINKS_NOT_CLEARED = 'Saved copy deleted, but its short links could not be cleared from this browser. Try Clear local data.';
+export { SHORT_LINKS_NOT_CLEARED } from './saved-copy-deletion';
 
 export type AutosaveToggleDeps = {
   syncIdentity?: () => void;
@@ -78,6 +78,8 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
   const transition = createPrivacyTransition();
   const control = createPrivacyControl(state, status, deps);
   const writable = createWritableSnapshot(state, deps);
+  const savedCopy = createSavedCopyDeletion(state, status, deps);
+  const { clearSavedData } = createClearDocumentData(state, { ...deps, control, transition, savedCopy, finish });
   /** Last session preference that finished applying (for CustomEvent + storage dedupe). */
   let appliedSessionOn: boolean | undefined;
 
@@ -222,64 +224,6 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
     }
   }
 
-  /**
-   * Offer Keep/Delete after going private. When true, `skipAutosaveOff` means a status message
-   * was already announced that must not be replaced by AUTOSAVE_OFF (#260 Codex P1 / P2).
-   */
-  async function offerDeleteSavedCopy(confirmed = false): Promise<{ skipAutosaveOff: boolean }> {
-    if (state.active.revision < 1) return { skipAutosaveOff: false };
-    // Bind deletion to this document before any await — defense if a switch somehow races the gate.
-    const targetId = state.active.id;
-    const targetRevision = state.active.revision;
-    const targetOwnership = state.ownership;
-    if (!targetOwnership || targetOwnership.documentId !== targetId) return { skipAutosaveOff: false };
-    const deleteSaved = confirmed || await askConfirmChoice({
-      title: 'Delete the saved copy?',
-      message: 'Delete the saved copy of this document? Keep saved copy leaves it in your Documents list. Its older versions are deleted either way: private documents keep no history.',
-      confirmLabel: 'Delete saved copy',
-      cancelLabel: 'Keep saved copy',
-      returnFocus: deps.autosave,
-    });
-    if (!deleteSaved) return { skipAutosaveOff: false };
-    try {
-      if (!state.db || targetOwnership.documentId !== targetId) throw new Error('Storage unavailable');
-      if (state.active.id !== targetId || state.ownership !== targetOwnership || state.editBlock || deps.transferFrozen() || state.transitioning) {
-        throw new Error('Document changed');
-      }
-      // Stop new records and drain already queued appends before erasing them (#270 P0).
-      deps.abandonChangeRun();
-      await deps.saver.drainChanges();
-      // Keep the fence until deletion commits; the clear action then releases it.
-      if (!await deleteStoredDraft(state.db, targetId, targetRevision, await targetOwnership.writeFence())) {
-        throw new Error('Draft changed');
-      }
-      const linksCleared = deps.clearDocumentBackups(targetId);
-      if (targetRevision >= 1) deps.postSignal('deleted', targetId, targetRevision);
-      if (state.active.id === targetId) {
-        state.active = { ...state.active, revision: 0, private: true };
-        deps.workspace.setDirty(true);
-      }
-      status.clearNotices();
-      if (confirmed) deps.documentCleared?.(targetId);
-      // Deletion is durable; list refresh failure must not look like a failed delete (#260 Codex P2).
-      const refreshed = await deps.refreshDrafts().then(() => true, () => false);
-      // Clear saved data checks what is left and says so itself.
-      if (!linksCleared && !confirmed) {
-        status.announceAction(SHORT_LINKS_NOT_CLEARED, { kind: 'failure', keepConflict: true });
-        return { skipAutosaveOff: true };
-      }
-      if (!refreshed) {
-        status.announceAction('Saved copy deleted, but the document list could not be refreshed', { keepConflict: true });
-        return { skipAutosaveOff: true };
-      }
-      return { skipAutosaveOff: false };
-    } catch (error) {
-      if (error instanceof EditOwnershipLostError) deps.loseOwnership();
-      status.announceAction('Could not delete saved document; current text is kept', { keepConflict: true });
-      return { skipAutosaveOff: true };
-    }
-  }
-
   async function goPrivate(): Promise<void> {
     const wasDirty = deps.workspace.dirty();
     const changeLogCovered = deps.changeLogProtects();
@@ -349,7 +293,7 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
       }
     }
 
-    const { skipAutosaveOff } = await offerDeleteSavedCopy();
+    const { skipAutosaveOff } = await savedCopy.offerDeleteSavedCopy();
 
     if (warnFlag) {
       status.announceAction(PRIVATE_SWITCH_FLAG_FAILED, { keepConflict: true });
@@ -388,32 +332,6 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
       return;
     }
     control.announce('Autosave on');
-  }
-
-  async function clearSavedData(): Promise<void> {
-    if (transition.active() || deps.controlBlocked() || state.active.revision < 1) return;
-    transition.begin(); control.lock();
-    const id = state.active.id;
-    try {
-      if (!await askConfirmChoice({ title: 'Clear this document’s saved data?',
-        message: 'Permanently delete this document’s saved copy, older versions, change records, crash and reload backups, and saved view metadata on this device? This cannot be undone. The text stays privately in this window until you leave.',
-        confirmLabel: 'Clear saved data', cancelLabel: 'Cancel',
-        returnFocus: () => deps.autosave.ownerDocument?.querySelector<HTMLElement>('#doc-menu-open') ?? deps.autosave })) return;
-      if (state.active.id !== id) return;
-      state.active = { ...state.active, private: true }; control.setChecked(false);
-      deps.saver.cancel(); control.syncPrivateMarker();
-      const pending = deps.saver.inFlight(); if (pending) await pending;
-      if (state.active.id !== id) return;
-      await offerDeleteSavedCopy(true);
-      if (state.active.id === id && state.active.revision === 0) {
-        // Kept text is a new private scratch document, never a resurrection of the erased identity.
-        const held = state.ownership; state.ownership = undefined; await held?.release();
-        state.active = { ...state.active, id: crypto.randomUUID() };
-        deps.workspace.bumpSessionGeneration(); deps.workspace.setDocumentId(state.active.id);
-        deps.renderDrafts();
-      }
-      control.syncPrivateMarker();
-    } finally { finish(false); }
   }
 
   /** After showDraft / document switch: mirror the shown document (and session). */
