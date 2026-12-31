@@ -17,6 +17,7 @@ import {
 import { createLayoutPersistence } from './layout-persistence';
 import { createWindowActions } from './window-actions';
 import { createWindowArrangement } from './window-arrangement';
+import { createWindowClose, type CloseHooks } from './window-close';
 import { confirmModalOpen, createWindowCycle } from './window-cycle';
 import { createWindowDrag } from './window-drag';
 import { connectWindowFrame } from './window-frame';
@@ -24,7 +25,7 @@ import { handleMoveKey } from './window-keyboard';
 import { createWindowShell } from './window-shell';
 import { createWindowShells } from './window-shells';
 
-export type WindowManagerDeps = {
+export type WindowManagerDeps = CloseHooks & {
   root: HTMLElement;
   toolbar: HTMLElement;
   /** Build the iframe src for a window id (embed mode; may include saved document id). */
@@ -32,12 +33,6 @@ export type WindowManagerDeps = {
   /** Validated ?open= target for the primary window only when no saved layout exists. */
   initialDocumentId?: string;
   storage?: Storage;
-  /** Ask the iframe whether it is safe to close (unsaved/private prompts). */
-  prepareClose: (frame: HTMLIFrameElement) => Promise<boolean>;
-  /** After prepareClose succeeds, arm discard/unload suppression before removing the iframe. */
-  commitClose?: (frame: HTMLIFrameElement) => void | Promise<void>;
-  /** prepareClose succeeded but this close will not commit (e.g. last-window race); thaw the editor. */
-  cancelClose?: (frame: HTMLIFrameElement) => void;
   /** Optional document-id probe for layout persistence (never text). */
   readDocumentId?: (frame: HTMLIFrameElement) => string | undefined;
 };
@@ -94,8 +89,6 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
 
   const viewport = (): ViewportSize => viewportOf(deps.root);
   const arrangement = createWindowArrangement(viewport);
-  /** Close already preparing or committing — ignore duplicate close clicks (#254 Codex P1). */
-  const closeInFlight = new Set<string>();
   const shells = createWindowShells(deps.root);
   const probeDocumentId = (id: string): string | undefined => {
     const frame = shells.get(id)?.frame;
@@ -107,6 +100,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   const chrome = createHostChrome({ root: deps.root, toolbar: deps.toolbar, arrangement, shells });
   const actions = createWindowActions({ arrangement, shells, chrome, persistence });
   const { cycle, onHostKey } = createWindowCycle({ arrangement, shells, actions });
+  const { close, inProgress } = createWindowClose({ hooks: deps, arrangement, shells, chrome, actions, persistence });
   const drag = createWindowDrag({ root: deps.root, viewport, arrangement, actions, save: persist });
 
   const currentMode = (preference?: LayoutModePreference): EffectiveLayoutMode => (
@@ -138,7 +132,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     shell.moveHandle.addEventListener('keydown', event => {
       handleMoveKey(win.id, event, { viewport, arrangement, actions, save: persist });
     });
-    shell.closeBtn.addEventListener('click', () => { void api.closeWindow(win.id); });
+    shell.closeBtn.addEventListener('click', () => { void close(win.id); });
   };
 
   const mountWindows = (initial: HostWindowLayout[]): void => {
@@ -166,8 +160,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   };
 
   const hasExistingEditor = (windowId: string, documentId: string, source: Window): boolean => {
-    if (disposed || persistence.stopped() || !documentId || arrangement.isClosing(windowId)
-        || closeInFlight.has(windowId) || confirmModalOpen(shells)) return false;
+    if (disposed || persistence.stopped() || !documentId || inProgress(windowId) || confirmModalOpen(shells)) return false;
     const shell = shells.get(windowId);
     if (!arrangement.has(windowId) || !shell?.frame.isConnected || !shell.element.isConnected
         || shell.frame.contentWindow !== source) return false;
@@ -250,88 +243,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       }
       return api.addWindow(documentId) ? 'opened' : 'full';
     },
-    closeWindow: async (id: string) => {
-      if (arrangement.windows().length <= 1) return false;
-      // Coalesce duplicate close clicks: a second prepare must not cancelClose the first's
-      // in-flight commit and thaw the editor while removal is still committed (#254 Codex P1).
-      if (arrangement.isClosing(id) || closeInFlight.has(id)) return false;
-      closeInFlight.add(id);
-      try {
-        const frame = shells.get(id)?.frame;
-        if (frame) {
-          try {
-            if (frame.contentDocument && frame.contentDocument.readyState !== 'complete') {
-              return false;
-            }
-          } catch { /* Cross-origin unexpectedly — fall through to prepareClose. */ }
-          const ok = await deps.prepareClose(frame);
-          if (!ok) return false;
-          // Another close may have finished while we awaited consent — never drop the last window.
-          if (arrangement.windows().length <= 1 || !arrangement.has(id)) {
-            // prepareClose may have left editors frozen for discard; thaw the surviving window (#254).
-            deps.cancelClose?.(frame);
-            return false;
-          }
-          // Reserve before awaiting commit: commitClose is async (discard cleanup), and without a
-          // reservation two closes of the final pair can both pass the check above then both remove
-          // their iframes, leaving zero windows (#254 Codex P1). The id stays reserved so
-          // addWindow cannot mint/reuse it while shells/frames still hold the closing iframe (#254).
-          const reserved = arrangement.startClosing(id);
-          chrome.syncToolbar();
-          try {
-            await deps.commitClose?.(frame);
-          } catch (error) {
-            arrangement.cancelClosing(reserved);
-            chrome.syncToolbar();
-            deps.cancelClose?.(frame);
-            throw error;
-          }
-        } else if (arrangement.windows().length <= 1 || !arrangement.has(id)) {
-          return false;
-        } else {
-          arrangement.startClosing(id);
-          chrome.syncToolbar();
-        }
-        if (arrangement.hostFocus() && arrangement.activeId() === id) chrome.returnFocusChrome();
-        shells.remove(id);
-        arrangement.finishClosing(id);
-        if (arrangement.hostFocus() && arrangement.activeId() === id) {
-          // Closing the Focus window exits Focus — restore remaining windows first so
-          // earlier F6 maximize cycles do not leave full-viewport leftovers (Codex P1).
-          arrangement.leaveFocus();
-          chrome.syncEmbeddedFocus(false);
-        }
-        if (arrangement.activeId() === id) {
-          // Prefer the frontmost remaining window (not the first in the list) so free-layout
-          // stacking and the next F6 origin stay aligned with what the user sees.
-          const topmost = arrangement.topmost();
-          if (topmost) actions.markActive(topmost.id);
-          else arrangement.setActive('main');
-        }
-        // Drop scoped session keys after the iframe is gone. prepareClose only returns
-        // true for a clean close or an explicit discard, so pendingDraft is safe to
-        // remove here — and doing it *after* unload beats a pagehide that recreates it.
-        try {
-          const marker = `::w:${id}`;
-          const writingMarker = `w:${id}.`;
-          const remove: string[] = [];
-          for (let i = 0; i < sessionStorage.length; i++) {
-            const key = sessionStorage.key(i);
-            if (!key) continue;
-            if (key.includes(marker) || key.includes(writingMarker)) remove.push(key);
-          }
-          for (const key of remove) sessionStorage.removeItem(key);
-          sessionStorage.removeItem(`typebridge.pendingDraft.v1${marker}`);
-        } catch { /* Blocked sessionStorage — layout still closes. */ }
-        if (arrangement.mode() === 'stacked' && !arrangement.hostFocus()) arrangement.stack();
-        shells.place(arrangement.windows());
-        chrome.showMode();
-        persist();
-        return true;
-      } finally {
-        closeInFlight.delete(id);
-      }
-    },
+    closeWindow: close,
     tileSideBySide: actions.tileSideBySide,
     tileStacked: actions.tileStacked,
     layoutMode: arrangement.mode,
