@@ -7,7 +7,6 @@
  * target document's flag. Going private offers Keep/Delete of the saved copy (#257 follow-up).
  */
 import {
-  documentAutosaveChecked,
   PRIVATE_SWITCH_FLAG_FAILED,
   PRIVATE_SWITCH_SAVE_FAILED,
   privateNow,
@@ -23,9 +22,12 @@ import { AUTOSAVE_OFF } from '../editor/status';
 import { askConfirmChoice } from '../ui/confirm-dialog';
 import type { StatusLine } from '../ui/status-line';
 import type { EditorState } from './editor-state';
+import { createPrivacyControl } from './privacy-control';
+import { createPrivacyTransition } from './privacy-transition';
 import type { LastBeforePrivacyOptions, SaveResult } from './saver';
 import type { DocumentSignal } from './signals';
 import type { Workspace } from './workspace';
+import { createWritableSnapshot } from './writable-snapshot';
 
 export const SHORT_LINKS_NOT_CLEARED = 'Saved copy deleted, but its short links could not be cleared from this browser. Try Clear local data.';
 
@@ -73,61 +75,17 @@ export type AutosaveToggleDeps = {
 };
 
 export function createAutosaveToggle(state: EditorState, status: StatusLine, deps: AutosaveToggleDeps) {
-  let active = false;
-  let autosaveToggleGate: Promise<void> | undefined;
-  let releaseAutosaveToggleGate: (() => void) | undefined;
-  let pendingSession: boolean | undefined;
-  /** Session value currently being applied via `applySessionChange` (not document go-private). */
-  let sessionApplyTarget: boolean | undefined;
+  const transition = createPrivacyTransition();
+  const control = createPrivacyControl(state, status, deps);
+  const writable = createWritableSnapshot(state, deps);
   /** Last session preference that finished applying (for CustomEvent + storage dedupe). */
   let appliedSessionOn: boolean | undefined;
-  /**
-   * Last text/title/history (+ content revision) taken while `mayWrite` / !privateNow.
-   * Cross-tab `storage` can arrive after localStorage already flipped; live snapshot() then
-   * can include post-private typing. Prefer this boundary for the session last-save (#260 P1).
-   */
-  let lastWritable: { draft: StoredDraft; contentRevision: number } | undefined;
-
-  function beginGate(): void {
-    if (autosaveToggleGate) return;
-    autosaveToggleGate = new Promise(resolve => {
-      releaseAutosaveToggleGate = () => {
-        autosaveToggleGate = undefined;
-        releaseAutosaveToggleGate = undefined;
-        resolve();
-      };
-    });
-  }
-  function endGate(): void {
-    releaseAutosaveToggleGate?.();
-  }
-
-  function syncPrivateMarker(): void {
-    deps.privateMarker.hidden = deps.autosave.checked;
-    deps.syncIdentity?.();
-  }
-
-  function mirrorFromDocument(): void {
-    const session = privateSessionOn();
-    deps.autosave.checked = documentAutosaveChecked(state.active, session);
-    syncPrivateMarker();
-  }
-
-  function announce(text: string): void {
-    if (state.storageProblem) status.setSaveStatus(status.riskText(), 'failure');
-    else status.setSaveStatus(text);
-  }
 
   function finish(refocus: boolean): void {
-    endGate();
-    active = false;
-    sessionApplyTarget = undefined;
+    transition.end();
     deps.syncAutosaveControl();
-    if (refocus && !deps.embedded) {
-      try { deps.autosave.focus({ preventScroll: true }); } catch { /* ignore */ }
-    }
-    const queued = pendingSession;
-    pendingSession = undefined;
+    if (refocus) control.refocus();
+    const queued = transition.takeQueuedSession();
     if (queued !== undefined) void applySessionChange(queued);
   }
 
@@ -135,45 +93,29 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
    * Apply a per-document Autosave change (local UI). `enabled` true = leave private.
    */
   async function applyDocumentChange(enabled: boolean): Promise<void> {
-    if (active) return;
+    if (transition.active()) return;
     if (deps.controlBlocked()) return;
     if (privateSessionOn()) {
       // Global session owns privacy; checkbox cannot enable saving.
-      mirrorFromDocument();
+      control.mirrorFromDocument();
       deps.syncAutosaveControl();
       return;
     }
     const wantPrivate = !enabled;
     if (wantPrivate && state.active.private) {
-      mirrorFromDocument();
+      control.mirrorFromDocument();
       return;
     }
-    if (!wantPrivate && !state.active.private && deps.autosave.checked) return;
+    if (!wantPrivate && !state.active.private && control.checked()) return;
 
-    active = true;
-    deps.autosave.disabled = true;
-    beginGate();
+    transition.begin();
+    control.lock();
     try {
       if (wantPrivate) await goPrivate();
       else await leavePrivate();
     } finally {
       finish(true);
     }
-  }
-
-  /**
-   * Record the current editor surface while writes are still allowed. Call from input /
-   * title / history paths **after** `scheduleSave()` bumps `contentRevision` (and after
-   * showing a writable document) so a delayed cross-tab Private session notification can
-   * last-save this boundary instead of post-private text, and so the freeze matches the
-   * post-edit revision (#260 / #262).
-   */
-  function noteWritableSnapshot(): void {
-    if (privateNow(state.active)) return;
-    lastWritable = {
-      draft: deps.snapshot(),
-      contentRevision: deps.workspace.contentRevision(),
-    };
   }
 
   /**
@@ -195,10 +137,7 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
     if (!canSave) return { saveFailed: false };
     // Prefer the last may-write boundary: delayed `storage` can run after post-private typing
     // already landed in the field while mayWrite() already returned false (#260 P1).
-    const boundary = lastWritable;
-    const frozen = boundary?.draft ?? deps.snapshot();
-    const frozenContentRevision = boundary?.contentRevision ?? deps.workspace.contentRevision();
-    lastWritable = undefined;
+    const { frozen, frozenContentRevision } = writable.take();
     const pending = deps.saver.inFlight();
     if (pending) await pending;
     let freezeTarget = frozen;
@@ -220,41 +159,28 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
 
   /** Global private-session preference changed (Settings / host prefs sync). */
   async function applySessionChange(sessionOn: boolean): Promise<void> {
-    if (active) {
+    if (transition.active()) {
       if (sessionOn) {
-        deps.autosave.checked = false;
+        control.setChecked(false);
         deps.saver.cancel();
-        syncPrivateMarker();
+        control.syncPrivateMarker();
       }
-      // Same-tab host fan-out + storage can both arrive while the first last-save awaits.
-      // Do not queue a replay of the same target — that would re-snapshot post-session typing (#260 P1).
-      // A same-target reassertion after an opposite queue must cancel that stale pending first
-      // (on → off → on while in flight), or finish() would apply the stale value (#260 P1).
-      if (sessionApplyTarget === sessionOn) {
-        if (pendingSession !== undefined && pendingSession !== sessionOn) {
-          pendingSession = undefined;
-        }
-        return;
-      }
-      if (pendingSession === sessionOn) return;
-      pendingSession = sessionOn;
+      transition.queueSession(sessionOn);
       return;
     }
     // Echo after the transition already finished (second of CustomEvent / storage).
     if (appliedSessionOn === sessionOn) {
-      mirrorFromDocument();
+      control.mirrorFromDocument();
       deps.syncAutosaveControl();
       return;
     }
-    active = true;
-    sessionApplyTarget = sessionOn;
-    beginGate();
+    transition.begin(sessionOn);
     try {
-      mirrorFromDocument();
+      control.mirrorFromDocument();
       if (sessionOn) {
         deps.saver.cancel();
         // Lock the per-document control while the last pre-session save runs (same as goPrivate).
-        if (!deps.controlBlocked()) deps.autosave.disabled = true;
+        if (!deps.controlBlocked()) control.lock();
         if (!deps.controlBlocked()) {
           status.clearNotices();
           const { saveFailed } = await lastSaveBeforeSession();
@@ -262,7 +188,7 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
           if (saveFailed) {
             status.announceAction(PRIVATE_SWITCH_SAVE_FAILED, { keepConflict: true });
           } else {
-            announce(AUTOSAVE_OFF);
+            control.announce(AUTOSAVE_OFF);
           }
         } else {
           status.showSaveState();
@@ -270,12 +196,12 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
         return;
       }
       // Session turned off: per-document flag decides.
-      lastWritable = undefined;
-      if (!deps.autosave.checked) {
+      writable.forget();
+      if (!control.checked()) {
         status.showSaveState();
         return;
       }
-      noteWritableSnapshot();
+      writable.note();
       const canSave = !deps.viewMode && !deps.transferFrozen() && state.editBlock === '';
       if (!canSave) {
         status.showSaveState();
@@ -287,7 +213,7 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
         deps.journalEdit();
         void deps.persist();
       } else {
-        announce('Autosave on');
+        control.announce('Autosave on');
       }
     } finally {
       deps.syncIdentity?.();
@@ -362,9 +288,9 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
     const frozenContentRevision = deps.workspace.contentRevision();
     // 1. Switch immediately.
     state.active = { ...state.active, private: true };
-    deps.autosave.checked = false;
+    control.setChecked(false);
     deps.saver.cancel();
-    syncPrivateMarker();
+    control.syncPrivateMarker();
     deps.renderDrafts();
     // Drop stale conflict/action chrome; an in-flight save may re-announce after await.
     status.clearNotices();
@@ -374,11 +300,11 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
     const pending = deps.saver.inFlight();
     if (pending) await pending;
     state.active = { ...state.active, private: true };
-    deps.autosave.checked = false;
-    syncPrivateMarker();
+    control.setChecked(false);
+    control.syncPrivateMarker();
     if (state.active.revision < 1) {
       deps.abandonChangeRun();
-      announce(AUTOSAVE_OFF);
+      control.announce(AUTOSAVE_OFF);
       return;
     }
     // Only the identity/revision follow the completed commit; fields and content revision stay frozen.
@@ -435,14 +361,14 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
     }
     // Keep delete-failure / list-refresh feedback visible (#260 Codex P1).
     if (skipAutosaveOff) return;
-    announce(AUTOSAVE_OFF);
+    control.announce(AUTOSAVE_OFF);
   }
 
   async function leavePrivate(): Promise<void> {
     const contentDirty = deps.workspace.dirty();
     state.active = { ...state.active, private: false };
-    deps.autosave.checked = true;
-    syncPrivateMarker();
+    control.setChecked(true);
+    control.syncPrivateMarker();
 
     const canSave = !deps.viewMode && !deps.transferFrozen() && state.editBlock === '';
     if (!canSave) {
@@ -456,17 +382,17 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
       deps.journalEdit();
       // Do not hold the toggle gate for the whole save — same as historical Autosave-on.
       void deps.persist().then(result => {
-        if (result.saved && !contentDirty) announce('Autosave on');
+        if (result.saved && !contentDirty) control.announce('Autosave on');
         else if (!result.saved) status.showSaveState();
       });
       return;
     }
-    announce('Autosave on');
+    control.announce('Autosave on');
   }
 
   async function clearSavedData(): Promise<void> {
-    if (active || deps.controlBlocked() || state.active.revision < 1) return;
-    active = true; beginGate(); deps.autosave.disabled = true;
+    if (transition.active() || deps.controlBlocked() || state.active.revision < 1) return;
+    transition.begin(); control.lock();
     const id = state.active.id;
     try {
       if (!await askConfirmChoice({ title: 'Clear this document’s saved data?',
@@ -474,8 +400,8 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
         confirmLabel: 'Clear saved data', cancelLabel: 'Cancel',
         returnFocus: () => deps.autosave.ownerDocument?.querySelector<HTMLElement>('#doc-menu-open') ?? deps.autosave })) return;
       if (state.active.id !== id) return;
-      state.active = { ...state.active, private: true }; deps.autosave.checked = false;
-      deps.saver.cancel(); syncPrivateMarker();
+      state.active = { ...state.active, private: true }; control.setChecked(false);
+      deps.saver.cancel(); control.syncPrivateMarker();
       const pending = deps.saver.inFlight(); if (pending) await pending;
       if (state.active.id !== id) return;
       await offerDeleteSavedCopy(true);
@@ -486,17 +412,17 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
         deps.workspace.bumpSessionGeneration(); deps.workspace.setDocumentId(state.active.id);
         deps.renderDrafts();
       }
-      syncPrivateMarker();
+      control.syncPrivateMarker();
     } finally { finish(false); }
   }
 
   /** After showDraft / document switch: mirror the shown document (and session). */
   function syncFromDocument(): void {
-    if (active) return;
-    lastWritable = undefined;
-    mirrorFromDocument();
-    if (!deps.autosave.checked) deps.saver.cancel();
-    else noteWritableSnapshot();
+    if (transition.active()) return;
+    writable.forget();
+    control.mirrorFromDocument();
+    if (!control.checked()) deps.saver.cancel();
+    else writable.note();
   }
 
   /** Re-read global session after host/prefs sync, then mirror the shown document. */
@@ -508,13 +434,13 @@ export function createAutosaveToggle(state: EditorState, status: StatusLine, dep
     clearSavedData,
     applyDocumentChange,
     applySessionChange,
-    noteWritableSnapshot,
+    noteWritableSnapshot: writable.note,
     syncFromDocument,
     syncFromStorage,
-    syncPrivateMarker,
+    syncPrivateMarker: control.syncPrivateMarker,
     isPrivateNow: (): boolean => privateNow(state.active),
-    isActive: (): boolean => active,
-    gate: (): Promise<void> | undefined => autosaveToggleGate,
+    isActive: transition.active,
+    gate: transition.gate,
   };
 }
 
