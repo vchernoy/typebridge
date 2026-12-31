@@ -5,7 +5,6 @@ import { onStorageClear } from '../editor/clear-data';
  * Owns chrome (title bar, resize), tiling, layout mode, Focus maximize — never document text.
  */
 import { editorWindowApi } from '../view/embed-api';
-import { createWindowTitle } from './window-title';
 import {
   KEYBOARD_MOVE_STEP_PX,
   MIN_WINDOW_HEIGHT,
@@ -31,6 +30,8 @@ import {
   type LayoutModePreference,
 } from './layout-mode';
 import { createWindowArrangement } from './window-arrangement';
+import { createWindowShell } from './window-shell';
+import { createWindowShells } from './window-shells';
 
 export type WindowManagerDeps = {
   root: HTMLElement;
@@ -127,10 +128,11 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   const arrangement = createWindowArrangement(viewport);
   /** Close already preparing or committing — ignore duplicate close clicks (#254 Codex P1). */
   const closeInFlight = new Set<string>();
-  const shells = new Map<string, HTMLElement>();
-  /** Per-window "start renaming" actions (title bar ✎ and the Documents menu). */
-  const renameHandlers = new Map<string, () => void>();
-  const frames = new Map<string, HTMLIFrameElement>();
+  const shells = createWindowShells(deps.root);
+  const probeDocumentId = (id: string): string | undefined => {
+    const frame = shells.get(id)?.frame;
+    return frame && deps.readDocumentId ? deps.readDocumentId(frame) : undefined;
+  };
   let drag: DragKind | undefined;
   let disposed = false;
   let storageCleared = false;
@@ -143,21 +145,10 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   const persist = (): void => {
     if (storageCleared) return;
     writeHostLayout(arrangement.record(win => {
-      const frame = frames.get(win.id);
       // Prefer a live probe; if the iframe is already gone (host unload), keep the last known id.
-      const probed = frame && deps.readDocumentId ? deps.readDocumentId(frame) : undefined;
+      const probed = probeDocumentId(win.id);
       return clearedWindows.has(win.id) ? undefined : probed ?? win.documentId;
     }), layoutStorage);
-  };
-
-  const applyShellGeometry = (win: HostWindowLayout): void => {
-    const shell = shells.get(win.id);
-    if (!shell) return;
-    shell.style.left = `${win.x}px`;
-    shell.style.top = `${win.y}px`;
-    shell.style.width = `${win.w}px`;
-    shell.style.height = `${win.h}px`;
-    shell.style.zIndex = String(win.z);
   };
 
   const syncToolbar = (): void => {
@@ -171,7 +162,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   };
 
   const syncEmbeddedFocusChrome = (enabled: boolean): void => {
-    for (const [wid, frame] of frames) {
+    for (const [wid, { frame }] of shells.entries()) {
       try {
         const hooks = editorWindowApi(frame.contentWindow);
         const want = enabled && wid === arrangement.activeId();
@@ -190,7 +181,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
    * toolbar hides. The nodes move (ids, listeners and state stay); they return on exit,
    * which is a call without a title bar.
    */
-  const placeFocusChrome = (titleBar?: HTMLElement | null): void => {
+  const placeFocusChrome = (titleBar?: HTMLElement): void => {
     const brand = document.querySelector<HTMLElement>('body.host-page .brand');
     const modeSwitch = document.querySelector<HTMLElement>('body.host-page .mode-switch');
     const settings = document.querySelector<HTMLElement>('body.host-page #settings-open');
@@ -215,29 +206,13 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     deps.root.dataset.layoutMode = mode;
     document.body.classList.toggle('host-stacked', mode === 'stacked');
     document.body.classList.toggle('host-focus-mode', hostFocus);
-    for (const [wid, shell] of shells) {
-      shell.classList.toggle('is-host-focused', hostFocus && wid === activeId);
-      shell.hidden = hostFocus && wid !== activeId;
-      const move = shell.querySelector<HTMLElement>('.host-window-move');
-      if (move) {
-        // Keep the title handle focusable in stacked mode for keyboard height resize.
-        move.tabIndex = hostFocus ? -1 : 0;
-        const titleInput = shell.querySelector<HTMLInputElement>('.host-window-title');
-        const label = (titleInput?.value.trim() || titleInput?.title || 'Untitled document');
-        move.setAttribute(
-          'aria-label',
-          mode === 'stacked'
-            ? `Move window ${wid}: ${label} (Ctrl/⌘+Shift+Up/Down to resize height)`
-            : `Move window ${wid}: ${label} (arrow keys; Ctrl/⌘+Shift+arrows to resize)`,
-        );
-      }
-    }
-    placeFocusChrome(hostFocus ? shells.get(activeId)?.querySelector<HTMLElement>('.host-window-titlebar') : undefined);
+    for (const [wid, shell] of shells.entries()) shell.showMode({ hostFocus, active: wid === activeId });
+    placeFocusChrome(hostFocus ? shells.get(activeId)?.titleBar : undefined);
     syncToolbar();
   };
 
   const applyAllGeometry = (): void => {
-    for (const win of arrangement.windows()) applyShellGeometry(win);
+    shells.place(arrangement.windows());
   };
 
   const refreshMode = (nextPreference?: LayoutModePreference): void => {
@@ -254,12 +229,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   /** Sync is-active / aria-current without raising z-order or persisting. */
   const markActiveChrome = (id: string): void => {
     arrangement.setActive(id);
-    for (const [wid, shell] of shells) {
-      shell.classList.toggle('is-active', wid === id);
-      // Regions do not support aria-selected; mark the active shell with aria-current.
-      if (wid === id) shell.setAttribute('aria-current', 'true');
-      else shell.removeAttribute('aria-current');
-    }
+    for (const [wid, shell] of shells.entries()) shell.markActive(wid === id);
   };
 
   const setActive = (id: string): void => {
@@ -275,23 +245,21 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
 
   /** Focus the editor field, falling back to the host title when the iframe is mid-boot. */
   const focusWindowSurface = (id: string): void => {
-    const frame = frames.get(id);
     const shell = shells.get(id);
-    const title = shell?.querySelector<HTMLInputElement>('.host-window-title');
     try {
-      const editor = frame?.contentDocument?.querySelector<HTMLElement>('#editor');
+      const editor = shell?.frame.contentDocument?.querySelector<HTMLElement>('#editor');
       if (editor && !(editor as HTMLTextAreaElement).disabled) {
         editor.focus();
         return;
       }
     } catch { /* Mid-navigation — fall through to title. */ }
-    title?.focus();
+    shell?.titleField.title.focus();
   };
 
   /** True when a confirm modal is open on the host or any embedded window. */
   const confirmModalOpen = (): boolean => {
     if (document.querySelector('.confirm-backdrop, [aria-modal="true"]')) return true;
-    for (const frame of frames.values()) {
+    for (const [, { frame }] of shells.entries()) {
       try {
         if (frame.contentDocument?.querySelector('.confirm-backdrop, [aria-modal="true"]')) {
           return true;
@@ -317,7 +285,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     if (confirmModalOpen()) return;
     // Cycle in the stable order windows were opened (shell order), not the layout list, which
     // free-layout activation re-sorts by z — that made F6/Shift+F6 jump unpredictably.
-    const order = [...shells.keys()].filter(id => arrangement.has(id));
+    const order = shells.ids().filter(id => arrangement.has(id));
     if (order.length === 0) return;
     const origin = (fromId && order.includes(fromId)) ? fromId : arrangement.activeId();
     const index = order.indexOf(origin);
@@ -334,77 +302,20 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   const updateLayout = (id: string, rect: WindowRect): void => {
     arrangement.place(id, rect);
     const win = arrangement.find(id);
-    if (win) applyShellGeometry(win);
+    if (win) shells.place([win]);
   };
 
-  const createShell = (win: HostWindowLayout): void => {
-    const shell = document.createElement('section');
-    shell.className = 'host-window';
-    shell.dataset.windowId = win.id;
-    // #175 step 11: named region for AT — aria-label tracks the document title.
-    shell.setAttribute('role', 'region');
-    shell.setAttribute('aria-label', `Editor window ${win.id}`);
-
-    const titleBar = document.createElement('header');
-    titleBar.className = 'host-window-titlebar';
-
-    const moveHandle = document.createElement('div');
-    moveHandle.className = 'host-window-move';
-    moveHandle.tabIndex = 0;
-    moveHandle.setAttribute('role', 'button');
-    moveHandle.setAttribute(
-      'aria-label',
-      `Move window ${win.id} (arrow keys; Ctrl/⌘+Shift+arrows to resize)`,
-    );
-
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'host-window-close';
-    closeBtn.dataset.hostAction = 'close-window';
-    closeBtn.setAttribute('aria-label', `Close window ${win.id}`);
-    closeBtn.textContent = '×';
-
-    const frame = document.createElement('iframe');
-    frame.className = 'host-editor';
-    frame.dataset.windowId = win.id;
-    frame.title = 'TypeBridge editor';
-    frame.allow = 'clipboard-read; clipboard-write';
-
-    const { title, renameBtn, startRename, syncTitleEditable, applyChromeTitle } = createWindowTitle({
-      windowId: win.id, shell, frame, moveHandle, closeBtn,
+  const mountWindow = (win: HostWindowLayout): void => {
+    const shell = createWindowShell(win.id, {
       mode: arrangement.mode,
       activate: () => { setActive(win.id); },
       cycleFocus: backward => { cycleFocus(win.id, backward); },
     });
-    renameHandlers.set(win.id, startRename);
-    titleBar.append(moveHandle, title, renameBtn, closeBtn);
+    const { frame, moveHandle, titleField: { title, syncTitleEditable, applyChromeTitle } } = shell;
+    shells.add(win.id, shell);
+    shell.place(win);
 
-    const handles: Array<[string, string]> = [
-      ['n', 'top'],
-      ['s', 'bottom'],
-      ['e', 'right'],
-      ['w', 'left'],
-      ['ne', 'top-right'],
-      ['nw', 'top-left'],
-      ['se', 'bottom-right'],
-      ['sw', 'bottom-left'],
-    ];
-    for (const [edge, label] of handles) {
-      const handle = document.createElement('div');
-      handle.className = `host-window-resize host-window-resize-${edge}`;
-      handle.dataset.resize = edge;
-      handle.setAttribute('aria-hidden', 'true');
-      handle.title = `Resize ${label}`;
-      shell.append(handle);
-    }
-
-    shell.append(titleBar, frame);
-    deps.root.append(shell);
-    shells.set(win.id, shell);
-    frames.set(win.id, frame);
-    applyShellGeometry(win);
-
-    shell.addEventListener('pointerdown', () => { setActive(win.id); });
+    shell.element.addEventListener('pointerdown', () => { setActive(win.id); });
 
     // Iframe pointer/focus events do not bubble to the shell. Wire same-origin
     // content so clicking or focusing the editor still raises the window.
@@ -521,9 +432,9 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       persist();
     });
 
-    closeBtn.addEventListener('click', () => { void api.closeWindow(win.id); });
+    shell.closeBtn.addEventListener('click', () => { void api.closeWindow(win.id); });
 
-    shell.querySelectorAll<HTMLElement>('[data-resize]').forEach(handle => {
+    shell.resizeHandles.forEach(handle => {
       handle.addEventListener('pointerdown', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -631,7 +542,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
 
   const mountWindows = (initial: HostWindowLayout[]): void => {
     arrangement.start(initial);
-    for (const win of initial) createShell(win);
+    for (const win of initial) mountWindow(win);
     syncToolbar();
   };
 
@@ -659,14 +570,13 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   const hasExistingEditor = (windowId: string, documentId: string, source: Window): boolean => {
     if (disposed || storageCleared || !documentId || arrangement.isClosing(windowId)
         || closeInFlight.has(windowId) || confirmModalOpen()) return false;
-    const frame = frames.get(windowId);
     const shell = shells.get(windowId);
-    if (!arrangement.has(windowId) || !frame?.isConnected || !shell?.isConnected
-        || frame.contentWindow !== source) return false;
+    if (!arrangement.has(windowId) || !shell?.frame.isConnected || !shell.element.isConnected
+        || shell.frame.contentWindow !== source) return false;
     try {
       // Deliberately no layout/sessionStorage fallback: those can name an old
       // document while the iframe is loading, switching or unavailable.
-      return editorWindowApi(frame.contentWindow)?.__typebridgeStoredDocumentId?.() === documentId;
+      return editorWindowApi(shell.frame.contentWindow)?.__typebridgeStoredDocumentId?.() === documentId;
     } catch { return false; }
   };
 
@@ -691,17 +601,15 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       const titles: string[] = [];
       for (const win of arrangement.windows()) {
         if (exceptWindowId && win.id === exceptWindowId) continue;
-        const hooks = editorWindowApi(frames.get(win.id)?.contentWindow);
-        if (hooks?.__typebridgeStoredDocumentId?.() === '') continue;
         const shell = shells.get(win.id);
-        const input = shell?.querySelector<HTMLInputElement>('.host-window-title');
-        const fromChrome = input?.value.trim();
+        const hooks = editorWindowApi(shell?.frame.contentWindow);
+        if (hooks?.__typebridgeStoredDocumentId?.() === '') continue;
+        const fromChrome = shell?.titleField.title.value.trim();
         if (fromChrome) {
           titles.push(fromChrome);
           continue;
         }
         try {
-          const hooks = editorWindowApi(frames.get(win.id)?.contentWindow);
           const fromFrame = hooks?.__typebridgeGetTitle?.()?.trim();
           if (fromFrame) titles.push(fromFrame);
         } catch { /* Mid-navigation. */ }
@@ -712,7 +620,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       // Closing windows still occupy their shells/frames until commit finishes — do not reuse or overflow.
       if (arrangement.hostFocus() || arrangement.isFull()) return undefined;
       const win = arrangement.open(documentId);
-      createShell(win);
+      mountWindow(win);
       if (arrangement.mode() === 'stacked') {
         arrangement.stack();
         applyAllGeometry();
@@ -724,10 +632,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     },
     openDocument: (documentId: string) => {
       // The window's current document (it may have switched since the layout was saved).
-      const shownIn = (win: HostWindowLayout): string | undefined => {
-        const frame = frames.get(win.id);
-        return (frame && deps.readDocumentId ? deps.readDocumentId(frame) : undefined) ?? win.documentId;
-      };
+      const shownIn = (win: HostWindowLayout): string | undefined => probeDocumentId(win.id) ?? win.documentId;
       // A restored Focus would refuse a new window although fewer than the cap are open, and
       // its one maximized window cannot be closed (#246 review): show the copy outside Focus.
       if (arrangement.hostFocus()) api.setHostFocusMode(false);
@@ -740,7 +645,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       const unassigned = arrangement.windows().find(win => win.id === 'main' && shownIn(win) === undefined);
       if (unassigned) {
         arrangement.setDocument(unassigned.id, documentId);
-        const frame = frames.get(unassigned.id);
+        const frame = shells.get(unassigned.id)?.frame;
         if (frame) frame.src = deps.editorSrc(unassigned.id, documentId);
         setActive(unassigned.id);
         persist();
@@ -755,7 +660,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       if (arrangement.isClosing(id) || closeInFlight.has(id)) return false;
       closeInFlight.add(id);
       try {
-        const frame = frames.get(id);
+        const frame = shells.get(id)?.frame;
         if (frame) {
           try {
             if (frame.contentDocument && frame.contentDocument.readyState !== 'complete') {
@@ -791,10 +696,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
           syncToolbar();
         }
         if (arrangement.hostFocus() && arrangement.activeId() === id) placeFocusChrome();
-        shells.get(id)?.remove();
-        shells.delete(id);
-        renameHandlers.delete(id);
-        frames.delete(id);
+        shells.remove(id);
         arrangement.finishClosing(id);
         if (arrangement.hostFocus() && arrangement.activeId() === id) {
           // Closing the Focus window exits Focus — restore remaining windows first so
@@ -848,7 +750,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     layoutMode: arrangement.mode,
     refreshLayoutMode: () => { refreshMode(); },
     cycleFocus: () => { cycleFocus(); },
-    renameWindow: id => { renameHandlers.get(id)?.(); },
+    renameWindow: id => { shells.get(id)?.titleField.startRename(); },
     setHostFocusMode: (enabled, sourceWindowId) => {
       if (enabled) {
         arrangement.enterFocus(sourceWindowId);
@@ -887,13 +789,11 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       rootObserver?.disconnect();
       arrangement.dropFocus();
       placeFocusChrome();
-      for (const shell of shells.values()) shell.remove();
       shells.clear();
-      frames.clear();
     },
   };
 
-  /** Host-chrome F6 (iframe keydowns are handled per-frame in createShell). */
+  /** Host-chrome F6 (iframe keydowns are handled per-frame in mountWindow). */
   const onHostCycleKey = (event: KeyboardEvent): void => {
     if (event.key !== 'F6' || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.isComposing || event.repeat || event.defaultPrevented) return;
@@ -932,28 +832,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       clearedWindows.delete(data.windowId);
     }
     arrangement.setDocument(data.windowId, data.documentId);
-    if (typeof data.title === 'string') {
-      const shell = shells.get(data.windowId);
-      const titleInput = shell?.querySelector<HTMLInputElement>('.host-window-title');
-      const frame = frames.get(data.windowId);
-      if (titleInput && frame && shell) {
-        const label = data.title.trim() || 'Untitled document';
-        if (document.activeElement !== titleInput) {
-          titleInput.value = label;
-        }
-        titleInput.title = label;
-        shell.setAttribute('aria-label', label);
-        frame.title = label;
-        const move = shell.querySelector<HTMLElement>('.host-window-move');
-        move?.setAttribute(
-          'aria-label',
-          arrangement.mode() === 'stacked'
-            ? `Move window ${data.windowId}: ${label} (Ctrl/⌘+Shift+Up/Down to resize height)`
-            : `Move window ${data.windowId}: ${label} (arrow keys; Ctrl/⌘+Shift+arrows to resize)`,
-        );
-        shell.querySelector('.host-window-close')?.setAttribute('aria-label', `Close ${label}`);
-      }
-    }
+    if (typeof data.title === 'string') shells.get(data.windowId)?.showReportedTitle(data.title);
     // Use Focus-aware persist so maximized geometry / focusWindowId stay correct.
     persist();
   };
