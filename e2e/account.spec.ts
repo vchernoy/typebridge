@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { dialog, group, ORIGIN, serveAccount, setUp, signIn, unlockWithCode } from './account-helpers';
 import { openSettings } from './settings-helpers';
-import { unwrapMasterKey, wrapMasterKey, type WrappedMasterKey } from '../src/account/keys';
+import { openMasterKeyCopy, type WrappedMasterKey } from '../src/account/keys';
 
 // Settings → Account (#435): sign in, set up encryption, lock and unlock.
 test.use({ serviceWorkers: 'block' });
@@ -94,8 +94,9 @@ test('offers no new passphrase, still unlocks with an older one and removes it, 
 
   // A passphrase set by an earlier version of the app, before it stopped offering one (#448).
   const [stored] = await server.store.keys('user_a');
-  const masterKey = await unwrapMasterKey(JSON.parse(stored!.wrapped) as WrappedMasterKey, oldCode);
-  const wrapped = await wrapMasterKey(masterKey, 'passphrase', 'correct horse battery staple');
+  const copy = await openMasterKeyCopy(JSON.parse(stored!.wrapped) as WrappedMasterKey, oldCode);
+  const wrapped = await copy.wrap('passphrase', 'correct horse battery staple');
+  copy.drop();
   await server.store.putKey('user_a', 'passphrase', stored!.key_id, JSON.stringify(wrapped), 0, Date.now());
   await signIn(page);
   await unlockWithCode(page, oldCode);
@@ -173,14 +174,34 @@ test('adds a passkey and unlocks with it', async ({ page, context, browserName }
     options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
   });
   await signIn(page, `${origin}/editor.html`);
-  await setUp(page);
+  const code = await setUp(page);
+  const before = requests.length;
 
+  // The page's key cannot be exported (#448): adding a passkey asks for the recovery code once.
   await group(page).getByRole('button', { name: 'Add a passkey' }).click();
+  const proof = dialog(page, 'Add a passkey');
+  await expect(proof).toContainText('this page cannot copy your unlocked encryption key');
+  await expect(proof.getByRole('button', { name: 'Use current passkey instead' })).toHaveCount(0);
+  await proof.getByRole('textbox', { name: 'Recovery code' }).fill('0000-0000-0000-0000-0000-0000-0000-0000');
+  await proof.getByRole('button', { name: 'Continue' }).click();
+  await expect(proof.getByRole('alert')).toHaveText('That recovery code does not unlock this account.');
+  expect(requests.slice(before).filter((request) => request.method === 'PUT')).toEqual([]);
+  await proof.getByRole('textbox', { name: 'Recovery code' }).fill(code);
+  await proof.getByRole('button', { name: 'Continue' }).click();
   await expect(group(page).locator('#account-status')).toHaveText('Passkey added. It can unlock this account wherever the passkey is available.');
   await expect(group(page).locator('#account-summary')).toContainText('Passkey');
   const stored = requests.find((request) => request.method === 'PUT' && request.url.includes('/account/keys/passkey-prf'));
   expect(JSON.parse(stored!.body).wrapped).toMatchObject({ method: 'passkey-prf', credential: expect.any(String), prfSalt: expect.any(String) });
 
+  await group(page).getByRole('button', { name: 'Lock' }).click();
+  await group(page).getByRole('button', { name: 'Unlock with passkey' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it, close the page, or do not use your account for an hour.');
+
+  // Replacing it can use the current passkey instead of the code.
+  await group(page).getByRole('button', { name: 'Replace passkey…' }).click();
+  await dialog(page, 'Replace passkey?').getByRole('button', { name: 'Replace passkey' }).click();
+  await dialog(page, 'Replace passkey').getByRole('button', { name: 'Use current passkey instead' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText('Passkey replaced.');
   await group(page).getByRole('button', { name: 'Lock' }).click();
   await group(page).getByRole('button', { name: 'Unlock with passkey' }).click();
   await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it, close the page, or do not use your account for an hour.');
@@ -200,8 +221,10 @@ test('a passkey without PRF is refused and nothing is stored', async ({ page, co
     options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: false },
   });
   await signIn(page, `${origin}/editor.html`);
-  await setUp(page);
+  const code = await setUp(page);
   await group(page).getByRole('button', { name: 'Add a passkey' }).click();
+  await dialog(page, 'Add a passkey').getByRole('textbox', { name: 'Recovery code' }).fill(code);
+  await dialog(page, 'Add a passkey').getByRole('button', { name: 'Continue' }).click();
   await expect(group(page).locator('#account-status')).toHaveText('This passkey or browser cannot unlock encryption. Use the recovery code instead. No passkey was added.');
   expect((await server.store.keys('user_a')).map((key) => key.method)).toEqual(['recovery-code']);
 });

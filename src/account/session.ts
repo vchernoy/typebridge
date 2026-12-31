@@ -5,24 +5,30 @@
  */
 import { AccountClient, AccountError, ConflictError, type LiveAccountGuard, type StoredDoc, type AccountDispatchGuard } from './client';
 import {
+  createMasterKey,
   generateKey,
   generateRecoveryCode,
+  openMasterKeyCopy,
   openDocument,
   sealDocument,
   unwrapDocumentKey,
   unwrapMasterKey,
   wrapDocumentKey,
-  wrapMasterKey,
   rewrapDocumentKey,
   WrongKeyError,
+  type MasterKeyCopy,
   type UnlockMethod,
+  type WrappedMasterKey,
 } from './keys';
 import type { PasskeyProvider } from './passkey';
 import { randomId, rotatedKeyId } from './key-lineage';
 
 export { keyLineage } from './key-lineage';
 
-/** The unlocked master key and its id, which every unlock method of the account shares. */
+/**
+ * The unlocked master key and its id, which every unlock method of the account shares. The key
+ * cannot be exported (#448), so adding an unlock method needs an UnlockProof.
+ */
 export interface Unlocked {
   masterKey: CryptoKey;
   keyId: string;
@@ -72,9 +78,23 @@ export async function accountState(client: AccountClient): Promise<AccountState>
   return { setUp: keys.length > 0, methods: keys.map((key) => key.method) };
 }
 
-/** A master key and recovery code made in the browser but not stored yet. */
+/**
+ * A master key and recovery code made in the browser but not stored yet. The key is already
+ * wrapped by the code (`recovery`), so the key itself never needs to be exported (#448).
+ */
 export interface PendingSetUp extends Unlocked {
   recoveryCode: string;
+  recovery: WrappedMasterKey;
+}
+
+/**
+ * An unlock method the account already has, asked again to add or replace another one (#448):
+ * the session's master key cannot be exported, so the stored wrapper is opened once more.
+ */
+export type UnlockProof = { method: 'recovery-code' | 'passphrase'; secret: string } | { method: 'passkey-prf' };
+
+async function prepared(recoveryCode: string): Promise<{ masterKey: CryptoKey; recovery: WrappedMasterKey; recoveryCode: string }> {
+  return { ...(await createMasterKey(recoveryCode)), recoveryCode };
 }
 
 /**
@@ -83,7 +103,7 @@ export interface PendingSetUp extends Unlocked {
  * answer was lost may have stored this key, and only this code opens it.
  */
 export async function prepareSetUp(): Promise<PendingSetUp> {
-  return { masterKey: await generateKey(), keyId: newKeyId(), recoveryCode: generateRecoveryCode() };
+  return { ...(await prepared(generateRecoveryCode())), keyId: newKeyId() };
 }
 
 /**
@@ -99,7 +119,7 @@ export async function commitSetUp(client: AccountClient, pending: PendingSetUp):
     throw new AlreadySetUpError();
   }
   try {
-    await client.putKey(await wrapMasterKey(pending.masterKey, 'recovery-code', pending.recoveryCode), pending.keyId, 0);
+    await client.putKey(pending.recovery, pending.keyId, 0);
   } catch (error) {
     if (error instanceof ConflictError) {
       if (error.keyId === pending.keyId) return unlocked;
@@ -128,22 +148,54 @@ export async function unlock(client: AccountClient, method: UnlockMethod, secret
 }
 
 /**
- * Adds an unlock method, or replaces the one already there. The app no longer sets a passphrase
- * (#448); accounts that have one keep it until it is removed.
+ * A short-lived copy of the session's master key, from the stored wrapper that `proof` opens
+ * (#448). Throws WrongKeyError when the secret does not open it, or opens another key, and a
+ * ConflictError when the account's key is no longer the session's (another device replaced it).
  */
-export async function setUnlockMethod(client: AccountClient, unlocked: Unlocked, method: UnlockMethod, secret: string | Uint8Array): Promise<void> {
-  const wrapped = await wrapMasterKey(unlocked.masterKey, method, secret);
+async function masterKeyCopy(client: AccountClient, unlocked: Unlocked, proof: UnlockProof, passkeys?: PasskeyProvider): Promise<MasterKeyCopy> {
+  const stored = (await client.keys()).find((key) => key.method === proof.method);
+  if (!stored) throw new NoSuchMethodError(proof.method);
+  if (stored.keyId !== unlocked.keyId) throw new ConflictError({ error: 'conflict', keyId: stored.keyId });
+  let secret: string | Uint8Array;
+  if (proof.method === 'passkey-prf') {
+    if (!passkeys) throw new TypeError('A passkey proof needs a passkey provider');
+    if (!stored.wrapped.credential || !stored.wrapped.prfSalt) throw new WrongKeyError();
+    secret = await passkeys.secret(stored.wrapped.credential, stored.wrapped.prfSalt);
+  } else secret = proof.secret;
+  return openMasterKeyCopy(stored.wrapped, secret, unlocked.masterKey);
+}
+
+/**
+ * Adds an unlock method, or replaces the one already there, after `proof` opens the master key
+ * again (#448). The app no longer sets a passphrase; accounts that have one keep it until it is
+ * removed. Stores nothing when the proof is wrong.
+ */
+export async function setUnlockMethod(client: AccountClient, unlocked: Unlocked, proof: UnlockProof, method: UnlockMethod, secret: string | Uint8Array, passkeys?: PasskeyProvider): Promise<void> {
+  const copy = await masterKeyCopy(client, unlocked, proof, passkeys);
+  let wrapped: WrappedMasterKey;
+  try {
+    wrapped = await copy.wrap(method, secret);
+  } finally {
+    copy.drop();
+  }
   const current = (await client.keys()).find((key) => key.method === method);
   await client.putKey(wrapped, unlocked.keyId, current?.version ?? 0);
 }
 
 /**
- * Adds a passkey as an unlock method, or replaces the one there. Its credential id and PRF salt
- * are stored beside the wrapped key so any device the passkey reaches can unlock.
+ * Adds a passkey as an unlock method, or replaces the one there, after `proof` opens the master
+ * key again (#448); a wrong proof is refused before the new passkey is made. Its credential id
+ * and PRF salt are stored beside the wrapped key so any device the passkey reaches can unlock.
  */
-export async function setPasskey(client: AccountClient, unlocked: Unlocked, passkeys: PasskeyProvider): Promise<void> {
-  const created = await passkeys.create();
-  const wrapped = { ...(await wrapMasterKey(unlocked.masterKey, 'passkey-prf', created.secret)), credential: created.credential, prfSalt: created.prfSalt };
+export async function setPasskey(client: AccountClient, unlocked: Unlocked, passkeys: PasskeyProvider, proof: UnlockProof): Promise<void> {
+  const copy = await masterKeyCopy(client, unlocked, proof, passkeys);
+  let wrapped: WrappedMasterKey;
+  try {
+    const created = await passkeys.create();
+    wrapped = { ...(await copy.wrap('passkey-prf', created.secret)), credential: created.credential, prfSalt: created.prfSalt };
+  } finally {
+    copy.drop();
+  }
   const current = (await client.keys()).find((key) => key.method === 'passkey-prf');
   await client.putKey(wrapped, unlocked.keyId, current?.version ?? 0);
 }
@@ -173,7 +225,7 @@ export class LiveSharePresentError extends Error {
 
 /** Makes a new master key to replace `unlocked`'s, with `recoveryCode` (or a new one); stores nothing. */
 export async function prepareRotation(unlocked: Unlocked, recoveryCode = generateRecoveryCode()): Promise<PendingRotation> {
-  return { masterKey: await generateKey(), keyId: rotatedKeyId(unlocked.keyId), recoveryCode, fromKeyId: unlocked.keyId };
+  return { ...(await prepared(recoveryCode)), keyId: rotatedKeyId(unlocked.keyId), fromKeyId: unlocked.keyId };
 }
 
 /**
@@ -190,7 +242,7 @@ export async function prepareRotation(unlocked: Unlocked, recoveryCode = generat
 export async function commitRotation(client: AccountClient, unlocked: Unlocked, pending: PendingRotation): Promise<Unlocked> {
   const result = { masterKey: pending.masterKey, keyId: pending.keyId };
   if (pending.fromKeyId !== unlocked.keyId) throw new Error('This rotation replaces another key');
-  const recovery = await wrapMasterKey(pending.masterKey, 'recovery-code', pending.recoveryCode);
+  const recovery = pending.recovery;
   for (let attempt = 0; ; attempt++) {
     // Already replaced, by this rotation or another: then the listed keys are not the old key's.
     const keys = await client.keys();
