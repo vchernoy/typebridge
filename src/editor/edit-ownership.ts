@@ -25,7 +25,8 @@ export type AcquireResult =
 
 /**
  * Try to become the editing owner of `documentId`. By default never waits or steals
- * (`ifAvailable: true`). Pass `steal: true` only for #175 suspended-owner handoff.
+ * (`ifAvailable: true`). Pass `steal: true` only for #175 suspended-owner handoff, and `waitMs`
+ * only when the owner has already said it released the lock (#501).
  * `onLost` runs if the browser takes the lock away while this window still holds it.
  * Rejects only when the lock request itself fails.
  */
@@ -37,10 +38,15 @@ export function acquireEditOwnership(options: {
   onLost: () => void;
   /** Take the lock from a suspended/unresponsive owner (#175 step 4). */
   steal?: boolean;
+  /**
+   * Wait up to this long for a lock the previous owner has released but the browser may not have
+   * freed yet (#501). Ignored with `steal`. Still busy after the wait if someone else holds it.
+   */
+  waitMs?: number;
   /** A never-saved document reserves only the in-memory lock until its first write. */
   deferClaim?: boolean;
 }): Promise<AcquireResult> {
-  const { db, locks, documentId, instanceId, onLost, steal = false } = options;
+  const { db, locks, documentId, instanceId, onLost, steal = false, waitMs = 0 } = options;
   if (!mayAcquireEditOwnership(locks !== undefined) || !locks) return Promise.resolve({ status: 'unsupported' });
   return new Promise<AcquireResult>((resolve, reject) => {
     let granted = false;
@@ -73,8 +79,11 @@ export function acquireEditOwnership(options: {
         finally { letGo(); }
       },
     };
-    const lockOptions: LockOptions = steal ? { steal: true } : { ifAvailable: true };
+    const waiting = !steal && waitMs > 0 ? new AbortController() : undefined;
+    const waitTimer = waiting ? setTimeout(() => { waiting.abort(); }, waitMs) : undefined;
+    const lockOptions: LockOptions = steal ? { steal: true } : waiting ? { signal: waiting.signal } : { ifAvailable: true };
     locks.request(editOwnerLockName(documentId), lockOptions, async lock => {
+      clearTimeout(waitTimer);
       if (!lock) { resolve({ status: 'busy' }); return; }
       // Claiming now invalidates any stale owner's fence; a failed claim is retried before the first write.
       try { if (!options.deferClaim) await claim(); } catch { /* writeFence() claims again. */ }
@@ -82,7 +91,10 @@ export function acquireEditOwnership(options: {
       resolve({ status: 'acquired', ownership });
       await held;
     }).then(() => undefined, error => {
-      if (!granted) reject(error);
+      clearTimeout(waitTimer);
+      // The wait ran out before the lock was granted: someone still holds it.
+      if (!granted && waiting?.signal.aborted) resolve({ status: 'busy' });
+      else if (!granted) reject(error);
       else if (!released) { released = true; letGo(); onLost(); }
     });
   });
