@@ -5,20 +5,7 @@
 import { editorWindowApi } from '../view/embed-api';
 import { listenForActiveDraft } from './active-draft-message';
 import { createHostChrome } from './host-chrome';
-import {
-  KEYBOARD_MOVE_STEP_PX,
-  MIN_WINDOW_HEIGHT,
-  MIN_WINDOW_WIDTH,
-  clampRect,
-  clampResizeRect,
-  MOVE_RESTORE_THRESHOLD_PX,
-  isFullscreenRect,
-  restoreForMove,
-  snapRect,
-  type HostWindowLayout,
-  type ViewportSize,
-  type WindowRect,
-} from './layout';
+import type { HostWindowLayout, ViewportSize } from './layout';
 import { primaryWindow, restoredWindows } from './layout-changes';
 import {
   detectLayoutCapabilities,
@@ -30,6 +17,8 @@ import {
 import { createLayoutPersistence } from './layout-persistence';
 import { createWindowActions } from './window-actions';
 import { createWindowArrangement } from './window-arrangement';
+import { createWindowDrag } from './window-drag';
+import { handleMoveKey } from './window-keyboard';
 import { createWindowShell } from './window-shell';
 import { createWindowShells } from './window-shells';
 
@@ -50,27 +39,6 @@ export type WindowManagerDeps = {
   /** Optional document-id probe for layout persistence (never text). */
   readDocumentId?: (frame: HTMLIFrameElement) => string | undefined;
 };
-
-type DragKind =
-  | {
-    type: 'move';
-    id: string;
-    originX: number;
-    originY: number;
-    start: WindowRect;
-    /** Full-bleed windows restore only after the pointer passes the move threshold. */
-    restoreOnDrag: boolean;
-    /** True once the pointer moved far enough to count as a drag (enables snap). */
-    didMove: boolean;
-  }
-  | {
-    type: 'resize';
-    id: string;
-    edges: { left?: boolean; right?: boolean; top?: boolean; bottom?: boolean };
-    originX: number;
-    originY: number;
-    start: WindowRect;
-  };
 
 export type WindowManager = {
   windows: () => HostWindowLayout[];
@@ -131,14 +99,13 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     const frame = shells.get(id)?.frame;
     return frame && deps.readDocumentId ? deps.readDocumentId(frame) : undefined;
   };
-  let drag: DragKind | undefined;
   let disposed = false;
   const persistence = createLayoutPersistence({ storage, arrangement, probeDocumentId });
   const persist = persistence.save;
   const chrome = createHostChrome({ root: deps.root, toolbar: deps.toolbar, arrangement, shells });
   const actions = createWindowActions({ arrangement, shells, chrome, persistence });
   const setActive = actions.activate;
-  const updateLayout = actions.place;
+  const drag = createWindowDrag({ root: deps.root, viewport, arrangement, actions, save: persist });
 
   const currentMode = (preference?: LayoutModePreference): EffectiveLayoutMode => (
     effectiveLayoutMode(preference || readLayoutModePreference(storage), detectLayoutCapabilities())
@@ -199,7 +166,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       activate: () => { setActive(win.id); },
       cycleFocus: backward => { cycleFocus(win.id, backward); },
     });
-    const { frame, moveHandle, titleField: { title, syncTitleEditable, applyChromeTitle } } = shell;
+    const { frame, titleField: { title, syncTitleEditable, applyChromeTitle } } = shell;
     shells.add(win.id, shell);
     shell.place(win);
 
@@ -254,173 +221,11 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       if (frame.contentDocument?.readyState === 'complete') wireFrame();
     } catch { /* Ignore. */ }
 
-    moveHandle.addEventListener('pointerdown', event => {
-      event.preventDefault();
-      setActive(win.id);
-      if (arrangement.mode() === 'stacked' || arrangement.hostFocus()) return;
-      const current = arrangement.find(win.id);
-      if (!current) return;
-      const view = viewport();
-      drag = {
-        type: 'move',
-        id: win.id,
-        originX: event.clientX,
-        originY: event.clientY,
-        start: { x: current.x, y: current.y, w: current.w, h: current.h },
-        restoreOnDrag: isFullscreenRect(current, view),
-        didMove: false,
-      };
-      moveHandle.setPointerCapture(event.pointerId);
+    drag.attach(win.id, shell);
+    shell.moveHandle.addEventListener('keydown', event => {
+      handleMoveKey(win.id, event, { viewport, arrangement, actions, save: persist });
     });
-
-    moveHandle.addEventListener('keydown', event => {
-      if (arrangement.hostFocus()) return;
-      const current = arrangement.find(win.id);
-      if (!current) return;
-      const view = viewport();
-      const step = event.shiftKey && !event.ctrlKey && !event.metaKey
-        ? KEYBOARD_MOVE_STEP_PX * 4
-        : KEYBOARD_MOVE_STEP_PX;
-      // Ctrl/⌘+Shift+Arrow resizes (avoid Alt+Arrow, which navigates history on Windows/Linux).
-      const resize = (event.ctrlKey || event.metaKey) && event.shiftKey;
-      if (arrangement.mode() === 'stacked') {
-        // Stacked: height only — keep the title handle as the keyboard resize surface.
-        if (!resize || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
-        event.preventDefault();
-        setActive(win.id);
-        actions.setStackedHeight(win.id, current.h + (event.key === 'ArrowDown' ? step : -step));
-        persist();
-        return;
-      }
-      // Restore full-bleed only for real moves — resize keeps the current size.
-      const base = resize ? current : restoreForMove(current, view);
-      let next: WindowRect | undefined;
-      if (event.key === 'ArrowLeft') {
-        next = resize
-          ? { ...base, w: base.w - step }
-          : { ...base, x: base.x - step };
-      } else if (event.key === 'ArrowRight') {
-        next = resize
-          ? { ...base, w: base.w + step }
-          : { ...base, x: base.x + step };
-      } else if (event.key === 'ArrowUp') {
-        next = resize
-          ? { ...base, h: base.h - step }
-          : { ...base, y: base.y - step };
-      } else if (event.key === 'ArrowDown') {
-        next = resize
-          ? { ...base, h: base.h + step }
-          : { ...base, y: base.y + step };
-      }
-      if (!next) return;
-      event.preventDefault();
-      setActive(win.id);
-      updateLayout(win.id, clampRect(next, view));
-      persist();
-    });
-
     shell.closeBtn.addEventListener('click', () => { void api.closeWindow(win.id); });
-
-    shell.resizeHandles.forEach(handle => {
-      handle.addEventListener('pointerdown', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        setActive(win.id);
-        if (arrangement.hostFocus()) return;
-        const current = arrangement.find(win.id);
-        if (!current) return;
-        const edge = handle.dataset.resize ?? '';
-        // Phone stack: height grip only (south / south-east / south-west).
-        if (arrangement.mode() === 'stacked' && !edge.includes('s')) return;
-        drag = {
-          type: 'resize',
-          id: win.id,
-          edges: arrangement.mode() === 'stacked'
-            ? { bottom: true }
-            : {
-              left: edge.includes('w'),
-              right: edge.includes('e'),
-              top: edge.includes('n'),
-              bottom: edge.includes('s'),
-            },
-          originX: event.clientX,
-          originY: event.clientY,
-          start: { x: current.x, y: current.y, w: current.w, h: current.h },
-        };
-        handle.setPointerCapture(event.pointerId);
-      });
-    });
-  };
-
-  const onPointerMove = (event: PointerEvent): void => {
-    if (!drag) return;
-    const dx = event.clientX - drag.originX;
-    const dy = event.clientY - drag.originY;
-    const view = viewport();
-    if (drag.type === 'move') {
-      const distance = Math.hypot(dx, dy);
-      if (distance < MOVE_RESTORE_THRESHOLD_PX && !drag.didMove) return;
-      drag.didMove = true;
-      if (drag.restoreOnDrag) {
-        const rootBox = deps.root.getBoundingClientRect();
-        drag.start = restoreForMove(drag.start, view, {
-          x: event.clientX - rootBox.left,
-          y: event.clientY - rootBox.top,
-        });
-        drag.originX = event.clientX;
-        drag.originY = event.clientY;
-        drag.restoreOnDrag = false;
-        updateLayout(drag.id, drag.start);
-        return;
-      }
-      updateLayout(drag.id, clampRect({
-        x: drag.start.x + dx,
-        y: drag.start.y + dy,
-        w: drag.start.w,
-        h: drag.start.h,
-      }, view));
-      return;
-    }
-    if (arrangement.mode() === 'stacked' && drag.edges.bottom) {
-      actions.setStackedHeight(drag.id, drag.start.h + dy);
-      return;
-    }
-    let { x, y, w, h } = drag.start;
-    if (drag.edges.left) {
-      const nextX = drag.start.x + dx;
-      const maxX = drag.start.x + drag.start.w - MIN_WINDOW_WIDTH;
-      x = Math.min(nextX, maxX);
-      w = drag.start.w + (drag.start.x - x);
-    }
-    if (drag.edges.right) w = drag.start.w + dx;
-    if (drag.edges.top) {
-      const nextY = drag.start.y + dy;
-      const maxY = drag.start.y + drag.start.h - MIN_WINDOW_HEIGHT;
-      y = Math.min(nextY, maxY);
-      h = drag.start.h + (drag.start.y - y);
-    }
-    if (drag.edges.bottom) h = drag.start.h + dy;
-    updateLayout(drag.id, clampResizeRect({ x, y, w, h }, view, drag.edges, drag.start));
-  };
-
-  const onPointerUp = (): void => {
-    if (!drag) return;
-    const id = drag.id;
-    const snapAfterMove = drag.type === 'move' && drag.didMove && arrangement.mode() === 'free';
-    const wasResize = drag.type === 'resize';
-    const current = arrangement.find(id);
-    drag = undefined;
-    if (!current) return;
-    // Snap only after a real drag — a title-bar click must not restore or quarter-snap.
-    if (snapAfterMove) {
-      updateLayout(id, snapRect(current, viewport()));
-      persist();
-      return;
-    }
-    if (wasResize) {
-      if (arrangement.mode() === 'stacked') actions.fit();
-      persist();
-    }
   };
 
   const mountWindows = (initial: HostWindowLayout[]): void => {
@@ -625,9 +430,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     dispose: () => {
       if (disposed) return;
       disposed = true;
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
+      drag.dispose();
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pagehide', onPersistDocumentIds);
       stopActiveDraft();
@@ -683,9 +486,6 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     ]
     : [];
 
-  window.addEventListener('pointermove', onPointerMove);
-  window.addEventListener('pointerup', onPointerUp);
-  window.addEventListener('pointercancel', onPointerUp);
   window.addEventListener('resize', onResize);
   window.addEventListener('pagehide', onPersistDocumentIds);
   const stopActiveDraft = listenForActiveDraft({ arrangement, shells, persistence });
