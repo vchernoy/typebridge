@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
 import { AccountClient, AccountError, accountsAvailable, ConflictError } from './client';
-import { generateRecoveryCode, unwrapDocumentKey, unwrapMasterKey, WrongKeyError } from './keys';
+import { generateRecoveryCode, openMasterKeyCopy, unwrapDocumentKey, unwrapMasterKey, WrongKeyError, type UnlockMethod } from './keys';
 import {
   accountState,
   AlreadySetUpError,
@@ -18,11 +18,25 @@ import {
   prepareRotation,
   saveDocument,
   setPasskey,
-  setUnlockMethod,
   setUpAccount,
   unlock,
   unlockWithPasskey,
+  type Unlocked,
 } from './session';
+
+/**
+ * Stores another wrapper of the account's key, opened with `proof`: a fixture for accounts with a
+ * passphrase from before #660, or a recovery-code wrapper replaced in place. The app offers neither.
+ */
+async function storeWrapper(client: AccountClient, unlocked: Unlocked, proof: { method: UnlockMethod; secret: string | Uint8Array }, method: UnlockMethod, secret: string | Uint8Array): Promise<void> {
+  const keys = await client.keys();
+  const copy = await openMasterKeyCopy(keys.find((key) => key.method === proof.method)!.wrapped, proof.secret, unlocked.masterKey);
+  try {
+    await client.putKey(await copy.wrap(method, secret), unlocked.keyId, keys.find((key) => key.method === method)?.version ?? 0);
+  } finally {
+    copy.drop();
+  }
+}
 
 // The client runs against the real Worker handler (SQLite + in-memory R2), not a mock.
 const NOW = Date.UTC(2026, 11, 4, 12);
@@ -106,10 +120,10 @@ describe('account client and session (#435)', () => {
     expect((await listDocuments(switching, keyB)).docs.map((doc) => doc.id)).toEqual(['doc-1']);
     // Nor can an unlock method read from A be removed from B, though both are at version 1.
     signedIn = 'user_a';
-    await setUnlockMethod(switching, keyA, 'passphrase', 'passphrase of account A');
+    await storeWrapper(switching, keyA, { method: 'recovery-code', secret: keyA.recoveryCode }, 'passphrase', 'passphrase of account A');
     const aPassphrase = (await switching.keys()).find((key) => key.method === 'passphrase')!;
     signedIn = 'user_b';
-    await setUnlockMethod(switching, keyB, 'passphrase', 'passphrase of account B');
+    await storeWrapper(switching, keyB, { method: 'recovery-code', secret: keyB.recoveryCode }, 'passphrase', 'passphrase of account B');
     await expect(switching.deleteKey('passphrase', aPassphrase.version, aPassphrase.keyId)).rejects.toMatchObject({ status: 409, code: 'wrong_key' });
     expect((await accountState(switching)).methods.sort()).toEqual(['passphrase', 'recovery-code']);
   });
@@ -123,27 +137,29 @@ describe('account client and session (#435)', () => {
     expect(refused.reason).toBeInstanceOf(AlreadySetUpError);
   });
 
-  it('adds, replaces and removes unlock methods', async () => {
+  it('stores, replaces and removes unlock method wrappers', async () => {
     const { client } = await devices();
     const device = await client('user_a');
     const created = await setUpAccount(device);
-    await setUnlockMethod(device, created, 'passphrase', 'correct horse battery staple');
+    const byCode = { method: 'recovery-code', secret: created.recoveryCode } as const;
+    await storeWrapper(device, created, byCode, 'passphrase', 'correct horse battery staple');
     expect((await accountState(device)).methods.sort()).toEqual(['passphrase', 'recovery-code']);
     expect((await unlock(device, 'passphrase', 'correct horse battery staple')).keyId).toBe(created.keyId);
 
     // A new passphrase replaces the old one.
-    await setUnlockMethod(device, created, 'passphrase', 'another long passphrase');
+    // Another existing method can open the key for it too.
+    await storeWrapper(device, created, { method: 'passphrase', secret: 'correct horse battery staple' }, 'passphrase', 'another long passphrase');
     await expect(unlock(device, 'passphrase', 'correct horse battery staple')).rejects.toBeInstanceOf(WrongKeyError);
 
     // A new recovery code wrapper replaces the old one on the server (the key stays: see #447 below).
     const code = generateRecoveryCode();
-    await setUnlockMethod(device, created, 'recovery-code', code);
+    await storeWrapper(device, created, byCode, 'recovery-code', code);
     await expect(unlock(device, 'recovery-code', created.recoveryCode)).rejects.toBeInstanceOf(WrongKeyError);
     expect((await unlock(device, 'recovery-code', code)).keyId).toBe(created.keyId);
 
     // A passkey's PRF output is a 32-byte secret.
     const prf = crypto.getRandomValues(new Uint8Array(32));
-    await setUnlockMethod(device, created, 'passkey-prf', prf);
+    await storeWrapper(device, created, { method: 'recovery-code', secret: code }, 'passkey-prf', prf);
     expect((await unlock(device, 'passkey-prf', prf)).keyId).toBe(created.keyId);
 
     await removeUnlockMethod(device, 'passphrase');
@@ -156,7 +172,7 @@ describe('account client and session (#435)', () => {
     const { server, client } = await devices();
     const device = await client('user_a');
     const created = await setUpAccount(device);
-    await setUnlockMethod(device, created, 'passphrase', 'correct horse battery staple');
+    await storeWrapper(device, created, { method: 'recovery-code', secret: created.recoveryCode }, 'passphrase', 'correct horse battery staple');
     await saveDocument(device, created, 'doc-1', 0, { title: 'One', content: 'first' });
     await saveDocument(device, created, 'doc-2', 0, { title: 'Two', content: 'second' });
     await saveDocument(device, created, 'doc-3', 0, { title: 'Three', content: 'gone' });
@@ -196,6 +212,29 @@ describe('account client and session (#435)', () => {
     // A retry of a rotation whose answer was lost succeeds; one from the replaced key does not.
     expect((await commitRotation(device, created, pending)).keyId).toBe(pending.keyId);
     await expect(commitRotation(device, created, await prepareRotation(created))).rejects.toMatchObject({ code: 'conflict', keyId: pending.keyId });
+  });
+
+  it('keeps the master key non-extractable after set-up, unlock and rotation (#448)', async () => {
+    const { client } = await devices();
+    const device = await client('user_a');
+    const notExtractable = async ({ masterKey }: { masterKey: CryptoKey }) => {
+      expect(masterKey.extractable).toBe(false);
+      await expect(crypto.subtle.exportKey('raw', masterKey)).rejects.toBeTruthy();
+    };
+    const pending = await prepareSetUp();
+    await notExtractable(pending);
+    const created = await commitSetUp(device, pending);
+    await notExtractable(created);
+    const unlocked = await unlock(device, 'recovery-code', pending.recoveryCode);
+    await notExtractable(unlocked);
+    await saveDocument(device, unlocked, 'doc-1', 0, { title: 'One', content: 'first' });
+    const rotation = await prepareRotation(unlocked);
+    await notExtractable(rotation);
+    const replaced = await commitRotation(device, unlocked, rotation);
+    await notExtractable(replaced);
+    // Documents still open, and save, with the non-extractable key.
+    expect(await openStoredDocument(device, replaced, 'doc-1')).toEqual({ revision: 1, title: 'One', content: 'first' });
+    expect(await saveDocument(device, replaced, 'doc-1', 1, { title: 'One', content: 'second' })).toBe(2);
   });
 
   it('does not replace the master key while the account has Live Share copies (#447)', async () => {
@@ -293,20 +332,56 @@ describe('passkey unlock (#435)', () => {
     const laptop = await client('user_a');
     const unlocked = await setUpAccount(laptop);
     const passkeys = fakePasskeys();
-    await setPasskey(laptop, unlocked, passkeys);
+    await setPasskey(laptop, unlocked, passkeys, { method: 'recovery-code', secret: unlocked.recoveryCode });
     const stored = (await laptop.keys()).find((key) => key.method === 'passkey-prf')!;
     expect(stored.wrapped).toMatchObject({ credential: 'cred-1', prfSalt: 'salt-1' });
 
     const phone = await client('user_a');
     expect((await unlockWithPasskey(phone, passkeys)).keyId).toBe(unlocked.keyId);
 
-    // Replacing makes the old passkey's secret useless.
-    await setPasskey(laptop, unlocked, passkeys);
+    // Replacing makes the old passkey's secret useless. The current passkey can open the key for it.
+    await setPasskey(laptop, unlocked, passkeys, { method: 'passkey-prf' });
     const oldSecret = await passkeys.secret('cred-1', 'salt-1');
     await expect(unlock(phone, 'passkey-prf', oldSecret)).rejects.toBeInstanceOf(WrongKeyError);
     expect((await unlockWithPasskey(phone, passkeys)).keyId).toBe(unlocked.keyId);
 
     await removeUnlockMethod(laptop, 'passkey-prf');
     await expect(unlockWithPasskey(phone, passkeys)).rejects.toBeInstanceOf(NoSuchMethodError);
+  });
+
+  it('adds a passkey only with a secret that opens this session\'s key (#448)', async () => {
+    const { client } = await devices();
+    const laptop = await client('user_a');
+    const unlocked = await setUpAccount(laptop);
+    const passkeys = fakePasskeys();
+    const create = passkeys.create.bind(passkeys);
+    let created = 0;
+    passkeys.create = () => (created++, create());
+    const before = JSON.stringify(await laptop.keys());
+
+    await expect(setPasskey(laptop, unlocked, passkeys, { method: 'recovery-code', secret: generateRecoveryCode() })).rejects.toBeInstanceOf(WrongKeyError);
+    await expect(setPasskey(laptop, unlocked, passkeys, { method: 'recovery-code', secret: 'not a code' })).rejects.toBeInstanceOf(WrongKeyError);
+    // No passkey yet, so it cannot vouch for itself.
+    await expect(setPasskey(laptop, unlocked, passkeys, { method: 'passkey-prf' })).rejects.toBeInstanceOf(NoSuchMethodError);
+    // A page holding another key (another device replaced it) adds nothing, even with the right code.
+    const stale = { ...unlocked, masterKey: (await prepareSetUp()).masterKey };
+    await expect(setPasskey(laptop, stale, passkeys, { method: 'recovery-code', secret: unlocked.recoveryCode })).rejects.toBeInstanceOf(WrongKeyError);
+    await expect(setPasskey(laptop, { ...unlocked, keyId: 'mk_other' }, passkeys, { method: 'recovery-code', secret: unlocked.recoveryCode })).rejects.toBeInstanceOf(ConflictError);
+    expect(JSON.stringify(await laptop.keys())).toBe(before);
+    expect(created).toBe(0); // Refused before a passkey is made.
+
+    await setPasskey(laptop, unlocked, passkeys, { method: 'recovery-code', secret: unlocked.recoveryCode });
+    expect((await accountState(laptop)).methods.sort()).toEqual(['passkey-prf', 'recovery-code']);
+    expect((await unlockWithPasskey(await client('user_a'), passkeys)).keyId).toBe(unlocked.keyId);
+    const withPasskey = JSON.stringify(await laptop.keys());
+    // A passkey that does not open the stored wrapper changes nothing either.
+    const wrongPasskey = { ...passkeys, secret: async () => crypto.getRandomValues(new Uint8Array(32)) };
+    await expect(setPasskey(laptop, unlocked, wrongPasskey, { method: 'passkey-prf' })).rejects.toBeInstanceOf(WrongKeyError);
+    expect(JSON.stringify(await laptop.keys())).toBe(withPasskey);
+    // A passphrase set before #660 can vouch too; it is only checked, never made.
+    await storeWrapper(laptop, unlocked, { method: 'recovery-code', secret: unlocked.recoveryCode }, 'passphrase', 'correct horse battery staple');
+    await expect(setPasskey(laptop, unlocked, passkeys, { method: 'passphrase', secret: 'correct horse battery stapler' })).rejects.toBeInstanceOf(WrongKeyError);
+    await setPasskey(laptop, unlocked, passkeys, { method: 'passphrase', secret: 'correct horse battery staple' });
+    expect((await laptop.keys()).find((key) => key.method === 'passkey-prf')!.wrapped.credential).toBe(`cred-${created}`);
   });
 });

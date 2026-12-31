@@ -24,6 +24,7 @@ import {
   type PendingRotation,
   type PendingSetUp,
   type Unlocked,
+  type UnlockProof,
 } from './session';
 
 export type AccountState =
@@ -295,9 +296,13 @@ export class Account {
     }
   }
 
-  /** Adds a passkey, or replaces the account's passkey with a new one. */
-  async setPasskey(): Promise<void> {
-    await setPasskey(this.client, this.need(), this.passkeys);
+  /**
+   * Adds a passkey, or replaces the account's passkey with a new one. The page's key cannot be
+   * exported (#448), so `proof` (the recovery code or the current passkey) opens it again first;
+   * WrongKeyError when it does not, and nothing changes.
+   */
+  async setPasskey(proof: UnlockProof): Promise<void> {
+    await setPasskey(this.client, this.need(), this.passkeys, proof);
     await this.refresh();
   }
 

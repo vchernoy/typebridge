@@ -7,6 +7,8 @@
  * - Every user has one random master key (MK) that wraps each DK.
  * - MK is stored only wrapped, once per unlock method: a recovery code, a passkey PRF output,
  *   or a passphrase set before #448, which the app no longer offers. Losing every unlock method loses the documents, by design.
+ * - MK and unwrapped document keys are never extractable on the page (#448). Adding an unlock
+ *   method opens a stored wrapper again, with an existing secret, to get MK's bytes briefly.
  *
  * Envelopes are versioned JSON-safe objects so the wire format can change later.
  */
@@ -86,14 +88,17 @@ async function open(key: CryptoKey, iv: string, ct: string, aad: string): Promis
 }
 
 /**
- * A raw 256-bit key. The master key stays extractable so it can be wrapped for another unlock method;
- * an unwrapped document key is only ever used to decrypt, so script on the page cannot export it.
+ * A raw 256-bit key that script on the page cannot export (#448): an unwrapped master, document or
+ * live key is only ever used to encrypt and decrypt.
  */
-async function importRaw(raw: Uint8Array<ArrayBuffer>, extractable = true): Promise<CryptoKey> {
-  return crypto.subtle.importKey('raw', raw, AES, extractable, ['encrypt', 'decrypt']);
+async function importRaw(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', raw, AES, false, ['encrypt', 'decrypt']);
 }
 
-/** A fresh random key: the master key or a document key. */
+/**
+ * A fresh random document or live key. It is extractable only so that it can be wrapped right
+ * away; the session keeps no reference to it, and every later copy is unwrapped non-extractable.
+ */
 export async function generateKey(): Promise<CryptoKey> {
   return crypto.subtle.generateKey(AES, true, ['encrypt', 'decrypt']);
 }
@@ -147,22 +152,87 @@ function secretBytes(method: UnlockMethod, secret: string | Uint8Array): Uint8Ar
   return new Uint8Array(secret);
 }
 
-/** Wrap MK for one unlock method. The passkey method takes the WebAuthn PRF output bytes. */
-export async function wrapMasterKey(masterKey: CryptoKey, method: UnlockMethod, secret: string | Uint8Array): Promise<WrappedMasterKey> {
+async function wrapRaw(raw: Uint8Array<ArrayBuffer>, method: UnlockMethod, secret: string | Uint8Array): Promise<WrappedMasterKey> {
   const salt = random(SALT_BYTES);
   const iterations = method === 'passphrase' ? PASSPHRASE_ITERATIONS : undefined;
   const key = await wrappingKey(method, secretBytes(method, secret), salt, iterations);
-  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', masterKey));
   const sealed = await seal(key, raw, `mk:${method}`);
   return { v: 1, method, salt: toBase64Url(salt), ...sealed, ...(iterations ? { iterations } : {}) };
 }
 
-/** Unwrap MK; throws WrongKeyError when the secret does not match. */
-export async function unwrapMasterKey(wrapped: WrappedMasterKey, secret: string | Uint8Array): Promise<CryptoKey> {
+async function openRaw(wrapped: WrappedMasterKey, secret: string | Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   if (wrapped.v !== 1) throw new Error('Unsupported key version');
   if (wrapped.method === 'passphrase' && (!Number.isSafeInteger(wrapped.iterations) || wrapped.iterations! < MIN_ITERATIONS || wrapped.iterations! > MAX_ITERATIONS)) throw new Error('Unsupported key parameters');
   const key = await wrappingKey(wrapped.method, secretBytes(wrapped.method, secret), fromBase64Url(wrapped.salt), wrapped.iterations);
-  return importRaw(await open(key, wrapped.iv, wrapped.ct, `mk:${wrapped.method}`));
+  return open(key, wrapped.iv, wrapped.ct, `mk:${wrapped.method}`);
+}
+
+/**
+ * A new random master key and its wrapper for the recovery code (#448). The key returned cannot
+ * be exported: its raw bytes exist only while the wrapper is made, and are cleared afterwards.
+ */
+export async function createMasterKey(recoveryCode: string): Promise<{ masterKey: CryptoKey; recovery: WrappedMasterKey }> {
+  const raw = random(32);
+  try {
+    return { recovery: await wrapRaw(raw, 'recovery-code', recoveryCode), masterKey: await importRaw(raw) };
+  } finally {
+    raw.fill(0);
+  }
+}
+
+/** Unwrap MK, as a key that cannot be exported; throws WrongKeyError when the secret does not match. */
+export async function unwrapMasterKey(wrapped: WrappedMasterKey, secret: string | Uint8Array): Promise<CryptoKey> {
+  const raw = await openRaw(wrapped, secret);
+  try {
+    return await importRaw(raw);
+  } finally {
+    raw.fill(0);
+  }
+}
+
+/**
+ * A short-lived copy of MK that can be wrapped for another unlock method (#448). Call `drop`
+ * as soon as it is no longer needed: it clears the raw bytes, after which `wrap` throws.
+ */
+export interface MasterKeyCopy {
+  wrap(method: UnlockMethod, secret: string | Uint8Array): Promise<WrappedMasterKey>;
+  drop(): void;
+}
+
+/**
+ * Opens a stored wrapper again to wrap MK for another unlock method, since the session's own MK
+ * cannot be exported (#448). With `sameAs`, checks that the opened key is that key, by
+ * decrypting something it encrypted; throws WrongKeyError when the secret or the key differs.
+ */
+export async function openMasterKeyCopy(wrapped: WrappedMasterKey, secret: string | Uint8Array, sameAs?: CryptoKey): Promise<MasterKeyCopy> {
+  const raw = await openRaw(wrapped, secret);
+  try {
+    if (sameAs) {
+      const probe = random(16);
+      const sealed = await seal(sameAs, probe, 'mk:same-key');
+      await open(await importRaw(raw), sealed.iv, sealed.ct, 'mk:same-key');
+    }
+  } catch (error) {
+    raw.fill(0);
+    throw error;
+  }
+  let dropped = false;
+  return {
+    wrap: async (method, newSecret) => {
+      if (dropped) throw new Error('This copy of the key was dropped');
+      // Its own copy, taken before any await: a drop() while this runs must not wrap cleared bytes.
+      const bytes = raw.slice();
+      try {
+        return await wrapRaw(bytes, method, newSecret);
+      } finally {
+        bytes.fill(0);
+      }
+    },
+    drop: () => {
+      dropped = true;
+      raw.fill(0);
+    },
+  };
 }
 
 /** Wrap a document key with MK, bound to the document id so it cannot be moved to another one. */
@@ -173,7 +243,7 @@ export async function wrapDocumentKey(masterKey: CryptoKey, documentKey: CryptoK
 
 export async function unwrapDocumentKey(masterKey: CryptoKey, wrapped: Sealed, documentId: string): Promise<CryptoKey> {
   if (wrapped.v !== 1) throw new Error('Unsupported key version');
-  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, `dk:${documentId}`), false);
+  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, `dk:${documentId}`));
 }
 
 /**
@@ -218,7 +288,7 @@ export async function wrapLiveKey(masterKey: CryptoKey, liveKey: CryptoKey, id: 
 
 export async function unwrapLiveKey(masterKey: CryptoKey, id: string, generation: string, epoch: number, originalId: string, wrapped: Sealed): Promise<CryptoKey> {
   if (wrapped.v !== 1) throw new Error('Unsupported live key version');
-  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, JSON.stringify(['live-share-key-v1', id, generation, epoch, originalId])), false);
+  return importRaw(await open(masterKey, wrapped.iv, wrapped.ct, JSON.stringify(['live-share-key-v1', id, generation, epoch, originalId])));
 }
 
 type LiveDocumentAAD = { id: string; generation: string; revision: number; commitId: string; epoch: number };

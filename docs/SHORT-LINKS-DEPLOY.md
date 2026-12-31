@@ -124,7 +124,7 @@ TypeBridge uses its own Clerk application, separate from other projects.
 
 ### Encrypted account storage
 
-With sign-in on, invited users can also keep encrypted documents under `/api/v1/account/`. The browser encrypts each document with its own key, wraps that key with the user's master key, and stores the master key only wrapped by the user's unlock methods (a recovery code, a passkey or, in older accounts, a passphrase). The server never sees any of these keys or the text.
+With sign-in on, invited users can also keep encrypted documents under `/api/v1/account/`. The browser encrypts each document with its own key, wraps that key with the user's master key, and stores the master key only wrapped by the user's unlock methods (a recovery code, a passkey or, in older accounts, a passphrase). The server never sees any of these keys or the text. In the browser the master key cannot be exported, so adding a passkey asks for the recovery code once, and replacing one asks for the recovery code or the current passkey ([#448](https://github.com/vchernoy/typebridge/issues/448)).
 
 This encryption does not hide all account metadata: the service sees account/document associations, stored encrypted sizes, revision numbers and server-recorded save times ([#665](https://github.com/vchernoy/typebridge/issues/665)). It needs them for access checks, quotas, conflicting-save checks and listing documents. Stored size includes the encrypted content, wrapped document key and encrypted title, rather than counting plaintext characters.
 

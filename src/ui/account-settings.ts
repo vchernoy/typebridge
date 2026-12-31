@@ -8,7 +8,7 @@
  */
 import { AccountLockedError, pageAccountOrNull, type Account, type AccountState } from '../account/account';
 import { WrongKeyError, type UnlockMethod } from '../account/keys';
-import { AlreadySetUpError, LiveSharePresentError } from '../account/session';
+import { AlreadySetUpError, LiveSharePresentError, type UnlockProof } from '../account/session';
 import { PasskeyCancelledError, PasskeyUnsupportedError } from '../account/passkey';
 import { askConfirmChoice } from './confirm-dialog';
 import { button, el, errorLine, field } from './account-fields';
@@ -25,6 +25,9 @@ const RECOVERY_REPLACEMENT_TEXT =
 /** What replacing or removing a passkey or passphrase does not do (#447): the master key stays the same. */
 const NOT_REVOKED_TEXT =
   'Someone who kept the old one and a copy of your encrypted keys can still read your documents, including future saves. To revoke that access, choose New recovery code… afterwards.';
+/** Why adding or replacing a passkey asks for an existing unlock method (#448). */
+const PROOF_TEXT = 'For safety, this page cannot copy your unlocked encryption key. To set up a passkey, it needs your recovery code once.';
+const PROOF_WITH_PASSKEY_TEXT = 'For safety, this page cannot copy your unlocked encryption key. To set up a new passkey, it needs your recovery code or your current passkey once.';
 const SET_UP_TEXT = 'Encryption is set up and unlocked on this page.';
 const ALREADY_SET_UP_TEXT = 'This account is already set up. Unlock it with its recovery code.';
 const UNLOCKED_TEXT = 'Unlocked on this page until you lock it, close the page, or do not use your account for an hour.';
@@ -193,6 +196,10 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
       return UNLOCKED_TEXT;
     });
 
+  /**
+   * Asks for the recovery code, or (when replacing) the current passkey, to set up a passkey: the
+   * page's key cannot be exported (#448). A wrong code keeps the dialog open; nothing is stored.
+   */
   const setPasskey = (opener: HTMLElement, replacing: boolean) =>
     run(opener, async () => {
       if (
@@ -200,14 +207,38 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
         !(await askConfirmChoice({ title: 'Replace passkey?', message: `The new passkey replaces the old one for unlocking through this server. ${NOT_REVOKED_TEXT}`, confirmLabel: 'Replace passkey', cancelLabel: 'Keep', returnFocus: opener }))
       )
         return;
-      try {
-        await account.setPasskey();
-      } catch (error) {
-        const problem = passkeyProblem(error);
-        if (problem) return `${problem} No passkey was ${replacing ? 'changed' : 'added'}.`;
-        throw error;
+      const unchanged = `No passkey was ${replacing ? 'changed' : 'added'}.`;
+      const title = replacing ? 'Replace passkey' : 'Add a passkey';
+      let problem = '';
+      for (;;) {
+        const { input, nodes } = field('account-proof-code-field', 'Recovery code', 'text', 'Letters and digits; dashes and spaces are ignored.');
+        const chosen = new AbortController();
+        let proof: UnlockProof | null = null;
+        const content = el('div', { className: 'account-dialog' }, el('p', { textContent: replacing ? PROOF_WITH_PASSKEY_TEXT : PROOF_TEXT }), ...nodes, errorLine(problem));
+        if (replacing && account.passkeys.supported())
+          content.append(
+            button('account-proof-passkey', 'Use current passkey instead', () => {
+              proof = { method: 'passkey-prf' };
+              chosen.abort();
+            }),
+          );
+        setTimeout(() => input.focus(), 0); // After the dialog opens; it first focuses Cancel.
+        if (await askConfirmChoice({ title, message: content, confirmLabel: 'Continue', cancelLabel: 'Cancel', returnFocus: opener, signal: chosen.signal })) proof = { method: 'recovery-code', secret: input.value };
+        input.value = '';
+        if (!proof) return unchanged;
+        try {
+          await account.setPasskey(proof);
+        } catch (error) {
+          if (error instanceof WrongKeyError && (proof as UnlockProof).method === 'recovery-code') {
+            problem = 'That recovery code does not unlock this account.';
+            continue;
+          }
+          const passkey = passkeyProblem(error);
+          if (passkey) return `${passkey} ${unchanged}`;
+          throw error;
+        }
+        return replacing ? 'Passkey replaced.' : 'Passkey added. It can unlock this account wherever the passkey is available.';
       }
-      return replacing ? 'Passkey replaced.' : 'Passkey added. It can unlock this account wherever the passkey is available.';
     });
 
   const newRecoveryCode = (opener: HTMLElement) =>

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
 import { Account, AccountLockedError, checkIdleOnWake, IDLE_LOCK_MS } from './account';
 import { accountDocuments } from './documents';
-import { generateRecoveryCode, WrongKeyError } from './keys';
-import { AlreadySetUpError, setUnlockMethod } from './session';
+import { generateRecoveryCode, openMasterKeyCopy, WrongKeyError } from './keys';
+import { AlreadySetUpError } from './session';
 import { createSignIn, type SignInProvider } from './sign-in';
 import { createShortLink } from '../editor/short-link';
 import { encodeSharePayload } from '../editor/share-link';
@@ -20,9 +20,22 @@ function signInAs(user: string): SignInProvider {
   };
 }
 
+/** The page's master key cannot be exported (#448). */
+async function expectNotExtractable(account: Account): Promise<void> {
+  const key = account.unlocked!.masterKey;
+  expect(key.extractable).toBe(false);
+  await expect(crypto.subtle.exportKey('raw', key)).rejects.toBeTruthy();
+}
+
 /** A passphrase as earlier versions of the app could set it; the app no longer offers one (#448). */
-async function addOldPassphrase(account: Account, passphrase: string): Promise<void> {
-  await setUnlockMethod(account.client, account.unlocked!, 'passphrase', passphrase);
+async function addOldPassphrase(account: Account, passphrase: string, recoveryCode: string): Promise<void> {
+  const keys = await account.client.keys();
+  const copy = await openMasterKeyCopy(keys.find((key) => key.method === 'recovery-code')!.wrapped, recoveryCode, account.unlocked!.masterKey);
+  try {
+    await account.client.putKey(await copy.wrap('passphrase', passphrase), account.unlocked!.keyId, 0);
+  } finally {
+    copy.drop();
+  }
   await account.refresh();
 }
 
@@ -145,8 +158,9 @@ describe('page account (#435)', () => {
     await account.finishSetUp(pending);
     expect(account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
     expect(account.unlocked?.keyId).toBe(pending.keyId);
+    await expectNotExtractable(account);
 
-    await addOldPassphrase(account, 'correct horse battery staple');
+    await addOldPassphrase(account, 'correct horse battery staple', pending.recoveryCode);
     expect(account.state.kind === 'unlocked' && account.state.methods.sort()).toEqual(['passphrase', 'recovery-code']);
     account.lock();
     expect(account.state.kind).toBe('locked');
@@ -164,11 +178,13 @@ describe('page account (#435)', () => {
     account.lock();
     await account.unlock('passphrase', 'correct horse battery staple');
     expect(account.unlocked?.keyId).toBe(pending.keyId);
+    await expectNotExtractable(account);
 
     // A new recovery code replaces the master key, which removes the passphrase wrapping the old one (#447).
     await account.replaceRecoveryCode('0000-0000-0000-0000-0000-0000-0000-0000');
     expect(account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
     expect(account.unlocked?.keyId).not.toBe(pending.keyId);
+    await expectNotExtractable(account);
     await account.signOut();
     expect(account.state.kind).toBe('signed-out');
     expect(account.unlocked).toBeNull();
@@ -180,6 +196,36 @@ describe('page account (#435)', () => {
     expect(other.state).toEqual({ kind: 'locked', methods: ['recovery-code'] });
     await other.unlock('recovery-code', '0000-0000-0000-0000-0000-0000-0000-0000');
     expect(other.state.kind).toBe('unlocked');
+  });
+
+  it('asks for the recovery code to add a passkey, and a wrong one changes nothing (#448)', async () => {
+    const server = accountTestServer({ now: NOW });
+    const prf = crypto.getRandomValues(new Uint8Array(32));
+    let made = 0;
+    const passkeys = {
+      supported: () => true,
+      create: async () => (made++, { credential: 'cred-1', prfSalt: 'salt-1', secret: prf }),
+      secret: async () => prf,
+    };
+    const account = new Account(signInAs('user_a'), TEST_API, server.fetch, passkeys);
+    await account.signInAndLoad();
+    const pending = await account.startSetUp();
+    await account.finishSetUp(pending);
+    const before = JSON.stringify(await account.client.keys());
+    await expect(account.setPasskey({ method: 'recovery-code', secret: generateRecoveryCode() })).rejects.toBeInstanceOf(WrongKeyError);
+    expect(JSON.stringify(await account.client.keys())).toBe(before);
+    expect(made).toBe(0);
+    expect(account.state).toEqual({ kind: 'unlocked', methods: ['recovery-code'] });
+
+    await account.setPasskey({ method: 'recovery-code', secret: pending.recoveryCode });
+    expect(account.state.kind === 'unlocked' && account.state.methods.sort()).toEqual(['passkey-prf', 'recovery-code']);
+    await expectNotExtractable(account);
+    // Replacing it can use the current passkey instead of the code.
+    await account.setPasskey({ method: 'passkey-prf' });
+    account.lock();
+    await account.unlockWithPasskey();
+    expect(account.unlocked?.keyId).toBe(pending.keyId);
+    await expectNotExtractable(account);
   });
 
   it('retries a set-up whose answer was lost with the same code', async () => {
@@ -281,8 +327,8 @@ describe('locking after an hour without account use (#448)', () => {
   });
 
   it('starts the hour again on save, list, open and a changed unlock method, not on a look at the state', async () => {
-    const { account, docs } = await unlockedAccount();
-    await addOldPassphrase(account, 'correct horse battery staple');
+    const { account, docs, recoveryCode } = await unlockedAccount();
+    await addOldPassphrase(account, 'correct horse battery staple', recoveryCode);
     const uses = [
       () => docs.save('local-1', content),
       () => docs.list(),
