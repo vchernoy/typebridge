@@ -6,13 +6,15 @@
 import { sharePayloadFromHash } from '../editor/share-link';
 import type { ShortLinkAccountApi } from '../view/embed-api';
 import {
-  createShortLink, setShortLinkExpiry, deleteShortLink, keepDiscarding, retryPendingDiscards, uploadPreviewImage, forgetCreatedShortLink, readOwnerKey, rememberCreatedShortLink,
+  createShortLink, setShortLinkExpiry, keepDiscarding, retryPendingDiscards, uploadPreviewImage, readOwnerKey, rememberCreatedShortLink,
   type CreateFailure, type ShortExpiry,
 } from '../editor/short-link';
 import { sharedRemovalToken } from '../editor/shared-invalidation';
 import { describeShortLinkExpiry as describeExpiry, UNCONFIRMED_EXPIRY_TEXT } from './shared-by-me';
 import { createShortLinkExpiry, isFree } from './short-link-expiry';
 import { createShortLinkPreview, type ShortLinkPreviewDeps } from './short-link-preview';
+import { createShortLinkResult } from './short-link-result';
+import { createShortLinkSignIn } from './short-link-sign-in';
 
 export const SHORT_LINK_PRIVACY_TEXT = 'Uploads an encrypted copy of this document, kept on the TypeBridge server until it expires or you delete it. The server has no key to read it; anyone with the link can. Opening needs the internet.';
 
@@ -45,21 +47,13 @@ export function createShortLinkSection(deps: {
   section.className = 'share-short-panel';
   section.hidden = true;
 
+  const status = document.createElement('p');
+  status.className = 'share-short-status';
+  status.id = 'share-short-status';
+  status.setAttribute('aria-live', 'polite');
+  const announce = (text: string): void => { status.textContent = text; };
+
   const expiry = createShortLinkExpiry();
-  // Reading page: no Settings, so the dialog offers sign-in itself for the plan's expiries. Nothing
-  // loads or is sent until it is pressed; with a session already in this browser it asks nothing.
-  const signInRow = document.createElement('p');
-  signInRow.className = 'share-short-sign-in';
-  signInRow.hidden = true;
-  const signInButton = document.createElement('button');
-  signInButton.type = 'button';
-  signInButton.id = 'share-short-sign-in';
-  signInButton.className = 'text-button share-text-button';
-  signInButton.textContent = 'Sign in for longer links';
-  const signInStatus = document.createElement('span');
-  signInStatus.className = 'share-short-sign-in-status';
-  signInStatus.setAttribute('aria-live', 'polite');
-  signInRow.append(signInButton, signInStatus);
   const preview = createShortLinkPreview(deps);
   /** Deletes a link whose token could not be kept; says so while the dialog can show it. */
   const discardUnkept = async (id: string, deleteToken: string): Promise<void> => {
@@ -75,38 +69,8 @@ export function createShortLinkSection(deps: {
     applyAccountChoices(choices);
     return choices;
   };
-  signInButton.addEventListener('click', () => {
-    const account = deps.account?.();
-    if (!account?.signIn) return;
-    const signIn = account.signIn.bind(account);
-    deps.requestSignIn(async () => {
-      let authenticated: boolean | 'expired' = false;
-      let choices: ShortExpiry[] | null = null;
-      try {
-        authenticated = await signIn();
-        if (authenticated === true) choices = await account.expiries();
-      } catch {
-        // The restored dialog reports the outcome and lets the reader try again.
-      }
-      return () => {
-        if (choices === null) {
-          signInStatus.textContent =
-            authenticated === 'expired'
-              ? 'Your sign-in expired. Sign in again.'
-              : authenticated
-                ? 'Signed in, but your plan could not be read. Try again.'
-                : 'Sign-in did not finish.';
-          signInButton.focus();
-          return;
-        }
-        applyAccountChoices(choices);
-        signInRow.hidden = true;
-        status.textContent = choices.some((choice) => !isFree(choice))
-          ? 'Signed in. Your plan’s expiries are now in the list.'
-          : 'Signed in. Your plan allows these expiries.';
-        expiry.select.focus();
-      };
-    });
+  const signIn = createShortLinkSignIn({
+    account: deps.account, requestSignIn: deps.requestSignIn, applyAccountChoices, announce, focusExpiry: () => expiry.select.focus(),
   });
   // Asked only when Short link is chosen, and only of a signed-in account (one API request).
   const activate = (): void => {
@@ -118,7 +82,7 @@ export function createShortLinkSection(deps: {
     if (!account) return;
     void loadAccountChoices(account).then((choices) => {
       // Not signed in (or the plan is unreadable): offer sign-in where this dialog can do it.
-      signInRow.hidden = choices !== null || !account.signIn || readOwnerKey() !== '';
+      signIn.offer(account, choices !== null);
     });
   };
 
@@ -130,61 +94,16 @@ export function createShortLinkSection(deps: {
   createRow.className = 'share-short-create-row';
   createRow.append(expiry.label, expiry.select, create);
 
-  const linkLabel = document.createElement('label');
-  linkLabel.htmlFor = 'share-short-url';
-  linkLabel.className = 'visually-hidden';
-  linkLabel.textContent = 'Short link address';
-  const link = document.createElement('input');
-  link.type = 'text';
-  link.id = 'share-short-url';
-  link.readOnly = true;
-  link.spellcheck = false;
-  link.addEventListener('focus', () => link.select());
-  const copy = document.createElement('button');
-  copy.type = 'button';
-  copy.id = 'share-short-copy';
-  copy.textContent = 'Copy';
-  copy.setAttribute('aria-label', 'Copy short link');
-  // Deleting is secondary: a small text button, not a peer of Copy (#481).
-  const remove = document.createElement('button');
-  remove.type = 'button';
-  remove.id = 'share-short-delete';
-  remove.className = 'text-button share-text-button';
-  remove.textContent = 'Delete this link';
-  const result = document.createElement('div');
-  result.className = 'share-short-result';
-  result.hidden = true;
-  const resultRow = document.createElement('div');
-  resultRow.className = 'share-short-row';
-  resultRow.append(linkLabel, link, copy);
-  result.append(resultRow, remove);
-
-  const status = document.createElement('p');
-  status.className = 'share-short-status';
-  status.id = 'share-short-status';
-  status.setAttribute('aria-live', 'polite');
-
   // Links made here are listed in Documents → Shared by me (#568).
   const manage = document.createElement('p');
   manage.className = 'share-short-manage';
   manage.textContent = 'Short links you make are listed in Documents → Shared by me, where you can copy or delete them later. For that, this browser keeps the whole link and the title, except for private documents, in Private session and, for a link made on a shared page, when remembering shared documents is off; those can only be deleted.';
-  const deleteMade = async (id: string, deleteToken: string): Promise<void> => {
-    remove.disabled = true;
-    const deleted = await deleteShortLink(id, deleteToken);
-    remove.disabled = false;
-    if (!deleted) { status.textContent = 'The short link could not be deleted right now. Try again.'; return; }
-    forgetCreatedShortLink(id);
-    if (made?.id === id) invalidate();
-    status.textContent = 'Short link deleted. It no longer opens.';
-  };
+  const result = createShortLinkResult({ announce, invalidate: () => invalidate() });
 
   let generation = 0;
-  let made: { id: string; deleteToken: string } | undefined;
   const invalidate = (): void => {
     generation++;
-    made = undefined;
-    result.hidden = true;
-    link.value = '';
+    result.clear();
     create.disabled = false;
     status.textContent = '';
   };
@@ -250,7 +169,7 @@ export function createShortLinkSection(deps: {
       await discardUnkept(outcome.id, outcome.deleteToken);
       return;
     }
-    made = { id: outcome.id, deleteToken: outcome.deleteToken };
+    result.hold({ id: outcome.id, deleteToken: outcome.deleteToken });
     let expiryText = describeExpiry(outcome.expiresAt);
     let expiryNote = '';
     if (staged) {
@@ -290,8 +209,7 @@ export function createShortLinkSection(deps: {
       if (current !== generation) return;
       if (!uploaded) cardNote = ' The card image could not be uploaded; sites show the title with the TypeBridge logo.';
     }
-    link.value = outcome.url;
-    result.hidden = false;
+    result.show(outcome.url);
     const ready = `Short link ready. ${expiryText}${expiryNote}${cardNote}${kept ? '' : ' This browser blocks site storage, so it can be deleted only while this dialog is open.'}`;
     status.textContent = ready;
     // Create and copy: one action from choosing an expiry to a link on the clipboard (#481). If
@@ -303,29 +221,13 @@ export function createShortLinkSection(deps: {
       if (current === generation) status.textContent = `${ready} Copied.`;
     } catch {
       if (current !== generation || section.hidden) return;
-      link.focus();
-      link.select();
+      result.selectLink();
       status.textContent = `${ready} Copy unavailable: the link is selected; use your device’s copy command.`;
     }
   });
 
-  copy.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(link.value);
-      status.textContent = 'Short link copied.';
-    } catch {
-      link.focus();
-      link.select();
-      status.textContent = 'Copy unavailable. The link is selected; use your device’s copy command.';
-    }
-  });
-
-  remove.addEventListener('click', () => {
-    if (made) void deleteMade(made.id, made.deleteToken);
-  });
-
   // Changing the preview makes a different link.
-  preview.onInput(() => { if (made) invalidate(); });
-  section.append(preview.element, createRow, signInRow, result, status, manage);
+  preview.onInput(() => { if (result.made()) invalidate(); });
+  section.append(preview.element, createRow, signIn.element, result.element, status, manage);
   return { element: section, invalidate, activate };
 }
