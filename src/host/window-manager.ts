@@ -1,10 +1,9 @@
-import { captureLayoutStorage } from './layout-storage';
-import { onStorageClear } from '../editor/clear-data';
 /**
  * #175 step 5–6: free/stacked window manager for the host page.
  * Owns chrome (title bar, resize), tiling, layout mode, Focus maximize — never document text.
  */
 import { editorWindowApi } from '../view/embed-api';
+import { listenForActiveDraft } from './active-draft-message';
 import {
   KEYBOARD_MOVE_STEP_PX,
   MIN_WINDOW_HEIGHT,
@@ -13,10 +12,8 @@ import {
   clampResizeRect,
   MOVE_RESTORE_THRESHOLD_PX,
   isFullscreenRect,
-  readHostLayout,
   restoreForMove,
   snapRect,
-  writeHostLayout,
   type HostWindowLayout,
   type ViewportSize,
   type WindowRect,
@@ -29,6 +26,7 @@ import {
   type EffectiveLayoutMode,
   type LayoutModePreference,
 } from './layout-mode';
+import { createLayoutPersistence } from './layout-persistence';
 import { createWindowArrangement } from './window-arrangement';
 import { createWindowShell } from './window-shell';
 import { createWindowShells } from './window-shells';
@@ -122,8 +120,6 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     try { storage = localStorage; } catch { storage = undefined; }
   }
 
-  const layoutStorage = storage ? captureLayoutStorage(storage) : undefined;
-
   const viewport = (): ViewportSize => viewportOf(deps.root);
   const arrangement = createWindowArrangement(viewport);
   /** Close already preparing or committing — ignore duplicate close clicks (#254 Codex P1). */
@@ -135,21 +131,8 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   };
   let drag: DragKind | undefined;
   let disposed = false;
-  let storageCleared = false;
-  const clearedWindows = new Map<string, string>();
-  onStorageClear(detail => {
-    if (!detail.documentId) { storageCleared = true; return; }
-    for (const id of arrangement.forgetDocument(detail.documentId)) clearedWindows.set(id, detail.documentId);
-  });
-
-  const persist = (): void => {
-    if (storageCleared) return;
-    writeHostLayout(arrangement.record(win => {
-      // Prefer a live probe; if the iframe is already gone (host unload), keep the last known id.
-      const probed = probeDocumentId(win.id);
-      return clearedWindows.has(win.id) ? undefined : probed ?? win.documentId;
-    }), layoutStorage);
-  };
+  const persistence = createLayoutPersistence({ storage, arrangement, probeDocumentId });
+  const persist = persistence.save;
 
   const syncToolbar = (): void => {
     const addBtn = deps.toolbar.querySelector<HTMLButtonElement>('[data-host-action="new-window"]');
@@ -549,7 +532,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   let pendingFocusId: string | undefined;
 
   const boot = (): void => {
-    const saved = readHostLayout(layoutStorage);
+    const saved = persistence.read();
     if (saved?.windows.length) {
       const mode = effectiveLayoutMode(readLayoutModePreference(storage), detectLayoutCapabilities());
       mountWindows(restoredWindows(saved.windows, viewport(), mode));
@@ -568,7 +551,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   };
 
   const hasExistingEditor = (windowId: string, documentId: string, source: Window): boolean => {
-    if (disposed || storageCleared || !documentId || arrangement.isClosing(windowId)
+    if (disposed || persistence.stopped() || !documentId || arrangement.isClosing(windowId)
         || closeInFlight.has(windowId) || confirmModalOpen()) return false;
     const shell = shells.get(windowId);
     if (!arrangement.has(windowId) || !shell?.frame.isConnected || !shell.element.isConnected
@@ -771,7 +754,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       syncEmbeddedFocusChrome(false);
       persist();
     },
-    stopPersistenceForStorageClear: () => { storageCleared = true; },
+    stopPersistenceForStorageClear: persistence.stop,
     dispose: () => {
       if (disposed) return;
       disposed = true;
@@ -780,7 +763,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       window.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pagehide', onPersistDocumentIds);
-      window.removeEventListener('message', onActiveDraftMessage);
+      stopActiveDraft();
       window.removeEventListener('typebridge-layout-mode', onLayoutModeEvent as EventListener);
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onHostHidden);
@@ -816,26 +799,6 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   const onHostHidden = (): void => {
     if (document.visibilityState === 'hidden') onPersistDocumentIds();
   };
-    const onActiveDraftMessage = (event: MessageEvent): void => {
-    if (event.origin !== window.location.origin) return;
-    const data = event.data as {
-      type?: string;
-      windowId?: string;
-      documentId?: string;
-      title?: string;
-    } | null;
-    if (!data || data.type !== 'typebridge-active-draft') return;
-    if (typeof data.windowId !== 'string' || typeof data.documentId !== 'string') return;
-    if (!arrangement.has(data.windowId)) return;
-    if (clearedWindows.has(data.windowId)) {
-      if (data.documentId === clearedWindows.get(data.windowId)) return;
-      clearedWindows.delete(data.windowId);
-    }
-    arrangement.setDocument(data.windowId, data.documentId);
-    if (typeof data.title === 'string') shells.get(data.windowId)?.showReportedTitle(data.title);
-    // Use Focus-aware persist so maximized geometry / focusWindowId stay correct.
-    persist();
-  };
   const onLayoutModeEvent = (event: Event): void => {
     const detail = (event as CustomEvent<{ preference?: LayoutModePreference }>).detail;
     refreshMode(detail?.preference);
@@ -858,7 +821,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   window.addEventListener('pointercancel', onPointerUp);
   window.addEventListener('resize', onResize);
   window.addEventListener('pagehide', onPersistDocumentIds);
-  window.addEventListener('message', onActiveDraftMessage);
+  const stopActiveDraft = listenForActiveDraft({ arrangement, shells, persistence });
   window.addEventListener('typebridge-layout-mode', onLayoutModeEvent as EventListener);
   window.addEventListener('storage', onStorage);
   document.addEventListener('visibilitychange', onHostHidden);
