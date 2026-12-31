@@ -27,7 +27,7 @@ export { keyLineage } from './key-lineage';
 
 /**
  * The unlocked master key and its id, which every unlock method of the account shares. The key
- * cannot be exported (#448), so adding an unlock method needs an UnlockProof.
+ * cannot be exported (#448), so adding a passkey needs an UnlockProof.
  */
 export interface Unlocked {
   masterKey: CryptoKey;
@@ -88,7 +88,7 @@ export interface PendingSetUp extends Unlocked {
 }
 
 /**
- * An unlock method the account already has, asked again to add or replace another one (#448):
+ * An unlock method the account already has, asked again to add or replace a passkey (#448):
  * the session's master key cannot be exported, so the stored wrapper is opened once more.
  */
 export type UnlockProof = { method: 'recovery-code' | 'passphrase'; secret: string } | { method: 'passkey-prf' };
@@ -163,23 +163,6 @@ async function masterKeyCopy(client: AccountClient, unlocked: Unlocked, proof: U
     secret = await passkeys.secret(stored.wrapped.credential, stored.wrapped.prfSalt);
   } else secret = proof.secret;
   return openMasterKeyCopy(stored.wrapped, secret, unlocked.masterKey);
-}
-
-/**
- * Adds an unlock method, or replaces the one already there, after `proof` opens the master key
- * again (#448). The app no longer sets a passphrase; accounts that have one keep it until it is
- * removed. Stores nothing when the proof is wrong.
- */
-export async function setUnlockMethod(client: AccountClient, unlocked: Unlocked, proof: UnlockProof, method: UnlockMethod, secret: string | Uint8Array, passkeys?: PasskeyProvider): Promise<void> {
-  const copy = await masterKeyCopy(client, unlocked, proof, passkeys);
-  let wrapped: WrappedMasterKey;
-  try {
-    wrapped = await copy.wrap(method, secret);
-  } finally {
-    copy.drop();
-  }
-  const current = (await client.keys()).find((key) => key.method === method);
-  await client.putKey(wrapped, unlocked.keyId, current?.version ?? 0);
 }
 
 /**

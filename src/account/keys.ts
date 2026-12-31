@@ -220,7 +220,13 @@ export async function openMasterKeyCopy(wrapped: WrappedMasterKey, secret: strin
   return {
     wrap: async (method, newSecret) => {
       if (dropped) throw new Error('This copy of the key was dropped');
-      return wrapRaw(raw, method, newSecret);
+      // Its own copy, taken before any await: a drop() while this runs must not wrap cleared bytes.
+      const bytes = raw.slice();
+      try {
+        return await wrapRaw(bytes, method, newSecret);
+      } finally {
+        bytes.fill(0);
+      }
     },
     drop: () => {
       dropped = true;

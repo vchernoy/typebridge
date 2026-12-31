@@ -73,6 +73,18 @@ describe('account keys (#435)', () => {
     expect(await sameKey(masterKey, await unwrapMasterKey(byPasskey, prf(3)))).toBe(true);
   });
 
+  it('wraps the real key even when the copy is dropped while a wrap is under way (#448)', async () => {
+    const code = generateRecoveryCode();
+    const { masterKey, recovery } = await createMasterKey(code);
+    const copy = await openMasterKeyCopy(recovery, code, masterKey);
+    const wrapping = copy.wrap('passkey-prf', prf(5));
+    copy.drop(); // While the wrapping key is still being derived.
+    expect(await sameKey(masterKey, await unwrapMasterKey(await wrapping, prf(5)))).toBe(true);
+    // An all-zero key is not what it wrapped.
+    const zero = await crypto.subtle.importKey('raw', new Uint8Array(32), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    expect(await sameKey(zero, await unwrapMasterKey(await wrapping, prf(5)))).toBe(false);
+  });
+
   it('derives passphrase keys with PBKDF2 and rejects weak parameters', async () => {
     const { masterKey, recovery, code, wrapped } = await wrappedFor('passphrase', 'correct horse battery staple');
     expect(wrapped.iterations).toBe(PASSPHRASE_ITERATIONS);

@@ -167,7 +167,7 @@ test('adds a passkey and unlocks with it', async ({ page, context, browserName }
   // domain, not an IP address, so this test uses localhost.
   test.skip(browserName !== 'chromium', 'Virtual WebAuthn authenticators with PRF are Chromium-only');
   const origin = 'http://localhost:4173';
-  const { requests } = await serveAccount(context, 'user_a', origin);
+  const { requests, server } = await serveAccount(context, 'user_a', origin);
   const cdp = await context.newCDPSession(page);
   await cdp.send('WebAuthn.enable');
   await cdp.send('WebAuthn.addVirtualAuthenticator', {
@@ -176,17 +176,32 @@ test('adds a passkey and unlocks with it', async ({ page, context, browserName }
   await signIn(page, `${origin}/editor.html`);
   const code = await setUp(page);
   const before = requests.length;
+  const puts = () => requests.slice(before).filter((request) => request.method === 'PUT');
+  // The entered code is cleared from the field whatever the outcome.
+  const codeField = async () => (await dialog(page, /^(Add a passkey|Replace passkey)$/).getByRole('textbox', { name: 'Recovery code' }).elementHandle())!;
+
+  // Cancel stores nothing.
+  await group(page).getByRole('button', { name: 'Add a passkey' }).click();
+  const cancelled = await codeField();
+  await cancelled.fill(code);
+  await dialog(page, 'Add a passkey').getByRole('button', { name: 'Cancel' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText('No passkey was added.');
+  expect(await cancelled.evaluate((input: HTMLInputElement) => input.value)).toBe('');
+  expect(puts()).toEqual([]);
 
   // The page's key cannot be exported (#448): adding a passkey asks for the recovery code once.
   await group(page).getByRole('button', { name: 'Add a passkey' }).click();
   const proof = dialog(page, 'Add a passkey');
   await expect(proof).toContainText('this page cannot copy your unlocked encryption key');
   await expect(proof.getByRole('button', { name: 'Use current passkey instead' })).toHaveCount(0);
-  await proof.getByRole('textbox', { name: 'Recovery code' }).fill('0000-0000-0000-0000-0000-0000-0000-0000');
+  const wrong = await codeField();
+  await wrong.fill('0000-0000-0000-0000-0000-0000-0000-0000');
   await proof.getByRole('button', { name: 'Continue' }).click();
   await expect(proof.getByRole('alert')).toHaveText('That recovery code does not unlock this account.');
-  expect(requests.slice(before).filter((request) => request.method === 'PUT')).toEqual([]);
-  await proof.getByRole('textbox', { name: 'Recovery code' }).fill(code);
+  expect(await wrong.evaluate((input: HTMLInputElement) => input.value)).toBe('');
+  expect(puts()).toEqual([]);
+  const right = await codeField();
+  await right.fill(code);
   await proof.getByRole('button', { name: 'Continue' }).click();
   await expect(group(page).locator('#account-status')).toHaveText('Passkey added. It can unlock this account wherever the passkey is available.');
   await expect(group(page).locator('#account-summary')).toContainText('Passkey');
@@ -205,6 +220,22 @@ test('adds a passkey and unlocks with it', async ({ page, context, browserName }
   await group(page).getByRole('button', { name: 'Lock' }).click();
   await group(page).getByRole('button', { name: 'Unlock with passkey' }).click();
   await expect(group(page).locator('#account-status')).toHaveText('Unlocked on this page until you lock it, close the page, or do not use your account for an hour.');
+
+  expect(await right.evaluate((input: HTMLInputElement) => input.value)).toBe('');
+
+  // A current passkey that does not open the stored wrapper changes nothing.
+  const passkeyRow = (await server.store.keys('user_a')).find((key) => key.method === 'passkey-prf')!;
+  const wrapper = JSON.parse(passkeyRow.wrapped) as WrappedMasterKey;
+  const tampered = JSON.stringify({ ...wrapper, ct: (wrapper.ct.startsWith('A') ? 'B' : 'A') + wrapper.ct.slice(1) });
+  await server.store.putKey('user_a', 'passkey-prf', passkeyRow.key_id, tampered, passkeyRow.version, Date.now());
+  const keysBefore = await server.store.keys('user_a');
+  const putsBefore = puts().length;
+  await group(page).getByRole('button', { name: 'Replace passkey…' }).click();
+  await dialog(page, 'Replace passkey?').getByRole('button', { name: 'Replace passkey' }).click();
+  await dialog(page, 'Replace passkey').getByRole('button', { name: 'Use current passkey instead' }).click();
+  await expect(group(page).locator('#account-status')).toHaveText('That passkey does not unlock this account. No passkey was changed.');
+  expect(puts()).toHaveLength(putsBefore);
+  expect(await server.store.keys('user_a')).toEqual(keysBefore);
 
   await group(page).getByRole('button', { name: 'Remove passkey…' }).click();
   await dialog(page, 'Remove passkey?').getByRole('button', { name: 'Remove' }).click();

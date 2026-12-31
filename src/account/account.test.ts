@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountTestServer, TEST_API, testToken } from '../../server/src/test-account-server';
 import { Account, AccountLockedError, checkIdleOnWake, IDLE_LOCK_MS } from './account';
 import { accountDocuments } from './documents';
-import { generateRecoveryCode, WrongKeyError } from './keys';
-import { AlreadySetUpError, setUnlockMethod } from './session';
+import { generateRecoveryCode, openMasterKeyCopy, WrongKeyError } from './keys';
+import { AlreadySetUpError } from './session';
 import { createSignIn, type SignInProvider } from './sign-in';
 import { createShortLink } from '../editor/short-link';
 import { encodeSharePayload } from '../editor/share-link';
@@ -29,7 +29,13 @@ async function expectNotExtractable(account: Account): Promise<void> {
 
 /** A passphrase as earlier versions of the app could set it; the app no longer offers one (#448). */
 async function addOldPassphrase(account: Account, passphrase: string, recoveryCode: string): Promise<void> {
-  await setUnlockMethod(account.client, account.unlocked!, { method: 'recovery-code', secret: recoveryCode }, 'passphrase', passphrase);
+  const keys = await account.client.keys();
+  const copy = await openMasterKeyCopy(keys.find((key) => key.method === 'recovery-code')!.wrapped, recoveryCode, account.unlocked!.masterKey);
+  try {
+    await account.client.putKey(await copy.wrap('passphrase', passphrase), account.unlocked!.keyId, 0);
+  } finally {
+    copy.drop();
+  }
   await account.refresh();
 }
 
