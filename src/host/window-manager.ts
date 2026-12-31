@@ -17,7 +17,9 @@ import {
 import { createLayoutPersistence } from './layout-persistence';
 import { createWindowActions } from './window-actions';
 import { createWindowArrangement } from './window-arrangement';
+import { confirmModalOpen, createWindowCycle } from './window-cycle';
 import { createWindowDrag } from './window-drag';
+import { connectWindowFrame } from './window-frame';
 import { handleMoveKey } from './window-keyboard';
 import { createWindowShell } from './window-shell';
 import { createWindowShells } from './window-shells';
@@ -104,7 +106,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   const persist = persistence.save;
   const chrome = createHostChrome({ root: deps.root, toolbar: deps.toolbar, arrangement, shells });
   const actions = createWindowActions({ arrangement, shells, chrome, persistence });
-  const setActive = actions.activate;
+  const { cycle, onHostKey } = createWindowCycle({ arrangement, shells, actions });
   const drag = createWindowDrag({ root: deps.root, viewport, arrangement, actions, save: persist });
 
   const currentMode = (preference?: LayoutModePreference): EffectiveLayoutMode => (
@@ -112,115 +114,26 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   );
   const refreshMode = (preference?: LayoutModePreference): void => { actions.setMode(currentMode(preference)); };
 
-  /** Focus the editor field, falling back to the host title when the iframe is mid-boot. */
-  const focusWindowSurface = (id: string): void => {
-    const shell = shells.get(id);
-    try {
-      const editor = shell?.frame.contentDocument?.querySelector<HTMLElement>('#editor');
-      if (editor && !(editor as HTMLTextAreaElement).disabled) {
-        editor.focus();
-        return;
-      }
-    } catch { /* Mid-navigation — fall through to title. */ }
-    shell?.titleField.title.focus();
-  };
-
-  /** True when a confirm modal is open on the host or any embedded window. */
-  const confirmModalOpen = (): boolean => {
-    if (document.querySelector('.confirm-backdrop, [aria-modal="true"]')) return true;
-    for (const [, { frame }] of shells.entries()) {
-      try {
-        if (frame.contentDocument?.querySelector('.confirm-backdrop, [aria-modal="true"]')) {
-          return true;
-        }
-      } catch { /* Mid-navigation. */ }
-    }
-    return false;
-  };
-
-  /**
-   * Cycle to the next host window (DOM/layout order). Raises z-order in free mode.
-   * `fromId` is the cycle origin when focus is in a window that is not yet active
-   * (host title pointerdown stops shell activation).
-   */
-  const cycleFocus = (fromId?: string, backward = false): void => {
-    if (arrangement.windows().length === 0) return;
-    // Keep modal focus traps intact (discard / Edit here / private reload).
-    if (confirmModalOpen()) return;
-    // Cycle in the stable order windows were opened (shell order), not the layout list, which
-    // free-layout activation re-sorts by z — that made F6/Shift+F6 jump unpredictably.
-    const order = shells.ids().filter(id => arrangement.has(id));
-    if (order.length === 0) return;
-    const origin = (fromId && order.includes(fromId)) ? fromId : arrangement.activeId();
-    const index = order.indexOf(origin);
-    const step = backward ? -1 : 1;
-    const nextId = order[(index < 0 ? 0 : index + step + order.length) % order.length]!;
-    actions.show(nextId);
-    // After Focus maximize swaps the visible shell, focus on the next frame.
-    window.requestAnimationFrame(() => { focusWindowSurface(nextId); });
-  };
-
   const mountWindow = (win: HostWindowLayout): void => {
+    const activate = (): void => { actions.activate(win.id); };
     const shell = createWindowShell(win.id, {
       mode: arrangement.mode,
-      activate: () => { setActive(win.id); },
-      cycleFocus: backward => { cycleFocus(win.id, backward); },
+      activate,
+      cycleFocus: backward => { cycle(win.id, backward); },
     });
-    const { frame, titleField: { title, syncTitleEditable, applyChromeTitle } } = shell;
     shells.add(win.id, shell);
     shell.place(win);
-
-    shell.element.addEventListener('pointerdown', () => { setActive(win.id); });
-
-    // Iframe pointer/focus events do not bubble to the shell. Wire same-origin
-    // content so clicking or focusing the editor still raises the window.
-    const activateFromIframe = (): void => { setActive(win.id); };
-    applyChromeTitle(title.value);
-    const onFrameCycleKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'F6' || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.isComposing || event.repeat || event.defaultPrevented) return;
-      event.preventDefault();
-      cycleFocus(undefined, event.shiftKey);
-    };
-
-    // load + readyState=complete can both call wireFrame for the same document —
-    // bind activation/F6 once per Document so F6 does not skip a window.
-    let wiredDoc: Document | null = null;
-    const wireFrame = (): void => {
-      try {
-        const doc = frame.contentDocument;
-        if (!doc) return;
-        if (wiredDoc !== doc) {
-          wiredDoc = doc;
-          doc.addEventListener('pointerdown', activateFromIframe);
-          doc.addEventListener('focusin', activateFromIframe);
-          // F6 inside the iframe does not bubble to the host — listen here too.
-          doc.addEventListener('keydown', onFrameCycleKey);
-        }
-        // Hooks register at the end of the editor boot — retry briefly after load.
-        // Keep refreshing title editability after hooks appear: draft init may still
-        // hold the iframe title read-only for a few frames (ownership acquire).
-        let attempts = 0;
-        const syncHooks = (): void => {
-          const hooks = editorWindowApi(frame.contentWindow);
-          if (hooks?.__typebridgeGetTitle) applyChromeTitle(hooks.__typebridgeGetTitle());
-          syncTitleEditable();
-          if (arrangement.hostFocus()) hooks?.__typebridgeSetFocusMode?.(win.id === arrangement.activeId());
-          const hooksReady = !!hooks?.__typebridgeGetTitle && (!arrangement.hostFocus() || !!hooks.__typebridgeSetFocusMode);
-          const titleReady = !title.readOnly;
-          if ((hooksReady && titleReady) || attempts++ >= 80) return;
-          window.setTimeout(syncHooks, 50);
-        };
-        syncHooks();
-      } catch { /* Unexpected cross-origin — chrome-only activation remains. */ }
-    };
-    frame.addEventListener('load', wireFrame);
-    frame.src = deps.editorSrc(win.id, win.documentId);
-    // Cached navigations may complete before the listener is attached.
-    try {
-      if (frame.contentDocument?.readyState === 'complete') wireFrame();
-    } catch { /* Ignore. */ }
-
+    shell.element.addEventListener('pointerdown', activate);
+    shell.titleField.applyChromeTitle(shell.titleField.title.value);
+    connectWindowFrame({
+      frame: shell.frame,
+      titleField: shell.titleField,
+      src: deps.editorSrc(win.id, win.documentId),
+      hostFocus: arrangement.hostFocus,
+      isActive: () => arrangement.activeId() === win.id,
+      activate,
+      cycleFocus: backward => { cycle(undefined, backward); },
+    });
     drag.attach(win.id, shell);
     shell.moveHandle.addEventListener('keydown', event => {
       handleMoveKey(win.id, event, { viewport, arrangement, actions, save: persist });
@@ -254,7 +167,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
 
   const hasExistingEditor = (windowId: string, documentId: string, source: Window): boolean => {
     if (disposed || persistence.stopped() || !documentId || arrangement.isClosing(windowId)
-        || closeInFlight.has(windowId) || confirmModalOpen()) return false;
+        || closeInFlight.has(windowId) || confirmModalOpen(shells)) return false;
     const shell = shells.get(windowId);
     if (!arrangement.has(windowId) || !shell?.frame.isConnected || !shell.element.isConnected
         || shell.frame.contentWindow !== source) return false;
@@ -309,7 +222,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
         arrangement.stack();
         shells.place(arrangement.windows());
       }
-      setActive(win.id);
+      actions.activate(win.id);
       chrome.showMode();
       persist();
       return win.id;
@@ -321,7 +234,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       // its one maximized window cannot be closed (#246 review): show the copy outside Focus.
       if (arrangement.hostFocus()) api.setHostFocusMode(false);
       const existing = arrangement.windows().find(win => shownIn(win) === documentId);
-      if (existing) { setActive(existing.id); return 'shown'; }
+      if (existing) { actions.activate(existing.id); return 'shown'; }
       // The primary window, still starting without a document (a first visit: no saved layout or
       // remembered document), opens the newest saved one, which is this copy (view/boot.ts;
       // other windows open a fresh document). Load the copy there instead of opening it twice
@@ -331,7 +244,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
         arrangement.setDocument(unassigned.id, documentId);
         const frame = shells.get(unassigned.id)?.frame;
         if (frame) frame.src = deps.editorSrc(unassigned.id, documentId);
-        setActive(unassigned.id);
+        actions.activate(unassigned.id);
         persist();
         return 'shown';
       }
@@ -423,7 +336,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     tileStacked: actions.tileStacked,
     layoutMode: arrangement.mode,
     refreshLayoutMode: () => { refreshMode(); },
-    cycleFocus: () => { cycleFocus(); },
+    cycleFocus: () => { cycle(); },
     renameWindow: id => { shells.get(id)?.titleField.startRename(); },
     setHostFocusMode: actions.setHostFocus,
     stopPersistenceForStorageClear: persistence.stop,
@@ -437,25 +350,13 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       window.removeEventListener('typebridge-layout-mode', onLayoutModeEvent as EventListener);
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onHostHidden);
-      document.removeEventListener('keydown', onHostCycleKey);
+      document.removeEventListener('keydown', onHostKey);
       for (const mq of mediaQueries) mq.removeEventListener('change', onCapabilityChange);
       rootObserver?.disconnect();
       arrangement.dropFocus();
       chrome.returnFocusChrome();
       shells.clear();
     },
-  };
-
-  /** Host-chrome F6 (iframe keydowns are handled per-frame in mountWindow). */
-  const onHostCycleKey = (event: KeyboardEvent): void => {
-    if (event.key !== 'F6' || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.isComposing || event.repeat || event.defaultPrevented) return;
-    event.preventDefault();
-    // Move/close controls activate only on pointer — Tab into them leaves activeId stale.
-    const focused = document.activeElement;
-    const shell = focused instanceof Element ? focused.closest('.host-window') : null;
-    const fromId = shell instanceof HTMLElement ? shell.dataset.windowId : undefined;
-    cycleFocus(fromId, event.shiftKey);
   };
 
   deps.toolbar.querySelector('[data-host-action="new-window"]')
@@ -492,7 +393,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   window.addEventListener('typebridge-layout-mode', onLayoutModeEvent as EventListener);
   window.addEventListener('storage', onStorage);
   document.addEventListener('visibilitychange', onHostHidden);
-  document.addEventListener('keydown', onHostCycleKey);
+  document.addEventListener('keydown', onHostKey);
   for (const mq of mediaQueries) mq.addEventListener('change', onCapabilityChange);
   // Update notice / toolbar reflow change host-root without a window resize.
   const rootObserver = typeof ResizeObserver !== 'undefined'
