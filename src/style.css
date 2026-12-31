@@ -12,5 +12,5 @@
 @import "./styles/phone-themes.css";
 @import "./styles/embed.css";
 @import "./styles/host.css";
-@import "../vendor/active-md/styles.css";
+@import "@vchernoy/active-runtime/styles.css";
 @import "./styles/app-styles.css";

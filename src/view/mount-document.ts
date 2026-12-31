@@ -5,9 +5,8 @@ import katex from 'katex';
 import { mount, type QuizState } from '@vchernoy/active-runtime';
 import '@vchernoy/active-runtime/style.css';
 // Keep the host palette available even before the reader loads.
-import '../../vendor/active-md/styles.css';
+import '@vchernoy/active-runtime/styles.css';
 import './active-renderer.css';
-import './theme-controls.css';
 import { fitFractionFences } from './math-fences';
 
 /**

@@ -7,7 +7,7 @@ export function appearanceChoice(value: unknown): Appearance {
 }
 /**
  * Settings → Appearance → Style: the look of the app and of rendered documents (ActiveMD
- * styles.css). The ids include the pinned runtime plus the three vendored profiles. The list
+ * styles.css). The ids are the pinned runtime's `ACTIVE_STYLES` (ActiveMD 0.46.0). The list
  * is duplicated so the main bundle never loads the renderer. Plain sets no attribute.
  */
 export const DENSITY_KEY = 'typebridge.density.v1';
