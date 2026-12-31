@@ -8,27 +8,21 @@ import { editorWindowApi } from '../view/embed-api';
 import { createWindowTitle } from './window-title';
 import {
   KEYBOARD_MOVE_STEP_PX,
-  MAX_HOST_WINDOWS,
   MIN_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH,
-  bringToFront,
   clampRect,
   clampResizeRect,
-  defaultRectForIndex,
   MOVE_RESTORE_THRESHOLD_PX,
   isFullscreenRect,
-  mintWindowId,
   readHostLayout,
   restoreForMove,
   snapRect,
-  stackPhoneWindows,
-  tileSideBySide,
-  tileStacked,
   writeHostLayout,
   type HostWindowLayout,
   type ViewportSize,
   type WindowRect,
 } from './layout';
+import { primaryWindow, restoredWindows } from './layout-changes';
 import {
   detectLayoutCapabilities,
   effectiveLayoutMode,
@@ -36,6 +30,7 @@ import {
   type EffectiveLayoutMode,
   type LayoutModePreference,
 } from './layout-mode';
+import { createWindowArrangement } from './window-arrangement';
 
 export type WindowManagerDeps = {
   root: HTMLElement;
@@ -128,9 +123,8 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
 
   const layoutStorage = storage ? captureLayoutStorage(storage) : undefined;
 
-  let layouts: HostWindowLayout[] = [];
-  /** Window ids reserved between last-window check and finished commitClose (async discard). */
-  const closingIds = new Set<string>();
+  const viewport = (): ViewportSize => viewportOf(deps.root);
+  const arrangement = createWindowArrangement(viewport);
   /** Close already preparing or committing — ignore duplicate close clicks (#254 Codex P1). */
   const closeInFlight = new Set<string>();
   const shells = new Map<string, HTMLElement>();
@@ -139,44 +133,21 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   const frames = new Map<string, HTMLIFrameElement>();
   let drag: DragKind | undefined;
   let disposed = false;
-  let mode: EffectiveLayoutMode = 'free';
-  let preference: LayoutModePreference = 'auto';
-  let hostFocus = false;
-  let preFocusLayouts: HostWindowLayout[] | undefined;
-  /** Host size at the last resize pass: a window that filled it keeps filling the new size. */
-  let lastView: { width: number; height: number } | undefined;
-  let activeId = 'main';
   let storageCleared = false;
   const clearedWindows = new Map<string, string>();
   onStorageClear(detail => {
     if (!detail.documentId) { storageCleared = true; return; }
-    layouts = layouts.map(win => {
-      if (win.documentId !== detail.documentId) return win;
-      clearedWindows.set(win.id, detail.documentId!);
-      return { ...win, documentId: undefined };
-    });
-    if (preFocusLayouts) preFocusLayouts = preFocusLayouts.map(win => win.documentId === detail.documentId ? { ...win, documentId: undefined } : win);
+    for (const id of arrangement.forgetDocument(detail.documentId)) clearedWindows.set(id, detail.documentId);
   });
 
   const persist = (): void => {
     if (storageCleared) return;
-    // While Focus maximizes a window, keep persisting the pre-Focus geometry so reload
-    // can restore the prior free/stacked arrangement (and which window was focused).
-    const base = hostFocus && preFocusLayouts ? preFocusLayouts : layouts;
-    const next = base.map(win => {
+    writeHostLayout(arrangement.record(win => {
       const frame = frames.get(win.id);
       // Prefer a live probe; if the iframe is already gone (host unload), keep the last known id.
       const probed = frame && deps.readDocumentId ? deps.readDocumentId(frame) : undefined;
-      const documentId = clearedWindows.has(win.id) ? undefined : probed ?? win.documentId;
-      return documentId ? { ...win, documentId } : { ...win, documentId: undefined };
-    });
-    if (hostFocus && preFocusLayouts) preFocusLayouts = next;
-    else layouts = next;
-    writeHostLayout({
-      version: 1,
-      windows: next,
-      ...(hostFocus ? { focusWindowId: activeId } : {}),
-    }, layoutStorage);
+      return clearedWindows.has(win.id) ? undefined : probed ?? win.documentId;
+    }), layoutStorage);
   };
 
   const applyShellGeometry = (win: HostWindowLayout): void => {
@@ -191,11 +162,11 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
 
   const syncToolbar = (): void => {
     const addBtn = deps.toolbar.querySelector<HTMLButtonElement>('[data-host-action="new-window"]');
-    // closingIds still occupy slots until commit finishes (#254 optional P3).
-    if (addBtn) addBtn.disabled = layouts.length + closingIds.size >= MAX_HOST_WINDOWS || hostFocus;
+    // Closing windows still occupy slots until commit finishes (#254 optional P3).
+    if (addBtn) addBtn.disabled = arrangement.isFull() || arrangement.hostFocus();
     for (const action of ['tile-side', 'tile-stack'] as const) {
       const btn = deps.toolbar.querySelector<HTMLButtonElement>(`[data-host-action="${action}"]`);
-      if (btn) btn.hidden = mode === 'stacked' || hostFocus;
+      if (btn) btn.hidden = arrangement.mode() === 'stacked' || arrangement.hostFocus();
     }
   };
 
@@ -203,7 +174,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     for (const [wid, frame] of frames) {
       try {
         const hooks = editorWindowApi(frame.contentWindow);
-        const want = enabled && wid === activeId;
+        const want = enabled && wid === arrangement.activeId();
         const doc = frame.contentDocument;
         const already = !!doc?.body.classList.contains('focus-mode');
         if (want === already) continue;
@@ -216,13 +187,13 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   /**
    * Host Focus is two lines (#175 follow-up): the focused window's title bar carries the
    * brand, its title and ✎, the shared Latin/Кириллица switch and ⚙ Settings, and the host
-   * toolbar hides. The nodes move (ids, listeners and state stay); they return on exit.
+   * toolbar hides. The nodes move (ids, listeners and state stay); they return on exit,
+   * which is a call without a title bar.
    */
-  const placeFocusChrome = (): void => {
+  const placeFocusChrome = (titleBar?: HTMLElement | null): void => {
     const brand = document.querySelector<HTMLElement>('body.host-page .brand');
     const modeSwitch = document.querySelector<HTMLElement>('body.host-page .mode-switch');
     const settings = document.querySelector<HTMLElement>('body.host-page #settings-open');
-    const titleBar = hostFocus ? shells.get(activeId)?.querySelector<HTMLElement>('.host-window-titlebar') : undefined;
     if (titleBar) {
       const title = titleBar.querySelector('.host-window-title');
       const close = titleBar.querySelector('.host-window-close');
@@ -238,6 +209,9 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   };
 
   const applyModeChrome = (): void => {
+    const mode = arrangement.mode();
+    const hostFocus = arrangement.hostFocus();
+    const activeId = arrangement.activeId();
     deps.root.dataset.layoutMode = mode;
     document.body.classList.toggle('host-stacked', mode === 'stacked');
     document.body.classList.toggle('host-focus-mode', hostFocus);
@@ -258,61 +232,28 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
         );
       }
     }
-    placeFocusChrome();
+    placeFocusChrome(hostFocus ? shells.get(activeId)?.querySelector<HTMLElement>('.host-window-titlebar') : undefined);
     syncToolbar();
   };
 
   const applyAllGeometry = (): void => {
-    for (const win of layouts) applyShellGeometry(win);
-  };
-
-  const restackPreservingHeights = (): void => {
-    const view = viewportOf(deps.root);
-    layouts = stackPhoneWindows(layouts, view, layouts.map(win => win.h));
-    applyAllGeometry();
-  };
-
-  const enterStacked = (): void => {
-    layouts = stackPhoneWindows(layouts, viewportOf(deps.root));
-    applyAllGeometry();
+    for (const win of arrangement.windows()) applyShellGeometry(win);
   };
 
   const refreshMode = (nextPreference?: LayoutModePreference): void => {
-    if (nextPreference) preference = nextPreference;
-    else preference = readLayoutModePreference(storage);
-    const next = effectiveLayoutMode(preference, detectLayoutCapabilities());
-    if (next === mode && deps.root.dataset.layoutMode === mode) {
+    const next = effectiveLayoutMode(nextPreference || readLayoutModePreference(storage), detectLayoutCapabilities());
+    if (next === arrangement.mode() && deps.root.dataset.layoutMode === next) {
       applyModeChrome();
       return;
     }
-    const previous = mode;
-    mode = next;
-    if (hostFocus) {
-      // Mode can change under Focus (Auto + viewport). Keep the saved pre-Focus
-      // geometry reachable for the mode that will apply on exit.
-      const base = preFocusLayouts ?? layouts;
-      if (mode === 'stacked' && previous !== 'stacked') {
-        preFocusLayouts = stackPhoneWindows(base, viewportOf(deps.root));
-      } else if (mode === 'free' && previous === 'stacked') {
-        preFocusLayouts = tileSideBySide(base, viewportOf(deps.root));
-      }
-      applyModeChrome();
-      persist();
-      return;
-    }
-    if (mode === 'stacked' && previous !== 'stacked') enterStacked();
-    else if (mode === 'free' && previous === 'stacked') {
-      // Scrollable stack may place windows below the free-mode viewport — tile so all remain reachable.
-      layouts = tileSideBySide(layouts, viewportOf(deps.root));
-      applyAllGeometry();
-    }
+    if (arrangement.changeMode(next)) applyAllGeometry();
     applyModeChrome();
     persist();
   };
 
   /** Sync is-active / aria-current without raising z-order or persisting. */
   const markActiveChrome = (id: string): void => {
-    activeId = id;
+    arrangement.setActive(id);
     for (const [wid, shell] of shells) {
       shell.classList.toggle('is-active', wid === id);
       // Regions do not support aria-selected; mark the active shell with aria-current.
@@ -323,9 +264,9 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
 
   const setActive = (id: string): void => {
     markActiveChrome(id);
-    if (mode === 'free' && !hostFocus) layouts = bringToFront(layouts, id);
-    for (const win of layouts) applyShellGeometry(win);
-    if (hostFocus) {
+    arrangement.raise(id);
+    applyAllGeometry();
+    if (arrangement.hostFocus()) {
       applyModeChrome();
       syncEmbeddedFocusChrome(true);
     }
@@ -360,37 +301,9 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     return false;
   };
 
-  /**
-   * Maximize the active window to the host viewport without rewriting preFocusLayouts.
-   * Non-active windows are restored from preFocusLayouts so a later Focus exit/close
-   * does not reveal stale full-viewport geometry left by earlier F6 cycles.
-   */
   const maximizeActiveForFocus = (): void => {
-    if (!hostFocus || !activeId) return;
-    const view = viewportOf(deps.root);
-    const byPrior = preFocusLayouts
-      ? new Map(preFocusLayouts.map(win => [win.id, win]))
-      : undefined;
-    layouts = layouts.map(win => {
-      if (win.id === activeId) {
-        return { ...win, x: 0, y: 0, w: view.width, h: view.height };
-      }
-      const prior = byPrior?.get(win.id);
-      return prior
-        ? { ...win, x: prior.x, y: prior.y, w: prior.w, h: prior.h, z: prior.z }
-        : win;
-    });
+    arrangement.maximizeActive();
     applyAllGeometry();
-  };
-
-  /** Restore free/stacked geometry from preFocusLayouts (Focus exit / Focus-close). */
-  const restorePreFocusGeometry = (): void => {
-    if (!preFocusLayouts?.length) return;
-    const byId = new Map(preFocusLayouts.map(win => [win.id, win]));
-    layouts = layouts.map(win => {
-      const prior = byId.get(win.id);
-      return prior ? { ...win, x: prior.x, y: prior.y, w: prior.w, h: prior.h, z: prior.z } : win;
-    });
   };
 
   /**
@@ -399,29 +312,28 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
    * (host title pointerdown stops shell activation).
    */
   const cycleFocus = (fromId?: string, backward = false): void => {
-    if (layouts.length === 0) return;
+    if (arrangement.windows().length === 0) return;
     // Keep modal focus traps intact (discard / Edit here / private reload).
     if (confirmModalOpen()) return;
-    // Cycle in the stable order windows were opened (shell order), not `layouts`, which
+    // Cycle in the stable order windows were opened (shell order), not the layout list, which
     // free-layout activation re-sorts by z — that made F6/Shift+F6 jump unpredictably.
-    const order = [...shells.keys()].filter(id => layouts.some(win => win.id === id));
+    const order = [...shells.keys()].filter(id => arrangement.has(id));
     if (order.length === 0) return;
-    const origin = (fromId && order.includes(fromId)) ? fromId : activeId;
+    const origin = (fromId && order.includes(fromId)) ? fromId : arrangement.activeId();
     const index = order.indexOf(origin);
     const step = backward ? -1 : 1;
     const nextId = order[(index < 0 ? 0 : index + step + order.length) % order.length]!;
-    const next = layouts.find(win => win.id === nextId)!;
-    setActive(next.id);
+    setActive(nextId);
     // In host Focus, setActive only swaps visibility — apply full-viewport geometry
     // so the newly active window matches setHostFocusMode(true) maximize behavior.
-    if (hostFocus) maximizeActiveForFocus();
+    if (arrangement.hostFocus()) maximizeActiveForFocus();
     // After Focus maximize swaps the visible shell, focus on the next frame.
-    window.requestAnimationFrame(() => { focusWindowSurface(next.id); });
+    window.requestAnimationFrame(() => { focusWindowSurface(nextId); });
   };
 
   const updateLayout = (id: string, rect: WindowRect): void => {
-    layouts = layouts.map(win => (win.id === id ? { ...win, ...rect } : win));
-    const win = layouts.find(w => w.id === id);
+    arrangement.place(id, rect);
+    const win = arrangement.find(id);
     if (win) applyShellGeometry(win);
   };
 
@@ -460,7 +372,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
 
     const { title, renameBtn, startRename, syncTitleEditable, applyChromeTitle } = createWindowTitle({
       windowId: win.id, shell, frame, moveHandle, closeBtn,
-      mode: () => mode,
+      mode: arrangement.mode,
       activate: () => { setActive(win.id); },
       cycleFocus: backward => { cycleFocus(win.id, backward); },
     });
@@ -527,8 +439,8 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
           const hooks = editorWindowApi(frame.contentWindow);
           if (hooks?.__typebridgeGetTitle) applyChromeTitle(hooks.__typebridgeGetTitle());
           syncTitleEditable();
-          if (hostFocus) hooks?.__typebridgeSetFocusMode?.(win.id === activeId);
-          const hooksReady = !!hooks?.__typebridgeGetTitle && (!hostFocus || !!hooks.__typebridgeSetFocusMode);
+          if (arrangement.hostFocus()) hooks?.__typebridgeSetFocusMode?.(win.id === arrangement.activeId());
+          const hooksReady = !!hooks?.__typebridgeGetTitle && (!arrangement.hostFocus() || !!hooks.__typebridgeSetFocusMode);
           const titleReady = !title.readOnly;
           if ((hooksReady && titleReady) || attempts++ >= 80) return;
           window.setTimeout(syncHooks, 50);
@@ -546,10 +458,10 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     moveHandle.addEventListener('pointerdown', event => {
       event.preventDefault();
       setActive(win.id);
-      if (mode === 'stacked' || hostFocus) return;
-      const current = layouts.find(w => w.id === win.id);
+      if (arrangement.mode() === 'stacked' || arrangement.hostFocus()) return;
+      const current = arrangement.find(win.id);
       if (!current) return;
-      const view = viewportOf(deps.root);
+      const view = viewport();
       drag = {
         type: 'move',
         id: win.id,
@@ -563,28 +475,21 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     });
 
     moveHandle.addEventListener('keydown', event => {
-      if (hostFocus) return;
-      const current = layouts.find(w => w.id === win.id);
+      if (arrangement.hostFocus()) return;
+      const current = arrangement.find(win.id);
       if (!current) return;
-      const view = viewportOf(deps.root);
+      const view = viewport();
       const step = event.shiftKey && !event.ctrlKey && !event.metaKey
         ? KEYBOARD_MOVE_STEP_PX * 4
         : KEYBOARD_MOVE_STEP_PX;
       // Ctrl/⌘+Shift+Arrow resizes (avoid Alt+Arrow, which navigates history on Windows/Linux).
       const resize = (event.ctrlKey || event.metaKey) && event.shiftKey;
-      if (mode === 'stacked') {
+      if (arrangement.mode() === 'stacked') {
         // Stacked: height only — keep the title handle as the keyboard resize surface.
         if (!resize || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
         event.preventDefault();
         setActive(win.id);
-        const heights = layouts.map(w => w.h);
-        const index = layouts.findIndex(w => w.id === win.id);
-        if (index < 0) return;
-        heights[index] = Math.max(
-          MIN_WINDOW_HEIGHT,
-          current.h + (event.key === 'ArrowDown' ? step : -step),
-        );
-        layouts = stackPhoneWindows(layouts, view, heights);
+        arrangement.setStackedHeight(win.id, current.h + (event.key === 'ArrowDown' ? step : -step));
         applyAllGeometry();
         persist();
         return;
@@ -623,16 +528,16 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
         event.preventDefault();
         event.stopPropagation();
         setActive(win.id);
-        if (hostFocus) return;
-        const current = layouts.find(w => w.id === win.id);
+        if (arrangement.hostFocus()) return;
+        const current = arrangement.find(win.id);
         if (!current) return;
         const edge = handle.dataset.resize ?? '';
         // Phone stack: height grip only (south / south-east / south-west).
-        if (mode === 'stacked' && !edge.includes('s')) return;
+        if (arrangement.mode() === 'stacked' && !edge.includes('s')) return;
         drag = {
           type: 'resize',
           id: win.id,
-          edges: mode === 'stacked'
+          edges: arrangement.mode() === 'stacked'
             ? { bottom: true }
             : {
               left: edge.includes('w'),
@@ -653,7 +558,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     if (!drag) return;
     const dx = event.clientX - drag.originX;
     const dy = event.clientY - drag.originY;
-    const view = viewportOf(deps.root);
+    const view = viewport();
     if (drag.type === 'move') {
       const distance = Math.hypot(dx, dy);
       if (distance < MOVE_RESTORE_THRESHOLD_PX && !drag.didMove) return;
@@ -678,12 +583,8 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       }, view));
       return;
     }
-    if (mode === 'stacked' && drag.edges.bottom) {
-      const index = layouts.findIndex(w => w.id === drag!.id);
-      if (index < 0) return;
-      const heights = layouts.map(win => win.h);
-      heights[index] = Math.max(MIN_WINDOW_HEIGHT, drag.start.h + dy);
-      layouts = stackPhoneWindows(layouts, view, heights);
+    if (arrangement.mode() === 'stacked' && drag.edges.bottom) {
+      arrangement.setStackedHeight(drag.id, drag.start.h + dy);
       applyAllGeometry();
       return;
     }
@@ -708,99 +609,59 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   const onPointerUp = (): void => {
     if (!drag) return;
     const id = drag.id;
-    const snapAfterMove = drag.type === 'move' && drag.didMove && mode === 'free';
+    const snapAfterMove = drag.type === 'move' && drag.didMove && arrangement.mode() === 'free';
     const wasResize = drag.type === 'resize';
-    const current = layouts.find(w => w.id === id);
+    const current = arrangement.find(id);
     drag = undefined;
     if (!current) return;
     // Snap only after a real drag — a title-bar click must not restore or quarter-snap.
     if (snapAfterMove) {
-      updateLayout(id, snapRect(current, viewportOf(deps.root)));
+      updateLayout(id, snapRect(current, viewport()));
       persist();
       return;
     }
     if (wasResize) {
-      if (mode === 'stacked') restackPreservingHeights();
+      if (arrangement.mode() === 'stacked') {
+        arrangement.fit();
+        applyAllGeometry();
+      }
       persist();
     }
   };
 
   const mountWindows = (initial: HostWindowLayout[]): void => {
-    layouts = initial;
-    for (const win of layouts) createShell(win);
+    arrangement.start(initial);
+    for (const win of initial) createShell(win);
     syncToolbar();
   };
 
   let pendingFocusId: string | undefined;
 
   const boot = (): void => {
-    const view = viewportOf(deps.root);
     const saved = readHostLayout(layoutStorage);
     if (saved?.windows.length) {
-      mountWindows(saved.windows.map((win, index) => ({
-        ...win,
-        // Stacked heights may exceed the viewport (scrollable list); only clamp in free mode.
-        ...(effectiveLayoutMode(readLayoutModePreference(storage), detectLayoutCapabilities()) === 'stacked'
-          ? { x: 0, w: Math.max(MIN_WINDOW_WIDTH, view.width), h: Math.max(MIN_WINDOW_HEIGHT, win.h) }
-          : clampRect(win, view)),
-        z: win.z || index + 1,
-      })));
+      const mode = effectiveLayoutMode(readLayoutModePreference(storage), detectLayoutCapabilities());
+      mountWindows(restoredWindows(saved.windows, viewport(), mode));
       pendingFocusId = saved.focusWindowId;
       return;
     }
-    const primary: HostWindowLayout = {
-      id: 'main',
-      ...(deps.initialDocumentId ? { documentId: deps.initialDocumentId } : {}),
-      ...defaultRectForIndex(0, view),
-      z: 1,
-    };
-    // First window fills the host for single-window parity with step 3.
-    primary.x = 0;
-    primary.y = 0;
-    primary.w = view.width;
-    primary.h = view.height;
-    mountWindows([primary]);
+    mountWindows([primaryWindow(viewport(), deps.initialDocumentId)]);
     persist();
   };
 
   const onResize = (): void => {
     refreshMode();
-    if (hostFocus) {
-      const view = viewportOf(deps.root);
-      layouts = layouts.map(win => (
-        win.id === activeId
-          ? { ...win, x: 0, y: 0, w: view.width, h: view.height }
-          : win
-      ));
-      applyAllGeometry();
-      persist();
-      return;
-    }
-    if (mode === 'stacked') {
-      restackPreservingHeights();
-      persist();
-      return;
-    }
-    const view = viewportOf(deps.root);
-    const before = lastView;
-    lastView = view;
-    layouts = layouts.map(win => (
-      // A full-bleed window grows with the host too (clamping alone only shrinks it, so a
-      // taller host left a gap and the next drag moved it instead of restoring it).
-      before && isFullscreenRect(win, before)
-        ? { ...win, x: 0, y: 0, w: view.width, h: view.height }
-        : { ...win, ...clampRect(win, view) }
-    ));
+    arrangement.fitToNewSize();
     applyAllGeometry();
     persist();
   };
 
   const hasExistingEditor = (windowId: string, documentId: string, source: Window): boolean => {
-    if (disposed || storageCleared || !documentId || closingIds.has(windowId)
+    if (disposed || storageCleared || !documentId || arrangement.isClosing(windowId)
         || closeInFlight.has(windowId) || confirmModalOpen()) return false;
     const frame = frames.get(windowId);
     const shell = shells.get(windowId);
-    if (!layouts.some(win => win.id === windowId) || !frame?.isConnected || !shell?.isConnected
+    if (!arrangement.has(windowId) || !frame?.isConnected || !shell?.isConnected
         || frame.contentWindow !== source) return false;
     try {
       // Deliberately no layout/sessionStorage fallback: those can name an old
@@ -810,17 +671,17 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   };
 
   const api: WindowManager = {
-    windows: () => layouts.slice(),
+    windows: () => arrangement.windows().slice(),
     hasExistingEditor,
     activateExistingEditor: (windowId, documentId, source) => {
       if (!hasExistingEditor(windowId, documentId, source)) return false;
       setActive(windowId);
-      if (hostFocus) maximizeActiveForFocus();
+      if (arrangement.hostFocus()) maximizeActiveForFocus();
       return true;
     },
     openDocumentIds: (exceptWindowId?: string) => {
       const ids: string[] = [];
-      for (const win of layouts) {
+      for (const win of arrangement.windows()) {
         if (exceptWindowId && win.id === exceptWindowId) continue;
         if (win.documentId) ids.push(win.documentId);
       }
@@ -828,7 +689,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     },
     openTitles: (exceptWindowId?: string) => {
       const titles: string[] = [];
-      for (const win of layouts) {
+      for (const win of arrangement.windows()) {
         if (exceptWindowId && win.id === exceptWindowId) continue;
         const hooks = editorWindowApi(frames.get(win.id)?.contentWindow);
         if (hooks?.__typebridgeStoredDocumentId?.() === '') continue;
@@ -848,24 +709,18 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       return titles;
     },
     addWindow: (documentId?: string) => {
-      // closingIds still occupy their shells/frames until commit finishes — do not reuse or overflow.
-      if (hostFocus || layouts.length + closingIds.size >= MAX_HOST_WINDOWS) return undefined;
-      const view = viewportOf(deps.root);
-      const id = mintWindowId([...layouts.map(w => w.id), ...closingIds]);
-      const maxZ = layouts.reduce((m, win) => Math.max(m, win.z), 0);
-      const win: HostWindowLayout = {
-        id,
-        ...defaultRectForIndex(layouts.length, view),
-        z: maxZ + 1,
-        ...(documentId ? { documentId } : {}),
-      };
-      layouts = [...layouts, win];
+      // Closing windows still occupy their shells/frames until commit finishes — do not reuse or overflow.
+      if (arrangement.hostFocus() || arrangement.isFull()) return undefined;
+      const win = arrangement.open(documentId);
       createShell(win);
-      if (mode === 'stacked') enterStacked();
-      setActive(id);
+      if (arrangement.mode() === 'stacked') {
+        arrangement.stack();
+        applyAllGeometry();
+      }
+      setActive(win.id);
       applyModeChrome();
       persist();
-      return id;
+      return win.id;
     },
     openDocument: (documentId: string) => {
       // The window's current document (it may have switched since the layout was saved).
@@ -875,16 +730,16 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       };
       // A restored Focus would refuse a new window although fewer than the cap are open, and
       // its one maximized window cannot be closed (#246 review): show the copy outside Focus.
-      if (hostFocus) api.setHostFocusMode(false);
-      const existing = layouts.find(win => shownIn(win) === documentId);
+      if (arrangement.hostFocus()) api.setHostFocusMode(false);
+      const existing = arrangement.windows().find(win => shownIn(win) === documentId);
       if (existing) { setActive(existing.id); return 'shown'; }
       // The primary window, still starting without a document (a first visit: no saved layout or
       // remembered document), opens the newest saved one, which is this copy (view/boot.ts;
       // other windows open a fresh document). Load the copy there instead of opening it twice
       // (#246 review).
-      const unassigned = layouts.find(win => win.id === 'main' && shownIn(win) === undefined);
+      const unassigned = arrangement.windows().find(win => win.id === 'main' && shownIn(win) === undefined);
       if (unassigned) {
-        layouts = layouts.map(win => (win.id === unassigned.id ? { ...win, documentId } : win));
+        arrangement.setDocument(unassigned.id, documentId);
         const frame = frames.get(unassigned.id);
         if (frame) frame.src = deps.editorSrc(unassigned.id, documentId);
         setActive(unassigned.id);
@@ -894,10 +749,10 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       return api.addWindow(documentId) ? 'opened' : 'full';
     },
     closeWindow: async (id: string) => {
-      if (layouts.length <= 1) return false;
+      if (arrangement.windows().length <= 1) return false;
       // Coalesce duplicate close clicks: a second prepare must not cancelClose the first's
       // in-flight commit and thaw the editor while removal is still committed (#254 Codex P1).
-      if (closingIds.has(id) || closeInFlight.has(id)) return false;
+      if (arrangement.isClosing(id) || closeInFlight.has(id)) return false;
       closeInFlight.add(id);
       try {
         const frame = frames.get(id);
@@ -910,65 +765,49 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
           const ok = await deps.prepareClose(frame);
           if (!ok) return false;
           // Another close may have finished while we awaited consent — never drop the last window.
-          if (layouts.length <= 1 || !layouts.some(win => win.id === id)) {
+          if (arrangement.windows().length <= 1 || !arrangement.has(id)) {
             // prepareClose may have left editors frozen for discard; thaw the surviving window (#254).
             deps.cancelClose?.(frame);
             return false;
           }
           // Reserve before awaiting commit: commitClose is async (discard cleanup), and without a
           // reservation two closes of the final pair can both pass the check above then both remove
-          // their iframes, leaving zero windows (#254 Codex P1). Keep the id in closingIds so
+          // their iframes, leaving zero windows (#254 Codex P1). The id stays reserved so
           // addWindow cannot mint/reuse it while shells/frames still hold the closing iframe (#254).
-          const reserved = layouts.find(win => win.id === id)!;
-          layouts = layouts.filter(win => win.id !== id);
-          closingIds.add(id);
+          const reserved = arrangement.startClosing(id);
           syncToolbar();
           try {
             await deps.commitClose?.(frame);
           } catch (error) {
-            layouts = [...layouts, reserved];
-            closingIds.delete(id);
+            arrangement.cancelClosing(reserved);
             syncToolbar();
             deps.cancelClose?.(frame);
             throw error;
           }
-        } else if (layouts.length <= 1 || !layouts.some(win => win.id === id)) {
+        } else if (arrangement.windows().length <= 1 || !arrangement.has(id)) {
           return false;
         } else {
-          layouts = layouts.filter(win => win.id !== id);
-          closingIds.add(id);
+          arrangement.startClosing(id);
           syncToolbar();
         }
-        if (hostFocus && activeId === id) {
-          hostFocus = false;
-          placeFocusChrome();
-          hostFocus = true;
-        }
+        if (arrangement.hostFocus() && arrangement.activeId() === id) placeFocusChrome();
         shells.get(id)?.remove();
         shells.delete(id);
         renameHandlers.delete(id);
         frames.delete(id);
-        closingIds.delete(id);
-        if (preFocusLayouts) {
-          preFocusLayouts = preFocusLayouts.filter(win => win.id !== id);
-        }
-        if (hostFocus && activeId === id) {
+        arrangement.finishClosing(id);
+        if (arrangement.hostFocus() && arrangement.activeId() === id) {
           // Closing the Focus window exits Focus — restore remaining windows first so
           // earlier F6 maximize cycles do not leave full-viewport leftovers (Codex P1).
-          restorePreFocusGeometry();
-          hostFocus = false;
-          preFocusLayouts = undefined;
+          arrangement.leaveFocus();
           syncEmbeddedFocusChrome(false);
         }
-        if (activeId === id) {
-          // Prefer the frontmost remaining window (not layouts[0]) so free-layout
+        if (arrangement.activeId() === id) {
+          // Prefer the frontmost remaining window (not the first in the list) so free-layout
           // stacking and the next F6 origin stay aligned with what the user sees.
-          const topmost = layouts.reduce<HostWindowLayout | undefined>(
-            (best, win) => (!best || win.z > best.z ? win : best),
-            undefined,
-          );
+          const topmost = arrangement.topmost();
           if (topmost) markActiveChrome(topmost.id);
-          else activeId = 'main';
+          else arrangement.setActive('main');
         }
         // Drop scoped session keys after the iframe is gone. prepareClose only returns
         // true for a clean close or an explicit discard, so pendingDraft is safe to
@@ -985,8 +824,8 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
           for (const key of remove) sessionStorage.removeItem(key);
           sessionStorage.removeItem(`typebridge.pendingDraft.v1${marker}`);
         } catch { /* Blocked sessionStorage — layout still closes. */ }
-        if (mode === 'stacked' && !hostFocus) enterStacked();
-        else applyAllGeometry();
+        if (arrangement.mode() === 'stacked' && !arrangement.hostFocus()) arrangement.stack();
+        applyAllGeometry();
         applyModeChrome();
         persist();
         return true;
@@ -995,59 +834,36 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       }
     },
     tileSideBySide: () => {
-      if (mode === 'stacked' || hostFocus) return;
-      layouts = tileSideBySide(layouts, viewportOf(deps.root));
+      if (arrangement.mode() === 'stacked' || arrangement.hostFocus()) return;
+      arrangement.tileSideBySide();
       applyAllGeometry();
       persist();
     },
     tileStacked: () => {
-      if (mode === 'stacked' || hostFocus) return;
-      layouts = tileStacked(layouts, viewportOf(deps.root));
+      if (arrangement.mode() === 'stacked' || arrangement.hostFocus()) return;
+      arrangement.tileStacked();
       applyAllGeometry();
       persist();
     },
-    layoutMode: () => mode,
+    layoutMode: arrangement.mode,
     refreshLayoutMode: () => { refreshMode(); },
     cycleFocus: () => { cycleFocus(); },
     renameWindow: id => { renameHandlers.get(id)?.(); },
     setHostFocusMode: (enabled, sourceWindowId) => {
       if (enabled) {
-        if (sourceWindowId && layouts.some(win => win.id === sourceWindowId)) {
-          activeId = sourceWindowId;
-        }
-        if (!preFocusLayouts) {
-          preFocusLayouts = layouts.map(win => ({ ...win }));
-        }
-        hostFocus = true;
+        arrangement.enterFocus(sourceWindowId);
         // The host toolbar hides in Focus: measure the root after that.
         applyModeChrome();
-        const view = viewportOf(deps.root);
-        layouts = layouts.map(win => (
-          win.id === activeId
-            ? { ...win, x: 0, y: 0, w: view.width, h: view.height }
-            : win
-        ));
+        arrangement.fillWithActive();
         applyAllGeometry();
         applyModeChrome();
         syncEmbeddedFocusChrome(true);
         persist();
         return;
       }
-      if (!hostFocus) return;
-      hostFocus = false;
-      if (preFocusLayouts?.length) {
-        const byId = new Map(preFocusLayouts.map(win => [win.id, win]));
-        layouts = layouts.map(win => {
-          const prior = byId.get(win.id);
-          return prior ? { ...win, x: prior.x, y: prior.y, w: prior.w, h: prior.h, z: prior.z } : win;
-        });
-      }
-      preFocusLayouts = undefined;
-      if (mode === 'stacked') restackPreservingHeights();
-      else {
-        const view = viewportOf(deps.root);
-        layouts = layouts.map(win => ({ ...win, ...clampRect(win, view) }));
-      }
+      if (!arrangement.hostFocus()) return;
+      arrangement.leaveFocus();
+      arrangement.fit();
       applyAllGeometry();
       applyModeChrome();
       syncEmbeddedFocusChrome(false);
@@ -1069,7 +885,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
       document.removeEventListener('keydown', onHostCycleKey);
       for (const mq of mediaQueries) mq.removeEventListener('change', onCapabilityChange);
       rootObserver?.disconnect();
-      hostFocus = false;
+      arrangement.dropFocus();
       placeFocusChrome();
       for (const shell of shells.values()) shell.remove();
       shells.clear();
@@ -1110,19 +926,12 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
     } | null;
     if (!data || data.type !== 'typebridge-active-draft') return;
     if (typeof data.windowId !== 'string' || typeof data.documentId !== 'string') return;
-    if (!layouts.some(win => win.id === data.windowId)) return;
+    if (!arrangement.has(data.windowId)) return;
     if (clearedWindows.has(data.windowId)) {
       if (data.documentId === clearedWindows.get(data.windowId)) return;
       clearedWindows.delete(data.windowId);
     }
-    layouts = layouts.map(win => (
-      win.id === data.windowId ? { ...win, documentId: data.documentId } : win
-    ));
-    if (preFocusLayouts) {
-      preFocusLayouts = preFocusLayouts.map(win => (
-        win.id === data.windowId ? { ...win, documentId: data.documentId } : win
-      ));
-    }
+    arrangement.setDocument(data.windowId, data.documentId);
     if (typeof data.title === 'string') {
       const shell = shells.get(data.windowId);
       const titleInput = shell?.querySelector<HTMLInputElement>('.host-window-title');
@@ -1138,7 +947,7 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
         const move = shell.querySelector<HTMLElement>('.host-window-move');
         move?.setAttribute(
           'aria-label',
-          mode === 'stacked'
+          arrangement.mode() === 'stacked'
             ? `Move window ${data.windowId}: ${label} (Ctrl/⌘+Shift+Up/Down to resize height)`
             : `Move window ${data.windowId}: ${label} (arrow keys; Ctrl/⌘+Shift+arrows to resize)`,
         );
@@ -1183,22 +992,13 @@ export function installWindowManager(deps: WindowManagerDeps): WindowManager {
   rootObserver?.observe(deps.root);
 
   boot();
-  lastView = viewportOf(deps.root);
+  arrangement.rememberSize();
   refreshMode();
-  // Mark the initial active shell without bringToFront/persist — restoring a free-layout
+  // Mark the initial active shell without raising z-order or persisting — restoring a free-layout
   // session must keep the saved z-order (Codex P1: activating `main` hid a front `w2`).
-  {
-    const topmost = layouts.reduce<HostWindowLayout | undefined>(
-      (best, win) => (!best || win.z > best.z ? win : best),
-      undefined,
-    );
-    const bootActive = (pendingFocusId && layouts.some(win => win.id === pendingFocusId))
-      ? pendingFocusId
-      : (topmost?.id ?? layouts[0]?.id);
-    if (bootActive) markActiveChrome(bootActive);
-  }
-  if (pendingFocusId && layouts.some(win => win.id === pendingFocusId)) {
-    api.setHostFocusMode(true, pendingFocusId);
-  }
+  const focusId = pendingFocusId && arrangement.has(pendingFocusId) ? pendingFocusId : undefined;
+  const bootActive = focusId ?? arrangement.topmost()?.id;
+  if (bootActive) markActiveChrome(bootActive);
+  if (focusId) api.setHostFocusMode(true, focusId);
   return api;
 }
