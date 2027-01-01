@@ -8,61 +8,35 @@
  * frame calls. Steal requires an explicit Edit here after an unresponsive timeout.
  */
 import {
-  HANDOFF_CONFIRM_TIMEOUT_MS,
-  HANDOFF_SAVING_WAIT_MS,
   HANDOFF_YIELD_TIMEOUT_MS,
   bufferInsertFromBeforeInput,
   bufferInsertFromKeyboard,
   handoffRefuseGuidance,
-  ownerYieldBlock,
   replayBufferedInsert,
   type BufferedInsert,
   type FocusHandoffHooks,
   type HandoffMessage,
   type HandoffRefuseReason,
   type HandoffSnapshot,
-  type SameOriginYieldResult,
-  type YieldRequest,
 } from './handoff';
 import { openHandoffChannel } from './handoff-channel';
 import { exposeHandoffHooks, notifyPeersComplete, requestSameOriginYield } from './handoff-frames';
+import { createHandoffOwner, type HandoffOwnerHooks } from './handoff-owner';
+import { createParkedHandoff, type ParkedHandoffHooks } from './handoff-parked';
 import type { EditBlock } from './ownership';
 import type { WindowId } from './window-id';
-import { testKnob } from './embed-api';
 
-export type FocusHandoffDeps = {
+export type FocusHandoffDeps = HandoffOwnerHooks & ParkedHandoffHooks & {
   field: HTMLTextAreaElement;
   windowId: WindowId | undefined;
-  instanceId: string;
   channel?: BroadcastChannel | null;
-  getDocumentId: () => string;
   isViewMode: () => boolean;
-  isOwner: () => boolean;
   editBlock: () => EditBlock;
-  isComposing: () => boolean;
-  isTransitioning: () => boolean;
-  isSaving: () => boolean;
-  /** Resolves once the save that is running now, if any, has finished. */
-  saveSettled: () => Promise<void>;
-  saveFailed: () => boolean;
-  isDirty: () => boolean;
-  autosaveOn: () => boolean;
   /**
    * When this window still holds unsaved text after a prior loss, ask before starting
    * a handoff that will replace it with the owner's state. Return false to abort.
    */
   confirmDiscardDirtyForHandoff: () => Promise<boolean>;
-  /** Flush Autosave when on; no-op when off. */
-  flushSave: () => Promise<void>;
-  captureSnapshot: () => HandoffSnapshot;
-  /** Synchronously freeze the editor before capturing a snapshot / awaiting lock release. */
-  beginParkFreeze: () => void;
-  /** Release the parked lock after the UI is already read-only. */
-  finishParkRelease: () => Promise<void>;
-  /** After confirmed takeover: replace parked dirty text with last saved (only if still on `documentId`). */
-  discardParkedText: (documentId: string) => Promise<void>;
-  /** After failed/timed-out takeover: try to re-acquire for `documentId` while keeping parked text. */
-  recoverParkedOwnership: (documentId: string) => Promise<void>;
   /**
    * Become owner after a cooperative release. `snapshot` is set only for same-tab
    * unsaved/private transfer; otherwise reread IndexedDB under the new fence.
@@ -109,6 +83,8 @@ function readHandoffSelection(field: HTMLTextAreaElement): { start: number; end:
 
 export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffController {
   const channel = openHandoffChannel(deps.channel);
+  const parked = createParkedHandoff(deps);
+  const owner = createHandoffOwner({ ...deps, channel, parked });
   let disposed = false;
   let pending = false;
   let pendingRequestId = '';
@@ -120,15 +96,6 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
   /** Pending request is paused on Edit here; input stays buffered until steal or cancel. */
   let awaitingEditHere = false;
   let yieldTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Owner-side parked yield awaiting requester confirmation. */
-  let parkedRequestId = '';
-  let parkedDocumentId = '';
-  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Owner-side requests still being answered; the requester can cancel them until they are parked. */
-  const answering = new Set<{ requestId: string; cancelled: boolean }>();
-
-  const ignoresHandoffRequests = (): boolean =>
-    !!testKnob('__typebridgeIgnoreHandoffRequests');
 
   const clearPending = (): void => {
     pending = false;
@@ -149,39 +116,8 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     deps.showEditHere(reason);
   };
 
-  const clearParked = (): void => {
-    parkedRequestId = '';
-    parkedDocumentId = '';
-    clearTimeout(confirmTimer);
-    confirmTimer = undefined;
-  };
-
   const applyBuffer = (items: BufferedInsert[]): void => {
     for (const item of items) replayBufferedInsert(deps.field, item);
-  };
-
-  /**
-   * Let a running save finish instead of refusing the request, so one click is enough (#501).
-   * The caller checks every gate again.
-   */
-  const waitForSave = async (): Promise<void> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      deps.saveSettled().catch(() => undefined),
-      new Promise<void>(resolve => { timer = setTimeout(resolve, HANDOFF_SAVING_WAIT_MS); }),
-    ]);
-    clearTimeout(timer);
-  };
-
-  const confirmParked = (requestId: string, ok: boolean): void => {
-    if (!ok) for (const answer of answering) if (answer.requestId === requestId) answer.cancelled = true;
-    if (!parkedRequestId || parkedRequestId !== requestId) return;
-    const documentId = parkedDocumentId;
-    clearParked();
-    void (async () => {
-      if (ok) await deps.discardParkedText(documentId);
-      else await deps.recoverParkedOwnership(documentId);
-    })();
   };
 
   const finishTakeover = async (
@@ -383,116 +319,14 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     }, HANDOFF_YIELD_TIMEOUT_MS);
   };
 
-  const beginParked = (requestId: string, documentId: string): void => {
-    clearParked();
-    parkedRequestId = requestId;
-    parkedDocumentId = documentId;
-    confirmTimer = setTimeout(() => {
-      if (parkedRequestId !== requestId) return;
-      const documentId = parkedDocumentId;
-      clearParked();
-      void deps.recoverParkedOwnership(documentId);
-    }, HANDOFF_CONFIRM_TIMEOUT_MS);
-  };
-
-  const answerRequest = async (
-    request: YieldRequest,
-    allowPrivateTransfer: boolean,
-    answer: { cancelled: boolean },
-  ): Promise<SameOriginYieldResult> => {
-    const yieldBlock = (): HandoffRefuseReason | '' => ownerYieldBlock({
-      isOwner: deps.isOwner() && deps.getDocumentId() === request.documentId,
-      composing: deps.isComposing(),
-      transitioning: deps.isTransitioning(),
-      saving: deps.isSaving(),
-      saveFailed: deps.saveFailed(),
-      dirty: deps.isDirty(),
-      autosaveOn: deps.autosaveOn(),
-      allowPrivateTransfer,
-    });
-    /** Every gate again after a save that began with Autosave on. */
-    const blockAfterSave = (): HandoffRefuseReason | '' => {
-      if (answer.cancelled) return 'busy';
-      // Autosave went off meanwhile: the last save before going private may not have started yet.
-      return yieldBlock() || (deps.autosaveOn() ? '' : 'saving');
-    };
-    let block = yieldBlock();
-    // With Autosave off the save is the last one before going private; that switch must finish first.
-    if (block === 'saving' && deps.autosaveOn()) {
-      await waitForSave();
-      block = blockAfterSave();
-    }
-    if (block) return { status: 'refused', reason: block };
-
-    if (deps.autosaveOn() && deps.isDirty()) {
-      await deps.flushSave();
-      const afterFlush = blockAfterSave();
-      if (afterFlush) return { status: 'refused', reason: afterFlush };
-      // Typed after that save: another tab gets no snapshot, so handing over would lose it.
-      if (deps.isDirty() && !allowPrivateTransfer) return { status: 'refused', reason: 'saving' };
-    }
-
-    // Freeze before capture/release so mid-yield typing cannot miss the snapshot.
-    deps.beginParkFreeze();
-    const dirty = deps.isDirty();
-    // Snapshots only on the same-origin path — never for BroadcastChannel.
-    const snapshot = allowPrivateTransfer && dirty ? deps.captureSnapshot() : undefined;
-    await deps.finishParkRelease();
-    beginParked(request.requestId, request.documentId);
-    // Cancelled while the lock was being released: take editing back now, not after the timeout.
-    if (answer.cancelled) {
-      confirmParked(request.requestId, false);
-      return { status: 'refused', reason: 'busy' };
-    }
-
-    if (!allowPrivateTransfer) {
-      channel.post({
-        type: 'handoff-released',
-        documentId: request.documentId,
-        toInstanceId: request.fromInstanceId,
-        requestId: request.requestId,
-      });
-    }
-    return { status: 'released', snapshot };
-  };
-
-  const yieldFor = async (
-    request: YieldRequest,
-    allowPrivateTransfer: boolean,
-  ): Promise<SameOriginYieldResult> => {
-    const answer = { requestId: request.requestId, cancelled: false };
-    answering.add(answer);
-    try { return await answerRequest(request, allowPrivateTransfer, answer); } finally { answering.delete(answer); }
-  };
-
   const onChannelMessage = (message: HandoffMessage): void => {
     if (message.type === 'handoff-complete') {
-      if (message.documentId === parkedDocumentId || !message.ok) confirmParked(message.requestId, message.ok);
+      owner.onComplete(message);
       return;
     }
 
     if (message.type === 'handoff-request') {
-      if (message.fromInstanceId === deps.instanceId) return;
-      // Test hook: simulate a suspended owner that never answers (forces Edit here timeout).
-      if (ignoresHandoffRequests()) return;
-      if (!deps.isOwner() || deps.getDocumentId() !== message.documentId) return;
-      // BroadcastChannel is always cross-tab — never allow private transfer.
-      void (async () => {
-        const result = await yieldFor({
-          documentId: message.documentId,
-          fromInstanceId: message.fromInstanceId,
-          requestId: message.requestId,
-        }, false);
-        if (result.status === 'refused') {
-          channel.post({
-            type: 'handoff-refused',
-            documentId: message.documentId,
-            toInstanceId: message.fromInstanceId,
-            requestId: message.requestId,
-            reason: result.reason,
-          });
-        }
-      })();
+      owner.onRequest(message);
       return;
     }
 
@@ -585,13 +419,9 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
   const stopListening = channel.listen(onChannelMessage);
 
   const hooks: FocusHandoffHooks = {
-    // When the ignore hook is set, hide from same-origin discovery so the requester
-    // falls through to BroadcastChannel and the yield timeout (suspended-owner e2e).
-    __typebridgeOwnsDocument: (documentId: string) =>
-      !ignoresHandoffRequests() && deps.isOwner() && deps.getDocumentId() === documentId,
-    // Direct frame call ⇒ same-tab ⇒ private transfer allowed.
-    __typebridgeYieldForHandoff: request => yieldFor(request, true),
-    __typebridgeHandoffComplete: confirmParked,
+    __typebridgeOwnsDocument: owner.ownsDocument,
+    __typebridgeYieldForHandoff: owner.yieldToWindow,
+    __typebridgeHandoffComplete: owner.complete,
   };
   const removeHooks = exposeHandoffHooks(hooks);
 
@@ -622,16 +452,12 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       }
       // Owner: abandon park without discard/recover — caller is navigating away;
       // dirty handling belongs to the document switch/delete path.
-      clearParked();
+      parked.forget();
     },
     dispose: () => {
       disposed = true;
       clearPending();
-      if (parkedRequestId) {
-        const documentId = parkedDocumentId;
-        clearParked();
-        void deps.recoverParkedOwnership(documentId);
-      }
+      parked.recover();
       deps.field.removeEventListener('pointerdown', onPointerDown);
       deps.field.removeEventListener('click', onClick);
       deps.field.removeEventListener('keydown', onKeyDown);

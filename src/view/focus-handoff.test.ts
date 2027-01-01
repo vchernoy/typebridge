@@ -490,3 +490,62 @@ describe('a request that reaches the owner while it is saving (#501)', () => {
     controller.dispose();
   });
 });
+
+describe('a yield that is still parked when this window goes on', () => {
+  const DOC = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
+
+  async function parkedOwner() {
+    vi.useFakeTimers();
+    const discardParkedText = vi.fn(async () => undefined);
+    const recoverParkedOwnership = vi.fn(async () => undefined);
+    const closed = vi.fn();
+    const controller = installFocusHandoff({
+      field: makeField(),
+      windowId: 'alpha',
+      instanceId: 'owner-1',
+      channel: { postMessage: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined, close: closed } as unknown as BroadcastChannel,
+      getDocumentId: () => DOC,
+      isViewMode: () => false,
+      isOwner: () => true,
+      editBlock: () => '',
+      isComposing: () => false,
+      isTransitioning: () => false,
+      isSaving: () => false,
+      saveSettled: async () => undefined,
+      saveFailed: () => false,
+      isDirty: () => true,
+      autosaveOn: () => false,
+      confirmDiscardDirtyForHandoff: async () => true,
+      flushSave: async () => undefined,
+      captureSnapshot: () => ({ text: 'x', title: 'y', dirty: true, private: false, revision: 1 }),
+      beginParkFreeze: () => undefined,
+      finishParkRelease: async () => undefined,
+      discardParkedText,
+      recoverParkedOwnership,
+      takeOver: async () => false,
+      announce: () => undefined,
+      showEditHere: () => undefined,
+    });
+    await controller.hooks.__typebridgeYieldForHandoff!({ documentId: DOC, fromInstanceId: 'reader-1', requestId: 'req-1' });
+    return { controller, discardParkedText, recoverParkedOwnership, closed };
+  }
+
+  it('is left to the document switch that cancels it', async () => {
+    const { controller, discardParkedText, recoverParkedOwnership } = await parkedOwner();
+    controller.cancel();
+    controller.hooks.__typebridgeHandoffComplete!('req-1', true);
+    await vi.runAllTimersAsync();
+    expect(discardParkedText).not.toHaveBeenCalled();
+    expect(recoverParkedOwnership).not.toHaveBeenCalled();
+  });
+
+  it('is taken back on dispose, which also leaves nothing behind on the page', async () => {
+    const { controller, recoverParkedOwnership, closed } = await parkedOwner();
+    expect(Object.keys(window)).toContain('__typebridgeYieldForHandoff');
+    controller.dispose();
+    expect(recoverParkedOwnership).toHaveBeenCalledExactlyOnceWith(DOC);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(Object.keys(window).filter(name => name.startsWith('__typebridge'))).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
