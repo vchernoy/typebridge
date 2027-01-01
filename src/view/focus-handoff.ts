@@ -9,8 +9,6 @@
  */
 import {
   HANDOFF_YIELD_TIMEOUT_MS,
-  bufferInsertFromBeforeInput,
-  bufferInsertFromKeyboard,
   handoffRefuseGuidance,
   replayBufferedInsert,
   type BufferedInsert,
@@ -21,8 +19,11 @@ import {
 } from './handoff';
 import { openHandoffChannel } from './handoff-channel';
 import { exposeHandoffHooks, notifyPeersComplete, requestSameOriginYield } from './handoff-frames';
+import { listenForHandoffInput } from './handoff-input';
 import { createHandoffOwner, type HandoffOwnerHooks } from './handoff-owner';
 import { createParkedHandoff, type ParkedHandoffHooks } from './handoff-parked';
+import { createPendingHandoff } from './handoff-pending';
+import { createHandoffSelection } from './handoff-selection';
 import type { EditBlock } from './ownership';
 import type { WindowId } from './window-id';
 
@@ -65,54 +66,22 @@ export type FocusHandoffController = {
   cancel: () => void;
 };
 
-/**
- * Carry both selection endpoints so the first buffered insert/delete can replace
- * a pre-handoff range. A collapsed 0–0 caret is preserved (Home / click at start);
- * do not rewrite it to the end — that stole intentional start carets.
- */
-function readHandoffSelection(field: HTMLTextAreaElement): { start: number; end: number } {
-  const start = field.selectionStart;
-  const end = field.selectionEnd;
-  if (typeof start !== 'number') {
-    const len = field.value.length;
-    return { start: len, end: len };
-  }
-  const endVal = typeof end === 'number' ? end : start;
-  return { start, end: endVal };
-}
-
 export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffController {
   const channel = openHandoffChannel(deps.channel);
+  const pending = createPendingHandoff();
+  const selection = createHandoffSelection(deps.field);
   const parked = createParkedHandoff(deps);
   const owner = createHandoffOwner({ ...deps, channel, parked });
   let disposed = false;
-  let pending = false;
-  let pendingRequestId = '';
-  let pendingDocumentId = '';
-  let pendingSelection = { start: 0, end: 0 };
-  /** Text the selection offsets were measured against (reader view before install). */
-  let pendingReaderText = '';
-  let buffer: BufferedInsert[] = [];
-  /** Pending request is paused on Edit here; input stays buffered until steal or cancel. */
-  let awaitingEditHere = false;
-  let yieldTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const clearPending = (): void => {
-    pending = false;
-    pendingRequestId = '';
-    pendingDocumentId = '';
-    pendingReaderText = '';
-    buffer = [];
-    awaitingEditHere = false;
-    clearTimeout(yieldTimer);
-    yieldTimer = undefined;
+  const clearPending = (): ReturnType<typeof pending.end> => {
+    selection.forget();
+    return pending.end();
   };
 
   const offerEditHere = (reason: HandoffRefuseReason): void => {
     // Keep pending + buffer so keys typed during the wait stay blocked and replayable.
-    clearTimeout(yieldTimer);
-    yieldTimer = undefined;
-    awaitingEditHere = true;
+    pending.pause();
     deps.showEditHere(reason);
   };
 
@@ -128,25 +97,8 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     notifySameOrigin: boolean,
   ): Promise<void> => {
     await new Promise<void>(resolve => { requestAnimationFrame(() => resolve()); });
-    if (!pending || pendingRequestId !== requestId) return;
-    // Refresh from the live field, but don't let a transient read-only 0–0 wipe a
-    // real selection captured when the request started (or updated on click).
-    {
-      const liveStart = deps.field.selectionStart;
-      const liveEnd = deps.field.selectionEnd;
-      if (typeof liveStart === 'number') {
-        const liveEndVal = typeof liveEnd === 'number' ? liveEnd : liveStart;
-        const wipedToEmpty = deps.field.readOnly
-          && liveStart === 0
-          && liveEndVal === 0
-          && deps.field.value.length > 0
-          && (pendingSelection.start !== pendingSelection.end || pendingSelection.start !== 0);
-        if (!wipedToEmpty) {
-          pendingSelection = readHandoffSelection(deps.field);
-          pendingReaderText = deps.field.value;
-        }
-      }
-    }
+    if (!pending.isCurrent(requestId)) return;
+    selection.refresh();
     if (deps.getDocumentId() !== documentId) {
       clearPending();
       if (notifySameOrigin) notifyPeersComplete(requestId, false);
@@ -158,21 +110,19 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       });
       return;
     }
-    const selection = pendingSelection;
-    const fromText = pendingReaderText;
-    // Keep pending=true so keystrokes during acquire/reread stay buffered.
-    clearTimeout(yieldTimer);
-    yieldTimer = undefined;
+    const { start, end, fromText } = selection.current();
+    // Stays pending so keystrokes during acquire/reread stay buffered.
+    pending.stopWaiting();
 
     const ok = await deps.takeOver({
       documentId,
       snapshot,
-      selectionStart: selection.start,
-      selectionEnd: selection.end,
+      selectionStart: start,
+      selectionEnd: end,
       fromText,
       steal,
     });
-    if (!pending || pendingRequestId !== requestId) {
+    if (!pending.isCurrent(requestId)) {
       if (notifySameOrigin) notifyPeersComplete(requestId, false);
       channel.post({
         type: 'handoff-complete',
@@ -183,8 +133,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       return;
     }
     const stillSameDoc = deps.getDocumentId() === documentId;
-    const inserts = buffer.slice();
-    clearPending();
+    const { held } = clearPending();
     const succeeded = ok && stillSameDoc;
     if (notifySameOrigin) notifyPeersComplete(requestId, succeeded);
     channel.post({
@@ -194,7 +143,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       ok: succeeded,
     });
     if (succeeded) {
-      applyBuffer(inserts);
+      applyBuffer(held);
       deps.hideEditHere?.();
       deps.announce('You can edit this document in this window now.');
     }
@@ -206,15 +155,11 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
   } = {}): Promise<void> => {
     if (disposed || deps.isViewMode()) return;
     // Edit here continues the same pending request (buffer + selection intact).
-    if (pending) {
-      if (
-        options.steal
-        && awaitingEditHere
-        && pendingDocumentId === deps.getDocumentId()
-      ) {
-        awaitingEditHere = false;
+    if (pending.active()) {
+      if (options.steal && pending.resume(deps.getDocumentId())) {
         deps.hideEditHere?.();
-        await finishTakeover(undefined, true, pendingRequestId, pendingDocumentId, false);
+        const { requestId, documentId } = pending.target();
+        await finishTakeover(undefined, true, requestId, documentId, false);
       }
       return;
     }
@@ -231,19 +176,14 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     }
 
     const documentId = deps.getDocumentId();
-    pending = true;
-    awaitingEditHere = false;
-    pendingDocumentId = documentId;
-    pendingSelection = readHandoffSelection(deps.field);
-    pendingReaderText = deps.field.value;
-    pendingRequestId = crypto.randomUUID();
-    buffer = options.initialBuffer ? options.initialBuffer.slice() : [];
+    selection.note();
+    const requestId = pending.begin(documentId, options.initialBuffer);
     deps.hideEditHere?.();
 
     const request = {
       documentId,
       fromInstanceId: deps.instanceId,
-      requestId: pendingRequestId,
+      requestId,
     };
 
     if (options.steal) {
@@ -278,7 +218,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
         }, HANDOFF_YIELD_TIMEOUT_MS);
       }),
     ]);
-    if (!pending || pendingRequestId !== request.requestId) return;
+    if (!pending.isCurrent(requestId)) return;
     if (deps.getDocumentId() !== documentId) {
       clearPending();
       return;
@@ -291,10 +231,9 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       if (local.reason === 'cross-tab-private' || local.reason === 'private') {
         offerEditHere(local.reason);
       } else {
-        const dropped = buffer.length > 0;
-        clearPending();
+        const { held } = clearPending();
         deps.announce(handoffRefuseGuidance(local.reason));
-        if (dropped) deps.announce('Your typing was not applied.');
+        if (held.length > 0) deps.announce('Your typing was not applied.');
       }
       return;
     }
@@ -305,18 +244,17 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       documentId,
       fromWindowId: deps.windowId ?? '',
       fromInstanceId: deps.instanceId,
-      requestId: pendingRequestId,
+      requestId,
     });
 
-    yieldTimer = setTimeout(() => {
-      if (!pending || pendingRequestId !== request.requestId) return;
+    pending.waitForAnswer(() => {
       if (deps.getDocumentId() !== documentId) {
         clearPending();
         return;
       }
       // Never auto-steal — ask the user; unsaved text in an old/suspended tab must not vanish silently.
       offerEditHere('unresponsive');
-    }, HANDOFF_YIELD_TIMEOUT_MS);
+    });
   };
 
   const onChannelMessage = (message: HandoffMessage): void => {
@@ -330,11 +268,10 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       return;
     }
 
-    if (!pending) return;
-    if (message.requestId !== pendingRequestId) return;
-    if (message.documentId !== pendingDocumentId) return;
+    const { documentId } = pending.target();
+    if (!pending.isCurrent(message.requestId) || message.documentId !== documentId) return;
     if (message.type === 'handoff-released' && message.toInstanceId === deps.instanceId) {
-      void finishTakeover(undefined, false, message.requestId, pendingDocumentId, false);
+      void finishTakeover(undefined, false, message.requestId, documentId, false);
       return;
     }
     if (message.type === 'handoff-refused' && message.toInstanceId === deps.instanceId) {
@@ -345,10 +282,9 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       ) {
         offerEditHere(message.reason);
       } else {
-        const dropped = buffer.length > 0;
-        clearPending();
+        const { held } = clearPending();
         deps.announce(handoffRefuseGuidance(message.reason));
-        if (dropped) deps.announce('Your typing was not applied.');
+        if (held.length > 0) deps.announce('Your typing was not applied.');
       }
     }
   };
@@ -359,63 +295,13 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     return block === 'busy' || block === 'lost' || block === 'error';
   };
 
-  const onPointerDown = (): void => {
-    if (!mayStartFromField()) return;
-    void startRequest();
-  };
-
-  const onClick = (): void => {
-    if (!pending) return;
-    pendingSelection = readHandoffSelection(deps.field);
-    pendingReaderText = deps.field.value;
-  };
-
-  const onKeyDown = (event: KeyboardEvent): void => {
-    // Tab must move focus out of a read-only editor — never start handoff or buffer it.
-    if (event.key === 'Tab') return;
-    const insert = bufferInsertFromKeyboard(event);
-    if (!insert) return;
-    if (pending) {
-      event.preventDefault();
-      buffer.push(insert);
-      return;
-    }
-    // Keyboard path: first key in a focused read-only field starts handoff (not plain focus).
-    if (!mayStartFromField()) return;
-    event.preventDefault();
-    void startRequest({ initialBuffer: [insert] });
-  };
-
-  const onBeforeInput = (event: InputEvent): void => {
-    const insert = bufferInsertFromBeforeInput(event);
-    if (pending) {
-      event.preventDefault();
-      if (insert) buffer.push(insert);
-      return;
-    }
-    if (!insert || !mayStartFromField()) return;
-    event.preventDefault();
-    void startRequest({ initialBuffer: [insert] });
-  };
-
-  const onPaste = (event: ClipboardEvent): void => {
-    const text = event.clipboardData?.getData('text/plain');
-    if (!text) return;
-    if (pending) {
-      event.preventDefault();
-      buffer.push({ kind: 'paste', text });
-      return;
-    }
-    if (!mayStartFromField()) return;
-    event.preventDefault();
-    void startRequest({ initialBuffer: [{ kind: 'paste', text }] });
-  };
-
-  deps.field.addEventListener('pointerdown', onPointerDown);
-  deps.field.addEventListener('click', onClick);
-  deps.field.addEventListener('keydown', onKeyDown);
-  deps.field.addEventListener('beforeinput', onBeforeInput);
-  deps.field.addEventListener('paste', onPaste);
+  const stopInput = listenForHandoffInput(deps.field, {
+    pending: pending.active,
+    mayStart: mayStartFromField,
+    start: initialBuffer => { void startRequest({ initialBuffer }); },
+    hold: pending.hold,
+    noteSelection: selection.note,
+  });
   const stopListening = channel.listen(onChannelMessage);
 
   const hooks: FocusHandoffHooks = {
@@ -427,17 +313,14 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
 
   return {
     hooks,
-    pending: () => pending,
+    pending: pending.active,
     requestHandoff: (options) => { void startRequest(options); },
     cancel: () => {
       // Requester: abort in-flight takeover and tell a parked peer to recover.
-      if (pending) {
-        const requestId = pendingRequestId;
-        const documentId = pendingDocumentId;
-        const droppedTyping = buffer.length > 0 || awaitingEditHere;
-        clearPending();
+      if (pending.active()) {
+        const { requestId, documentId, held, paused } = clearPending();
         deps.hideEditHere?.();
-        if (droppedTyping) deps.announce('Your typing was not applied.');
+        if (held.length > 0 || paused) deps.announce('Your typing was not applied.');
         if (requestId && documentId) {
           notifyPeersComplete(requestId, false);
           channel.post({
@@ -458,11 +341,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       disposed = true;
       clearPending();
       parked.recover();
-      deps.field.removeEventListener('pointerdown', onPointerDown);
-      deps.field.removeEventListener('click', onClick);
-      deps.field.removeEventListener('keydown', onKeyDown);
-      deps.field.removeEventListener('beforeinput', onBeforeInput);
-      deps.field.removeEventListener('paste', onPaste);
+      stopInput();
       stopListening();
       channel.close();
       removeHooks();
