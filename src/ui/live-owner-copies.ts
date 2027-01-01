@@ -1,7 +1,7 @@
 /**
  * Live Share owner controls: the listed working copies, the selected one with what is last known
- * about it, and the only copyable link. No DOM, no requests. The link is a secret: only `link()`
- * returns it, nothing here stores or shows it, and whatever makes it out of date drops it.
+ * about it, and the only copyable link. No DOM, no requests. The link is a secret: it is kept only
+ * in memory, only `link()` returns it, and whatever makes it out of date drops it.
  */
 import type { OwnedLiveCopy, OwnedLiveCopyPage } from '../account/live-share-discovery';
 import { parseLiveIdentity, sameLiveIdentity, type LiveIdentity } from '../account/live-share-protocol';
