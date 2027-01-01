@@ -4,23 +4,24 @@
  * are in editor/share-link.ts; links open on the reading page (read.html).
  */
 import type { ShortLinkAccountApi } from '../view/embed-api';
-import { shareLinkLength } from '../editor/share-link';
 import { askConfirmChoice } from './confirm-dialog';
-import { shortLinksAvailable } from '../editor/short-link';
+import { shortLinksAvailable, type OpenedShortLink } from '../editor/short-link';
 import { makeShareLink, shareContent, TOO_LARGE_TEXT, type ShareSurface } from './share-content';
+import { createShareEmbed } from './share-embed';
+import { createShareFullLink } from './share-full-link';
+import { createOpenedLink } from './share-opened-link';
 import { createShareParameters } from './share-parameters';
 import { createSharePreview } from './share-preview';
 import { createShareReaderOptions } from './share-reader-options';
 import { createShortLinkSection, SHORT_LINK_PRIVACY_TEXT } from './short-link-section';
 
+export { openedShortExpiry } from './share-opened-link';
 export { shareValuesSummary } from './share-parameters';
 export { sharePreview } from './share-preview';
 
 // Where the document is kept, whether opening it needs the internet and who can read it (#568). Keep this
 // and SHORT_LINK_PRIVACY_TEXT short: Copy link stays on a phone screen without scrolling (#351).
 export const SHARE_PRIVACY_TEXT = 'Anyone with the link can read this document. It is stored in the link; nothing is uploaded. Opening usually needs the internet. The link stays in browser history and where you paste it.';
-const LONG_LINK_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; if it does not open for the reader, export the document as a file instead.';
-const LONG_LINK_SHORT_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; choose Short link above for a link of about 60 characters, or export the document as a file.';
 
 export type ShareDialogDeps = {
   /** Title (or the Untitled default) and text currently shown, like Export. */
@@ -42,44 +43,8 @@ export type ShareDialogDeps = {
   editLocked?: boolean;
   explainMissingInputs?: boolean;
   /** The short link this page was opened from (reading page): offered first, as it is. */
-  openedShort?: { url: string; expiresAt: number | null };
+  openedShort?: Pick<OpenedShortLink, 'url' | 'expiresAt'>;
 };
-
-/** "Never expires", or the date and time it stops working, in the reader's own format. */
-export function openedShortExpiry(expiresAt: number | null, locale?: string): string {
-  if (expiresAt === null) return 'Never expires.';
-  return `Expires ${new Date(expiresAt).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })}.`;
-}
-
-/**
- * A Share… button for the device's own share sheet (Messages, mail, messengers), only on touch
- * devices: desktop browsers often lack the sheet or refuse it, and Copy link already covers them.
- * Cancelling the sheet is not an error; any other refusal copies the link instead.
- */
-function systemShareButton(id: string, url: () => string, title: string, status: HTMLElement): HTMLButtonElement | undefined {
-  if (typeof navigator.share !== 'function' || !matchMedia('(pointer: coarse)').matches) return undefined;
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.id = id;
-  button.textContent = 'Share…';
-  button.addEventListener('click', async () => {
-    const target = url();
-    if (!target) return;
-    status.textContent = '';
-    try {
-      await navigator.share({ title, url: target });
-    } catch (error) {
-      if ((error as { name?: string } | null)?.name === 'AbortError') return;
-      try {
-        await navigator.clipboard.writeText(target);
-        status.textContent = 'Link copied.';
-      } catch {
-        status.textContent = 'Sharing is unavailable here. Use Copy link.';
-      }
-    }
-  });
-  return button;
-}
 
 export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const surface = deps.surface();
@@ -105,74 +70,13 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     ...shared, view: () => options.chosen().view, heading: () => options.chosen().heading, values: parameters.values,
   });
 
-  const linkLabel = document.createElement('label');
-  linkLabel.htmlFor = 'share-url';
-  linkLabel.textContent = 'Link';
-  // With short links available, the label names the full link for screen readers; the visible
-  // choice above says which link this is.
-  const link = document.createElement('input');
-  link.type = 'text';
-  link.id = 'share-url';
-  link.readOnly = true;
-  link.spellcheck = false;
-  link.value = first;
-  link.addEventListener('focus', () => { link.select(); });
-
-  const copy = document.createElement('button');
-  copy.type = 'button';
-  copy.id = 'share-copy';
-  copy.textContent = 'Copy link';
-
-  // Embedding is secondary to the link, so it stays collapsed like the preview.
-  const embedDisclosure = document.createElement('details');
-  embedDisclosure.className = 'share-embed-disclosure';
-  const embedSummary = document.createElement('summary');
-  embedSummary.id = 'share-embed-toggle';
-  embedSummary.textContent = 'Embed on another website';
-  const embedLabel = document.createElement('label');
-  embedLabel.htmlFor = 'share-embed-code';
-  embedLabel.className = 'visually-hidden';
-  embedLabel.textContent = 'Embed code';
-  const embedHint = document.createElement('p');
-  embedHint.className = 'share-embed-hint';
-  embedHint.textContent = 'Paste this HTML into a page that allows iframes. The document travels in the code, like the link.';
-  const embedCode = document.createElement('textarea');
-  embedCode.id = 'share-embed-code';
-  embedCode.readOnly = true;
-  embedCode.rows = 3;
-  embedCode.spellcheck = false;
-  embedCode.addEventListener('focus', () => embedCode.select());
-  const copyEmbed = document.createElement('button');
-  copyEmbed.type = 'button';
-  copyEmbed.id = 'share-copy-embed';
-  copyEmbed.textContent = 'Copy embed code';
-  const makeEmbed = (url: string): string => {
-    const target = new URL(url);
-    target.pathname = '/embed.html';
-    // Attribute-escape the entire URL before putting it in generated HTML.
-    const safeUrl = target.toString().replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-    return '<iframe src="' + safeUrl + '" width="100%" height="450" style="border:0" loading="lazy" referrerpolicy="no-referrer" title="Interactive document"></iframe>';
-  };
-  const updateEmbed = (): void => {
-    embedCode.value = link.value ? makeEmbed(link.value) : '';
-    copyEmbed.disabled = !embedCode.value;
-  };
-  updateEmbed();
-
-  const status = document.createElement('p');
-  status.className = 'share-status';
-  status.setAttribute('aria-live', 'polite');
-  const lengthNote = (): string => (shareLinkLength(link.value) === 'long' ? (shortLinksAvailable() ? LONG_LINK_SHORT_TEXT : LONG_LINK_TEXT) : '');
-  status.textContent = lengthNote();
-
-  // Regenerating is async: only the latest request may write the link, and Copy link waits for
-  // it, so a copied link always matches the checkbox (#247 review).
-  // The field is emptied meanwhile, so no stale link can be copied by hand either.
-  // Short links (#425) appear only when the API is configured; any option change voids a made link.
+  const embed = createShareEmbed();
+  const full = createShareFullLink({ first, make, title, onChange: embed.show });
+  // Short links (#425) appear only when the API is configured.
   let closeSheet = new AbortController();
   let signIn: (() => Promise<() => void>) | undefined;
   const short = shortLinksAvailable() ? createShortLinkSection({
-    longUrl: () => link.value,
+    longUrl: full.url,
     base: deps.base,
     account: deps.shortLinkAccount,
     title: () => deps.surface().title,
@@ -188,122 +92,20 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
       closeSheet.abort();
     },
   }) : undefined;
-  let generation = 0;
-  const regenerate = (): void => {
+  // Any change makes another full link and voids a short link made with the choices before it.
+  const remake = (): void => {
     short?.invalidate();
     options.apply();
-    const current = ++generation;
-    copy.disabled = true;
-    link.value = '';
-    updateEmbed();
-    link.placeholder = 'Updating link…';
-    void make().then(url => {
-      if (current !== generation) return;
-      if (!url) {
-        link.placeholder = '';
-        status.textContent = TOO_LARGE_TEXT;
-        return;
-      }
-      link.value = url;
-      updateEmbed();
-      copy.disabled = false;
-      status.textContent = lengthNote();
-    });
+    full.remake();
   };
-  parameters.onChange(() => { regenerate(); void preview.update(); });
+  parameters.onChange(() => { remake(); void preview.update(); });
   options.onChange({
-    edit: regenerate,
-    heading: () => { preview.showTitle(); regenerate(); },
-    view: () => { regenerate(); void preview.update(); },
-  });
-  copy.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(link.value);
-      status.textContent = 'Link copied.';
-    } catch {
-      link.focus();
-      link.select();
-      status.textContent = 'Copy unavailable. The link is selected; use your device’s copy command.';
-    }
+    edit: remake,
+    heading: () => { preview.showTitle(); remake(); },
+    view: () => { remake(); void preview.update(); },
   });
 
-  // Embed copying reports next to its own button: the link status sits in the full-link panel,
-  // which is hidden while Short link is chosen (#482 review).
-  const embedStatus = document.createElement('p');
-  embedStatus.className = 'share-embed-status';
-  embedStatus.setAttribute('aria-live', 'polite');
-  copyEmbed.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(embedCode.value);
-      embedStatus.textContent = 'Embed code copied.';
-    } catch {
-      embedCode.focus();
-      embedCode.select();
-      embedStatus.textContent = 'Copy unavailable. The embed code is selected; use your device’s copy command.';
-    }
-  });
-
-  const row = document.createElement('div');
-  row.className = 'share-link-row';
-  row.append(link, copy);
-  const systemFull = systemShareButton('share-system', () => (copy.disabled ? '' : link.value), title, status);
-  if (systemFull) row.append(systemFull);
-  const fullPanel = document.createElement('div');
-  fullPanel.className = 'share-full-panel';
-  fullPanel.append(row, status);
-  embedDisclosure.append(embedSummary, embedHint, embedLabel, embedCode, copyEmbed, embedStatus);
-
-  // Opened from a short link: that same link comes first, as it is. It keeps the document, options
-  // and expiry it was made with, so nothing is asked; a new link (below) is for anything else.
-  if (deps.openedShort) {
-    const opened = deps.openedShort;
-    const block = document.createElement('section');
-    block.className = 'share-opened';
-    block.setAttribute('aria-labelledby', 'share-opened-heading');
-    const heading = document.createElement('p');
-    heading.id = 'share-opened-heading';
-    heading.className = 'share-opened-heading';
-    heading.textContent = 'The short link you opened';
-    const note = document.createElement('p');
-    note.className = 'share-opened-note';
-    note.textContent = `${openedShortExpiry(opened.expiresAt)} It shows the document as it was shared, without your changes to parameters.`;
-    const field = document.createElement('input');
-    field.type = 'text';
-    field.id = 'share-opened-url';
-    field.readOnly = true;
-    field.spellcheck = false;
-    field.value = opened.url;
-    field.setAttribute('aria-labelledby', 'share-opened-heading');
-    field.addEventListener('focus', () => { field.select(); });
-    const openedStatus = document.createElement('p');
-    openedStatus.className = 'share-status';
-    openedStatus.setAttribute('aria-live', 'polite');
-    const copyOpened = document.createElement('button');
-    copyOpened.type = 'button';
-    copyOpened.id = 'share-opened-copy';
-    copyOpened.textContent = 'Copy link';
-    copyOpened.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(opened.url);
-        openedStatus.textContent = 'Link copied.';
-      } catch {
-        field.focus();
-        field.select();
-        openedStatus.textContent = 'Copy unavailable. The link is selected; use your device’s copy command.';
-      }
-    });
-    const openedRow = document.createElement('div');
-    openedRow.className = 'share-link-row';
-    openedRow.append(field, copyOpened);
-    const systemOpened = systemShareButton('share-opened-system', () => opened.url, title, openedStatus);
-    if (systemOpened) openedRow.append(systemOpened);
-    const newHeading = document.createElement('p');
-    newHeading.className = 'share-opened-heading';
-    newHeading.textContent = 'Or make a new link';
-    block.append(heading, note, openedRow, openedStatus);
-    content.append(block, newHeading);
-  }
-
+  if (deps.openedShort) content.append(...createOpenedLink(deps.openedShort, title));
   // What the link contains comes first: parameters and reader options change it (#481).
   content.append(...parameters.elements, options.element);
 
@@ -331,26 +133,26 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
       kind.append(wrapper);
       return input;
     };
-    const full = choice('share-kind-full', 'Full link', true);
+    const fullChoice = choice('share-kind-full', 'Full link', true);
     const shortChoice = choice('share-short-toggle', 'Short link', false);
-    linkLabel.className = 'visually-hidden';
-    linkLabel.textContent = 'Full link address';
+    full.label.className = 'visually-hidden';
+    full.label.textContent = 'Full link address';
     let activated = false;
     const show = (): void => {
       const isShort = shortChoice.checked;
       privacy.textContent = isShort ? SHORT_LINK_PRIVACY_TEXT : SHARE_PRIVACY_TEXT;
-      fullPanel.hidden = isShort;
+      full.panel.hidden = isShort;
       short.element.hidden = !isShort;
       if (isShort && !activated) { activated = true; short.activate(); }
     };
-    full.addEventListener('change', show);
+    fullChoice.addEventListener('change', show);
     shortChoice.addEventListener('change', show);
-    content.append(kind, privacy, linkLabel, fullPanel, short.element);
+    content.append(kind, privacy, full.label, full.panel, short.element);
     show();
   } else {
-    content.append(privacy, linkLabel, fullPanel);
+    content.append(privacy, full.label, full.panel);
   }
-  content.append(embedDisclosure, preview.element);
+  content.append(embed.element, preview.element);
   try {
     let onOpen: (() => void) | undefined;
     do {
@@ -365,7 +167,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
       closeSheet = new AbortController();
     } while (!deps.current || deps.current());
   } finally {
-    ++generation;
+    full.cancel();
     // An upload still in flight finishes for a dialog nobody can reach: treat it as stale, so it is
     // kept in the made-links list or deleted outright (#431 review).
     short?.invalidate();
