@@ -87,9 +87,9 @@ export type WindowArrangement = {
   /** A document was erased: no window shows it any more. Returns the windows that did. */
   forgetDocument: (documentId: string) => string[];
   /**
-   * The state to save, with the document ids `documentOf` reports now. While Focus maximizes a
-   * window, this is the pre-Focus geometry, so reload can restore the prior free/stacked
-   * arrangement (and which window was focused).
+   * Updates the windows' document ids to those `documentOf` reports now, and returns the state to
+   * save. While Focus maximizes a window, this is the pre-Focus geometry, so reload can restore
+   * the prior free/stacked arrangement (and which window was focused).
    */
   record: (documentOf: (win: HostWindowLayout) => string | undefined) => HostLayoutState;
 };
