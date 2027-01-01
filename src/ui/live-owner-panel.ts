@@ -121,11 +121,11 @@ export function createLiveOwnerPanel(deps: LiveOwnerPanelDeps): LiveOwnerPanel {
       notice.textContent = listingNotice(page);
     },
     show: view => {
-      for (const name of CONTROLS) buttons[name].disabled = view.blocked || !view.offered[name];
-      role.disabled = copySelect.disabled = view.blocked;
       buttons.keepLatest.hidden = view.keepLatestHidden;
       buttons.continueCopy.hidden = view.continueCopyHidden;
       buttons.firstPage.hidden = buttons.nextPage.hidden = copyLabel.hidden = notice.hidden = view.listingHidden;
+      for (const name of CONTROLS) buttons[name].disabled = view.blocked || !view.offered[name];
+      role.disabled = copySelect.disabled = view.blocked;
       buttons.copy.textContent = view.copyLinkLabel;
       windows.hidden = view.windowsHidden;
       windowsHeading.textContent = view.windowsHeading;
