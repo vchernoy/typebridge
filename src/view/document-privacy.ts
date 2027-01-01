@@ -10,28 +10,8 @@ import type { EditorState } from './editor-state';
 import type { PrivacyControl } from './privacy-control';
 import type { PrivacyTransition } from './privacy-transition';
 import type { SavedCopyDeletion } from './saved-copy-deletion';
-import type { LastBeforePrivacyOptions, SaveResult } from './saver';
+import type { LastSaveHooks, SaveResult } from './saver';
 import type { Workspace } from './workspace';
-
-/** What a last save before privacy needs from the page. */
-export type LastSaveHooks = {
-  /**
-   * One last full save of a frozen pre-privacy snapshot. Pass the content revision from the
-   * freeze moment, not after awaits. `markPrivate` true for the per-document toggle; false for
-   * the global private session (#257 follow-up).
-   */
-  persistLastBeforePrivate: (
-    frozen: StoredDraft,
-    frozenContentRevision: number,
-    options?: LastBeforePrivacyOptions,
-  ) => Promise<SaveResult>;
-  saver: {
-    cancel: () => void;
-    inFlight: () => Promise<SaveResult> | undefined;
-    drainChanges: () => Promise<void>;
-  };
-  abandonChangeRun: () => void;
-};
 
 export type DocumentPrivacyHooks = LastSaveHooks & {
   workspace: Pick<Workspace, 'dirty' | 'setDirty' | 'contentRevision'>;

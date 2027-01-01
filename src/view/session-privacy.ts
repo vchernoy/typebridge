@@ -6,11 +6,10 @@
 import { PRIVATE_SWITCH_SAVE_FAILED } from '../editor/privacy';
 import { AUTOSAVE_OFF } from '../editor/status';
 import type { StatusLine } from '../ui/status-line';
-import type { LastSaveHooks } from './document-privacy';
 import type { EditorState } from './editor-state';
 import type { PrivacyControl } from './privacy-control';
 import type { PrivacyTransition } from './privacy-transition';
-import type { SaveResult } from './saver';
+import type { LastSaveHooks, SaveResult } from './saver';
 import type { Workspace } from './workspace';
 import type { WritableSnapshot } from './writable-snapshot';
 

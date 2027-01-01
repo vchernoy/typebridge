@@ -69,6 +69,26 @@ export type LastBeforePrivacyOptions = {
   markPrivate: boolean;
 };
 
+/** What a last save before privacy needs from the page. */
+export type LastSaveHooks = {
+  /**
+   * One last full save of a frozen pre-privacy snapshot. Pass the content revision from the
+   * freeze moment, not after awaits. `markPrivate` true for the per-document toggle; false for
+   * the global private session (#257 follow-up).
+   */
+  persistLastBeforePrivate: (
+    frozen: StoredDraft,
+    frozenContentRevision: number,
+    options?: LastBeforePrivacyOptions,
+  ) => Promise<SaveResult>;
+  saver: {
+    cancel: () => void;
+    inFlight: () => Promise<SaveResult> | undefined;
+    drainChanges: () => Promise<void>;
+  };
+  abandonChangeRun: () => void;
+};
+
 export function createSaver(state: EditorState, status: StatusLine, deps: SaverDeps) {
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let saving: Promise<SaveResult> | undefined;

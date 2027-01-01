@@ -44,6 +44,7 @@ function setup() {
 it.each([
   ['another document is shown', (state: ReturnType<typeof setup>['state']) => { state.active = { ...state.active, id: 'other' }; }],
   ['the window lost editing', (state: ReturnType<typeof setup>['state']) => { state.editBlock = 'other-window' as never; }],
+  ['editing was lost and taken again', (state: ReturnType<typeof setup>['state']) => { state.ownership = { ...state.ownership! }; }],
   ['a document switch started', (state: ReturnType<typeof setup>['state']) => { state.transitioning = true; }],
 ])('deletes nothing when, while the question was open, %s', async (_name, change) => {
   const { state, said, deps, offerDeleteSavedCopy } = setup();

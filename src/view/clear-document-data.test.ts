@@ -3,6 +3,7 @@ import { askConfirmChoice } from '../ui/confirm-dialog';
 import { createClearDocumentData } from './clear-document-data';
 import { createEditorState } from './editor-state';
 import type { PrivacyControl } from './privacy-control';
+import type { SaveResult } from './saver';
 
 vi.mock('../ui/confirm-dialog', () => ({ askConfirmChoice: vi.fn() }));
 
@@ -11,7 +12,7 @@ beforeEach(() => {
   vi.mocked(askConfirmChoice).mockReset().mockReturnValue(new Promise(resolve => { answer = resolve; }));
 });
 
-function setup(deleted = true) {
+function setup(deleted = true, inFlight?: Promise<SaveResult>) {
   const state = createEditorState();
   state.active = { id: 'doc', title: 'T', text: 'kept', updatedAt: 1, revision: 2 };
   const release = vi.fn(async () => undefined);
@@ -26,7 +27,7 @@ function setup(deleted = true) {
     autosave: {} as HTMLElement,
     workspace: { bumpSessionGeneration: () => 1, setDocumentId },
     controlBlocked: () => false,
-    saver: { cancel: () => undefined, inFlight: () => undefined },
+    saver: { cancel: () => undefined, inFlight: () => inFlight },
     renderDrafts: () => undefined,
     control: { lock: () => undefined, setChecked: () => undefined, syncPrivateMarker: () => undefined } as unknown as PrivacyControl,
     transition: { active: () => false, begin: () => undefined },
@@ -67,4 +68,26 @@ it('touches nothing when another document is shown by the time the question is a
   expect(state.active.private).toBeUndefined();
   expect(offerDeleteSavedCopy).not.toHaveBeenCalled();
   expect(finish).toHaveBeenCalledWith(false);
+});
+
+it('deletes nothing when the save in flight moved the text to a conflict copy', async () => {
+  let settle!: (result: SaveResult) => void;
+  const { state, offerDeleteSavedCopy, clearSavedData } = setup(true, new Promise(resolve => { settle = resolve; }));
+  const clearing = clearSavedData();
+  answer(true);
+  await vi.waitFor(() => expect(state.active.private).toBe(true));
+  state.active = { ...state.active, id: 'copy' };
+  settle({ saved: false, conflict: true });
+  await clearing;
+  expect(offerDeleteSavedCopy).not.toHaveBeenCalled();
+});
+
+it('no longer counts as the owner while it gives editing up', async () => {
+  const { state, release, clearSavedData } = setup();
+  const during: unknown[] = [];
+  release.mockImplementation(async () => { during.push(state.ownership); return undefined; });
+  const clearing = clearSavedData();
+  answer(true);
+  await clearing;
+  expect(during).toEqual([undefined]);
 });
