@@ -5,7 +5,8 @@
  * is never overruled here: the person is offered Edit here, and only that steals.
  *
  * A request can end, and another document can be shown, during any await, so both are checked again
- * after each one.
+ * after each one. The question about unsaved text comes before there is a request: the document is
+ * read after it.
  */
 import {
   HANDOFF_YIELD_TIMEOUT_MS,
