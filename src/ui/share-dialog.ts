@@ -1,4 +1,3 @@
-import { suppliesPageHeading } from '../read/view';
 /**
  * Documents → Share link… (#39): a dialog that makes a share link for the shown title and
  * text, says plainly what sharing means, and copies the link. The link format and its limits
@@ -10,17 +9,18 @@ import { askConfirmChoice } from './confirm-dialog';
 import { shortLinksAvailable } from '../editor/short-link';
 import { makeShareLink, shareContent, TOO_LARGE_TEXT, type ShareSurface } from './share-content';
 import { createShareParameters } from './share-parameters';
+import { createSharePreview } from './share-preview';
 import { createShareReaderOptions } from './share-reader-options';
 import { createShortLinkSection, SHORT_LINK_PRIVACY_TEXT } from './short-link-section';
 
 export { shareValuesSummary } from './share-parameters';
+export { sharePreview } from './share-preview';
 
 // Where the document is kept, whether opening it needs the internet and who can read it (#568). Keep this
 // and SHORT_LINK_PRIVACY_TEXT short: Copy link stays on a phone screen without scrolling (#351).
 export const SHARE_PRIVACY_TEXT = 'Anyone with the link can read this document. It is stored in the link; nothing is uploaded. Opening usually needs the internet. The link stays in browser history and where you paste it.';
 const LONG_LINK_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; if it does not open for the reader, export the document as a file instead.';
 const LONG_LINK_SHORT_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; choose Short link above for a link of about 60 characters, or export the document as a file.';
-const PREVIEW_CHARS = 280;
 
 export type ShareDialogDeps = {
   /** Title (or the Untitled default) and text currently shown, like Export. */
@@ -81,16 +81,10 @@ function systemShareButton(id: string, url: () => string, title: string, status:
   return button;
 }
 
-/** A short preview of what the reader sees first. */
-export function sharePreview(text: string): string {
-  const trimmed = text.replace(/\s+$/, '');
-  return trimmed.length > PREVIEW_CHARS ? trimmed.slice(0, PREVIEW_CHARS).replace(/\s+\S*$/, '') + '…' : trimmed;
-}
-
 export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const surface = deps.surface();
   const shared = shareContent(surface);
-  const { title, text, format } = shared;
+  const { title } = shared;
   const parameters = createShareParameters(shared, { explainMissing: deps.explainMissingInputs, previewOpen: surface.previewOpen });
   const options = createShareReaderOptions(shared, deps.editLocked === true);
   const make = (): Promise<string | undefined> => makeShareLink(shared, { ...options.chosen(), parameters: parameters.included() }, deps.base);
@@ -107,65 +101,9 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const privacy = document.createElement('p');
   privacy.textContent = SHARE_PRIVACY_TEXT;
 
-  const preview = document.createElement('div');
-  preview.className = 'share-preview';
-  preview.setAttribute('aria-label', format === 'markdown' ? 'Document source preview' : 'What the reader sees');
-  const previewTitle = document.createElement('strong');
-  previewTitle.textContent = title;
-  previewTitle.hidden = !options.chosen().heading;
-  const previewText = document.createElement('div');
-  previewText.className = 'share-preview-text';
-  previewText.textContent = sharePreview(text) || '(empty)';
-  preview.append(previewTitle, previewText);
-  const previewDisclosure = document.createElement('details');
-  previewDisclosure.className = 'share-preview-disclosure';
-  const previewSummary = document.createElement('summary');
-  previewSummary.id = 'share-preview-toggle';
-  previewSummary.textContent = 'Document preview';
-  previewDisclosure.append(previewSummary, preview);
-  // Preview anchors must not navigate away from the editor or replace its fragment.
-  previewText.addEventListener('click', event => {
-    if (!(event.target instanceof Element)) return;
-    const anchor = event.target.closest<HTMLAnchorElement>('a[href]');
-    if (!anchor) return;
-    event.preventDefault();
-    if (!anchor.getAttribute('href')?.startsWith('#')) return;
-    let id: string;
-    try { id = decodeURIComponent(anchor.hash.slice(1)); } catch { return; }
-    [...previewText.querySelectorAll('[id]')].find(element => element.id === id)?.scrollIntoView({ block: 'nearest' });
+  const preview = createSharePreview({
+    ...shared, view: () => options.chosen().view, heading: () => options.chosen().heading, values: parameters.values,
   });
-  let previewGeneration = 0;
-  let live: ReturnType<typeof import('../view/active-renderer').mountDocument> | undefined;
-  let renderer: ReturnType<typeof import('../view/active-renderer').createDocumentRenderer> | undefined;
-  const updatePreview = async (): Promise<void> => {
-    const current = ++previewGeneration;
-    renderer?.cancel();
-    live?.destroy();
-    live = undefined;
-    previewTitle.hidden = !options.chosen().heading;
-    previewText.className = 'share-preview-text';
-    previewText.textContent = sharePreview(text) || '(empty)';
-    preview.setAttribute('aria-label', format === 'markdown' ? 'Document source preview' : 'What the reader sees');
-    if (!previewDisclosure.open || options.chosen().view !== 'rendered' || format !== 'markdown') return;
-    try {
-      const { createDocumentRenderer, mountDocument } = await import('../view/active-renderer');
-      if (current !== previewGeneration) return;
-      renderer ??= createDocumentRenderer();
-      const rendered = await renderer.render(text, navigator.language);
-      if (current !== previewGeneration) return;
-      previewText.className = 'share-preview-rendered active-reading';
-      live = mountDocument(previewText, rendered, navigator.language, parameters.values());
-      previewTitle.hidden = !options.chosen().heading || suppliesPageHeading(previewText.querySelector(':scope > .active-doc > :first-child'));
-      preview.setAttribute('aria-label', 'Rendered document preview');
-    } catch {
-      if (current !== previewGeneration) return;
-      live?.destroy();
-      live = undefined;
-      previewText.className = 'share-preview-text';
-      previewText.textContent = 'Rendered preview unavailable. Source: ' + (sharePreview(text) || '(empty)');
-    }
-  };
-  previewDisclosure.addEventListener('toggle', () => { void updatePreview(); });
 
   const linkLabel = document.createElement('label');
   linkLabel.htmlFor = 'share-url';
@@ -272,14 +210,11 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
       status.textContent = lengthNote();
     });
   };
-  parameters.onChange(() => { regenerate(); void updatePreview(); });
+  parameters.onChange(() => { regenerate(); void preview.update(); });
   options.onChange({
     edit: regenerate,
-    heading: () => {
-      previewTitle.hidden = !options.chosen().heading || suppliesPageHeading(previewText.querySelector(':scope > .active-doc > :first-child'));
-      regenerate();
-    },
-    view: () => { regenerate(); void updatePreview(); },
+    heading: () => { preview.showTitle(); regenerate(); },
+    view: () => { regenerate(); void preview.update(); },
   });
   copy.addEventListener('click', async () => {
     try {
@@ -415,7 +350,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   } else {
     content.append(privacy, linkLabel, fullPanel);
   }
-  content.append(embedDisclosure, previewDisclosure);
+  content.append(embedDisclosure, preview.element);
   try {
     let onOpen: (() => void) | undefined;
     do {
@@ -431,11 +366,9 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     } while (!deps.current || deps.current());
   } finally {
     ++generation;
-    ++previewGeneration;
     // An upload still in flight finishes for a dialog nobody can reach: treat it as stale, so it is
     // kept in the made-links list or deleted outright (#431 review).
     short?.invalidate();
-    renderer?.close();
-    live?.destroy();
+    preview.close();
   }
 }
