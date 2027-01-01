@@ -20,10 +20,14 @@ export class TestElement extends EventTarget {
   select(): void { this.dispatchEvent(new Event('select')); }
 
   /** The element with this id, here or inside. */
-  find(id: string): TestElement | undefined {
-    if (this.id === id) return this;
+  find(id: string): TestElement | undefined { return this.first(element => element.id === id); }
+  /** The first element with this class, here or inside. */
+  findClass(name: string): TestElement | undefined { return this.first(element => element.className.split(' ').includes(name)); }
+
+  private first(matches: (element: TestElement) => boolean): TestElement | undefined {
+    if (matches(this)) return this;
     for (const node of this.nodes) {
-      const found = typeof node === 'string' ? undefined : node.find(id);
+      const found = typeof node === 'string' ? undefined : node.first(matches);
       if (found) return found;
     }
     return undefined;

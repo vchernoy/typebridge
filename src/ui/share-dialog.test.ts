@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SHARE_DECOMPRESSED_MAX_BYTES } from '../editor/share-link';
+import { shortLinksAvailable } from '../editor/short-link';
+import { createDocumentRenderer, mountDocument } from '../view/active-renderer';
 import { askConfirmChoice } from './confirm-dialog';
 import { openShareDialog, sharePreview, shareValuesSummary, type ShareDialogDeps } from './share-dialog';
-import { asTest, testDocument } from './test-elements';
+import { createShortLinkSection } from './short-link-section';
+import { asTest, testDocument, TestElement } from './test-elements';
 
 vi.mock('./confirm-dialog', () => ({ askConfirmChoice: vi.fn() }));
+vi.mock('../view/active-renderer', () => ({ createDocumentRenderer: vi.fn(), mountDocument: vi.fn() }));
+vi.mock('../editor/short-link', async (original) => ({ ...await original<object>(), shortLinksAvailable: vi.fn(() => false) }));
+vi.mock('./short-link-section', async (original) => ({ ...await original<object>(), createShortLinkSection: vi.fn() }));
 
 describe('sharePreview', () => {
   it('shows short text whole, without trailing blank lines', () => {
@@ -38,6 +44,7 @@ describe('openShareDialog', () => {
   beforeEach(() => {
     vi.stubGlobal('document', testDocument);
     vi.stubGlobal('navigator', {});
+    vi.mocked(shortLinksAvailable).mockReturnValue(false);
     vi.mocked(askConfirmChoice).mockReset().mockImplementation(() => new Promise((resolve) => { close = () => resolve(false); }));
   });
   afterEach(() => { vi.unstubAllGlobals(); });
@@ -79,5 +86,39 @@ describe('openShareDialog', () => {
     await done;
     await settle();
     expect(link()).toBe('');
+  });
+
+  it('stops the preview when it is closed', async () => {
+    const closeRenderer = vi.fn();
+    const destroy = vi.fn();
+    vi.mocked(createDocumentRenderer).mockReturnValue({ render: async () => ({}), cancel: () => {}, close: closeRenderer } as unknown as ReturnType<typeof createDocumentRenderer>);
+    vi.mocked(mountDocument).mockReturnValue({ destroy } as unknown as ReturnType<typeof mountDocument>);
+    const done = open({ surface: () => ({ title: 'Title', text: 'Text', format: 'markdown' }) });
+    await vi.waitFor(() => expect(askConfirmChoice).toHaveBeenCalled());
+    const preview = shown().findClass('share-preview-disclosure')!;
+    preview.open = true;
+    preview.dispatchEvent(new Event('toggle'));
+    await vi.waitFor(() => expect(mountDocument).toHaveBeenCalled());
+    expect(closeRenderer).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+    close();
+    await done;
+    expect(closeRenderer).toHaveBeenCalledOnce();
+    expect(destroy).toHaveBeenCalledOnce();
+  });
+
+  it('stays closed after a sign-in when the page shows something else by then', async () => {
+    vi.mocked(shortLinksAvailable).mockReturnValue(true);
+    vi.mocked(createShortLinkSection).mockReturnValue({ element: new TestElement() as unknown as HTMLElement, invalidate: () => {}, activate: () => {} });
+    vi.mocked(askConfirmChoice).mockImplementation(({ signal }) => new Promise((resolve) => { signal!.addEventListener('abort', () => resolve(false)); }));
+    let current = true;
+    const done = open({ current: () => current });
+    await vi.waitFor(() => expect(askConfirmChoice).toHaveBeenCalled());
+    vi.mocked(createShortLinkSection).mock.calls[0]![0].requestSignIn(async () => {
+      current = false;
+      return () => {};
+    });
+    await done;
+    expect(askConfirmChoice).toHaveBeenCalledOnce();
   });
 });
