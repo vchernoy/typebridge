@@ -574,6 +574,28 @@ describe('disabled owner UI controls with actual Account and Worker/D1/R2', () =
     f.life.abort();
   });
 
+  it('Close removes the controls and returns the focus, unless that element has left the page', async () => {
+    const f = await fixture(), opener = new ElementNode('button'), focus = vi.spyOn(opener, 'focus');
+    const close = () => { f.mount({ returnFocus: opener as unknown as HTMLElement }); f.dom.button('Close owner controls').click(); };
+    f.dom.body.append(opener); close();
+    expect(f.dom.container.children).toHaveLength(0);
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+    opener.remove(); close();
+    expect(focus).toHaveBeenCalledOnce();
+  });
+
+  it('writes no status after the feature was disabled during an action', async () => {
+    const f = await fixture(); let enabled = true;
+    const clipboard = vi.fn(async () => { enabled = false; });
+    f.mount({ enabled: () => enabled, clipboard });
+    await f.click('Create link', 'View link created');
+    const shown = f.dom.status();
+    f.dom.button('Copy View link').click(); await vi.waitFor(() => expect(clipboard).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.dom.status()).toBe(shown);
+    f.life.abort();
+  });
+
   it('wrong same-owner original binding cannot manage another share; disabled panel does not install', async () => {
     const f = await fixture();
     expect(f.mount({ enabled: () => false })).toBeUndefined();
@@ -630,6 +652,17 @@ describe('owner discovery on exact original, authenticated pagination and accoun
     await f.click('Revoke access for everyone', 'Link revoked for everyone');
     expect(await second.read(signal())).toEqual({ kind: 'denied' });
     expect(await (await f.guest(f.clipboard[2]!)).read(signal())).toMatchObject({ kind: 'snapshot' });
+    f.life.abort();
+  });
+
+  it('the working-copy list ignores a choice while an action runs', async () => {
+    const f = await fixture(); f.mount({ initialCopies: { copies: [], next: null } });
+    const shown = f.dom.status(), creating = f.click('Create link', 'View link created');
+    choose(f, '');
+    expect(f.dom.status()).toBe(shown);
+    await creating;
+    choose(f, '');
+    expect(f.dom.status()).toContain('New separate working copy selected');
     f.life.abort();
   });
 

@@ -4,7 +4,7 @@ import { continueOwnedLiveShare, createOwnedLiveShare, reissueOwnedLiveShare, re
 import { LIVE_REVISION_MAX, type LiveIdentity } from '../account/live-share-protocol';
 import type { LiveMode } from '../view/live-document-session';
 import { createLiveOwnerCopies } from './live-owner-copies';
-import { createLiveOwnerLinks } from './live-owner-links';
+import { createLiveOwnerLinks, type LiveOwnerLinks } from './live-owner-links';
 import { LIVE_LINK_MS } from './live-owner-link-result';
 import { listedCopy, liveIdentity, testLifetime } from './live-owner-test-fixtures';
 
@@ -16,14 +16,17 @@ const A = liveIdentity('a'), closed = { ...A, revision: 3 }, capped = { ...A, re
 const content = { title: 'T', text: 'text', format: 'plain' } as const;
 const original = { id: 'original', revision: 4, fingerprint: 'f', keyId: 'key', content };
 const made = { kind: 'shared', identity: { ...A, revision: 4, epoch: 2 }, href: HREF } as const;
-let events: string[];
+let events: string[], during: (event: string) => void;
 
-const answer = <T>(event: string, value: T) => async () => { events.push(event); return value; };
+/** A request is on its way: `during` can change something before its answer. */
+const sent = (event: string) => { events.push(event); during(event); };
+const answer = <T>(event: string, value: T) => async () => { sent(event); return value; };
 beforeEach(() => {
   events = [];
+  during = () => undefined;
   vi.mocked(readConfirmedOriginal).mockReset().mockImplementation(answer('read original', original));
   vi.mocked(readOwnedLiveRevision).mockReset().mockImplementation(async (_account, identity) => {
-    events.push(`read ${identity.revision}`);
+    sent(`read ${identity.revision}`);
     return { identity, originalId: 'original', keyId: 'key', grantPresent: false, content };
   });
   vi.mocked(createOwnedLiveShare).mockReset().mockImplementation(answer('create', made));
@@ -49,7 +52,7 @@ function setup(found: Found = {}, options: { permission?: LiveMode; href?: strin
     ask: async (_opener, title) => { events.push(`ask ${title}`); return options.agree?.() ?? true; },
     report: (result, permission, from) => { events.push(`report ${result.kind}`); reported.push([result, permission, from]); },
     tell: text => { events.push(`“${text.split(/[.;]/)[0]}”`); },
-    clipboard: async value => { events.push(`clipboard ${value}`); },
+    clipboard: async value => { sent(`clipboard ${value}`); },
   });
   return { life, copies, state, reported, links, opener: {} as HTMLButtonElement };
 }
@@ -195,6 +198,27 @@ it('makes no second request when the controls end between the two steps of a rei
   await expect(late.links.reissue(late.opener)).rejects.toThrow('ended');
   expect(readOwnedLiveRevision).not.toHaveBeenCalled();
   expect(reissueOwnedLiveShare).not.toHaveBeenCalled();
+});
+
+// What create and continue answer is checked in live-owner-link-result.ts, which has its own test.
+it.each([
+  ['create', 'read original'],
+  ['copy', 'inspect text'],
+  ['copy', `clipboard ${SITE}${HREF}`],
+  ['revoke', 'revoke'],
+  ['reissue', 'revoke'],
+  // This one is told, but the controls show nothing after the end: see live-owner-controls.test.ts.
+  ['reissue', 'read 3', {}, ['“Old link revoked”']],
+  ['reissue', 'read 2', { role: null }],
+  ['reissue', 'reissue'],
+] satisfies [keyof LiveOwnerLinks, string, Found?, string[]?][])('%s goes no further when the controls end during “%s”', async (action, request, found = {}, told = []) => {
+  const { life, links, opener, copies } = setup(found, { selected: action !== 'create' });
+  const state = () => ({ ...copies.selected(), link: copies.link() });
+  let atEnd: unknown;
+  during = event => { if (event === request) { life.end(); atEnd = state(); } };
+  await links[action](opener).catch((error: Error) => expect(error.message).toBe('ended'));
+  expect(events.slice(events.indexOf(request))).toEqual([request, ...told]);
+  expect(state()).toEqual(atEnd);
 });
 
 it('continues a closed copy at its revision limit as a new one', async () => {

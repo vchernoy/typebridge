@@ -25,7 +25,7 @@ export function createLiveOwnerCopyChoice(deps: {
   originalId: string;
   canOpenOwner: boolean;
   lifetime: Pick<LiveOwnerLifetime, 'active' | 'ensure' | 'signal'>;
-  copies: Pick<LiveOwnerCopies, 'selected' | 'link' | 'showPage' | 'select'>;
+  copies: Pick<LiveOwnerCopies, 'selected' | 'showPage' | 'select'>;
   inspection: Pick<LiveOwnerInspection, 'revision'>;
   /** An action runs: the selected copy can't change under it. */
   busy: () => boolean;
@@ -45,7 +45,7 @@ export function createLiveOwnerCopyChoice(deps: {
     tell(`Shared revision ${revision}. ` +
       (capped ? 'Revision limit reached. Revoke the old link before explicitly continuing; local recovery, history and Save Back remain available. ' : '') +
       (role ? `Current link: ${role === 'edit' ? 'Edit' : 'View'}` : 'No active link.') +
-      (role && !copies.link() && !capped ? ' Reissue to get a new copyable link.' : ''));
+      (role && !copies.selected().linkRole && !capped ? ' Reissue to get a new copyable link.' : ''));
   };
 
   const readPage = async (after?: string): Promise<void> => {
