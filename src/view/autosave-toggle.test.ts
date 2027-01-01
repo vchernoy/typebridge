@@ -590,6 +590,49 @@ describe('createAutosaveToggle private session (#257 follow-up)', () => {
       { markPrivate: false },
     );
   });
+
+  it('last-saves the text from before Private session, not what is typed while an earlier save finishes', async () => {
+    let finish!: (draft: StoredDraft | undefined) => void;
+    const firstCommit = new Promise<StoredDraft | undefined>(resolve => { finish = resolve; });
+    const { toggle, persistLastBeforePrivate, frozenSnapshot, revision } = harness({ sessionDirty: true, firstCommit });
+    vi.stubGlobal('localStorage', { getItem: () => 'off' });
+    const applying = toggle.applySessionChange(true);
+    frozenSnapshot.text = 'typed in private';
+    revision.value = 2;
+    finish(undefined);
+    await applying;
+    expect(persistLastBeforePrivate).toHaveBeenCalledWith(expect.objectContaining({ text: 'saved' }), 1, { markPrivate: false });
+  });
+
+  it('last-saves again when Private session turns on after a queued session-off', async () => {
+    let preference: string | null = 'off';
+    vi.stubGlobal('localStorage', { getItem: () => preference });
+    let releaseGate!: () => void;
+    const persistGate = new Promise<void>(resolve => { releaseGate = resolve; });
+    const { toggle, persistLastBeforePrivate } = harness({ sessionDirty: true, persistGate });
+    const first = toggle.applySessionChange(true);
+    await vi.waitFor(() => expect(persistLastBeforePrivate).toHaveBeenCalledTimes(1));
+    preference = null;
+    await toggle.applySessionChange(false); // Queued: applied once the first change has ended.
+    releaseGate();
+    await first;
+    preference = 'off';
+    await toggle.applySessionChange(true);
+    expect(persistLastBeforePrivate).toHaveBeenCalledTimes(2);
+  });
+
+  it('never last-saves the previous document into the one shown now', async () => {
+    const { toggle, state, persistLastBeforePrivate, frozenSnapshot } = harness({ sessionDirty: true });
+    toggle.noteWritableSnapshot();
+    // Another tab turned Private session on, and its notification comes after a document switch.
+    vi.stubGlobal('localStorage', { getItem: () => 'off' });
+    state.active = { ...state.active, id: 'other' };
+    Object.assign(frozenSnapshot, { id: 'other', text: 'other text' });
+    toggle.syncFromDocument();
+    await toggle.applySessionChange(true);
+    expect(persistLastBeforePrivate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'other', text: 'other text' }), 1, { markPrivate: false });
+  });
 });
 
 it('going private before the first save never makes a last save, even when dirty', async () => {
