@@ -1,7 +1,7 @@
 /**
  * The request for editing that this window has in flight (#175 step 4), at most one: its identity,
  * the input held until editing arrives here, and the wait for an answer. What to do with an answer
- * is decided in focus-handoff.ts.
+ * is decided in handoff-requester.ts.
  */
 import { HANDOFF_YIELD_TIMEOUT_MS, type BufferedInsert } from './handoff';
 
