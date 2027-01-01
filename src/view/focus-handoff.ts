@@ -8,7 +8,6 @@
  * frame calls. Steal requires an explicit Edit here after an unresponsive timeout.
  */
 import {
-  HANDOFF_CHANNEL,
   HANDOFF_CONFIRM_TIMEOUT_MS,
   HANDOFF_SAVING_WAIT_MS,
   HANDOFF_YIELD_TIMEOUT_MS,
@@ -16,7 +15,6 @@ import {
   bufferInsertFromKeyboard,
   handoffRefuseGuidance,
   ownerYieldBlock,
-  parseHandoffMessage,
   replayBufferedInsert,
   type BufferedInsert,
   type FocusHandoffHooks,
@@ -24,7 +22,10 @@ import {
   type HandoffRefuseReason,
   type HandoffSnapshot,
   type SameOriginYieldResult,
+  type YieldRequest,
 } from './handoff';
+import { openHandoffChannel } from './handoff-channel';
+import { exposeHandoffHooks, notifyPeersComplete, requestSameOriginYield } from './handoff-frames';
 import type { EditBlock } from './ownership';
 import type { WindowId } from './window-id';
 import { testKnob } from './embed-api';
@@ -90,15 +91,6 @@ export type FocusHandoffController = {
   cancel: () => void;
 };
 
-function openChannel(existing: BroadcastChannel | null | undefined): BroadcastChannel | null {
-  if (existing !== undefined) return existing;
-  try {
-    return typeof BroadcastChannel === 'function' ? new BroadcastChannel(HANDOFF_CHANNEL) : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Carry both selection endpoints so the first buffered insert/delete can replace
  * a pre-handoff range. A collapsed 0–0 caret is preserved (Home / click at start);
@@ -115,56 +107,8 @@ function readHandoffSelection(field: HTMLTextAreaElement): { start: number; end:
   return { start, end: endVal };
 }
 
-function peerFrames(): Window[] {
-  try {
-    if (window.parent === window) return [];
-    const frames: Window[] = [];
-    for (let i = 0; i < window.parent.frames.length; i++) {
-      try {
-        const peer = window.parent.frames[i];
-        if (peer && peer !== window) frames.push(peer);
-      } catch {
-        /* Cross-origin frame. */
-      }
-    }
-    return frames;
-  } catch {
-    return [];
-  }
-}
-
-async function requestSameOriginYield(
-  request: {
-    documentId: string;
-    fromInstanceId: string;
-    requestId: string;
-  },
-): Promise<SameOriginYieldResult | undefined> {
-  for (const peer of peerFrames()) {
-    try {
-      const hooks = peer as Window & FocusHandoffHooks;
-      if (!hooks.__typebridgeOwnsDocument?.(request.documentId)) continue;
-      if (!hooks.__typebridgeYieldForHandoff) continue;
-      return await hooks.__typebridgeYieldForHandoff(request);
-    } catch {
-      /* Peer not ready or threw. */
-    }
-  }
-  return undefined;
-}
-
-function notifyPeersComplete(requestId: string, ok: boolean): void {
-  for (const peer of peerFrames()) {
-    try {
-      (peer as Window & FocusHandoffHooks).__typebridgeHandoffComplete?.(requestId, ok);
-    } catch {
-      /* Peer gone. */
-    }
-  }
-}
-
 export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffController {
-  const channel = openChannel(deps.channel);
+  const channel = openHandoffChannel(deps.channel);
   let disposed = false;
   let pending = false;
   let pendingRequestId = '';
@@ -185,10 +129,6 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
 
   const ignoresHandoffRequests = (): boolean =>
     !!testKnob('__typebridgeIgnoreHandoffRequests');
-
-  const postMeta = (message: HandoffMessage): void => {
-    try { channel?.postMessage(message); } catch { /* Channel may be closed. */ }
-  };
 
   const clearPending = (): void => {
     pending = false;
@@ -274,13 +214,11 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     if (deps.getDocumentId() !== documentId) {
       clearPending();
       if (notifySameOrigin) notifyPeersComplete(requestId, false);
-      postMeta({
-        v: 1,
+      channel.post({
         type: 'handoff-complete',
         documentId,
         requestId,
         ok: false,
-        at: Date.now(),
       });
       return;
     }
@@ -300,13 +238,11 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     });
     if (!pending || pendingRequestId !== requestId) {
       if (notifySameOrigin) notifyPeersComplete(requestId, false);
-      postMeta({
-        v: 1,
+      channel.post({
         type: 'handoff-complete',
         documentId,
         requestId,
         ok: false,
-        at: Date.now(),
       });
       return;
     }
@@ -315,13 +251,11 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     clearPending();
     const succeeded = ok && stillSameDoc;
     if (notifySameOrigin) notifyPeersComplete(requestId, succeeded);
-    postMeta({
-      v: 1,
+    channel.post({
       type: 'handoff-complete',
       documentId,
       requestId,
       ok: succeeded,
-      at: Date.now(),
     });
     if (succeeded) {
       applyBuffer(inserts);
@@ -390,13 +324,11 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
           // Owner answered after we already fell through — reject a late park.
           if (result?.status === 'released') {
             notifyPeersComplete(request.requestId, false);
-            postMeta({
-              v: 1,
+            channel.post({
               type: 'handoff-complete',
               documentId,
               requestId: request.requestId,
               ok: false,
-              at: Date.now(),
             });
           }
           return undefined;
@@ -432,14 +364,12 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     }
 
     // Cross-tab / no peer owner / timed-out same-origin: metadata-only BroadcastChannel.
-    postMeta({
-      v: 1,
+    channel.post({
       type: 'handoff-request',
       documentId,
       fromWindowId: deps.windowId ?? '',
       fromInstanceId: deps.instanceId,
       requestId: pendingRequestId,
-      at: Date.now(),
     });
 
     yieldTimer = setTimeout(() => {
@@ -466,11 +396,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
   };
 
   const answerRequest = async (
-    request: {
-      documentId: string;
-      fromInstanceId: string;
-      requestId: string;
-    },
+    request: YieldRequest,
     allowPrivateTransfer: boolean,
     answer: { cancelled: boolean },
   ): Promise<SameOriginYieldResult> => {
@@ -520,24 +446,18 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     }
 
     if (!allowPrivateTransfer) {
-      postMeta({
-        v: 1,
+      channel.post({
         type: 'handoff-released',
         documentId: request.documentId,
         toInstanceId: request.fromInstanceId,
         requestId: request.requestId,
-        at: Date.now(),
       });
     }
     return { status: 'released', snapshot };
   };
 
   const yieldFor = async (
-    request: {
-      documentId: string;
-      fromInstanceId: string;
-      requestId: string;
-    },
+    request: YieldRequest,
     allowPrivateTransfer: boolean,
   ): Promise<SameOriginYieldResult> => {
     const answer = { requestId: request.requestId, cancelled: false };
@@ -545,10 +465,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     try { return await answerRequest(request, allowPrivateTransfer, answer); } finally { answering.delete(answer); }
   };
 
-  const onChannelMessage = (event: MessageEvent): void => {
-    const message = parseHandoffMessage(event.data);
-    if (!message) return;
-
+  const onChannelMessage = (message: HandoffMessage): void => {
     if (message.type === 'handoff-complete') {
       if (message.documentId === parkedDocumentId || !message.ok) confirmParked(message.requestId, message.ok);
       return;
@@ -567,13 +484,11 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
           requestId: message.requestId,
         }, false);
         if (result.status === 'refused') {
-          postMeta({
-            v: 1,
+          channel.post({
             type: 'handoff-refused',
             documentId: message.documentId,
             toInstanceId: message.fromInstanceId,
             requestId: message.requestId,
-            at: Date.now(),
             reason: result.reason,
           });
         }
@@ -667,7 +582,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
   deps.field.addEventListener('keydown', onKeyDown);
   deps.field.addEventListener('beforeinput', onBeforeInput);
   deps.field.addEventListener('paste', onPaste);
-  channel?.addEventListener('message', onChannelMessage);
+  const stopListening = channel.listen(onChannelMessage);
 
   const hooks: FocusHandoffHooks = {
     // When the ignore hook is set, hide from same-origin discovery so the requester
@@ -678,10 +593,7 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
     __typebridgeYieldForHandoff: request => yieldFor(request, true),
     __typebridgeHandoffComplete: confirmParked,
   };
-  const win = window as Window & FocusHandoffHooks;
-  win.__typebridgeOwnsDocument = hooks.__typebridgeOwnsDocument;
-  win.__typebridgeYieldForHandoff = hooks.__typebridgeYieldForHandoff;
-  win.__typebridgeHandoffComplete = hooks.__typebridgeHandoffComplete;
+  const removeHooks = exposeHandoffHooks(hooks);
 
   return {
     hooks,
@@ -698,13 +610,11 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
         if (droppedTyping) deps.announce('Your typing was not applied.');
         if (requestId && documentId) {
           notifyPeersComplete(requestId, false);
-          postMeta({
-            v: 1,
+          channel.post({
             type: 'handoff-complete',
             documentId,
             requestId,
             ok: false,
-            at: Date.now(),
           });
         }
       } else {
@@ -727,17 +637,9 @@ export function installFocusHandoff(deps: FocusHandoffDeps): FocusHandoffControl
       deps.field.removeEventListener('keydown', onKeyDown);
       deps.field.removeEventListener('beforeinput', onBeforeInput);
       deps.field.removeEventListener('paste', onPaste);
-      channel?.removeEventListener('message', onChannelMessage);
-      try { channel?.close(); } catch { /* Ignore. */ }
-      if (win.__typebridgeOwnsDocument === hooks.__typebridgeOwnsDocument) {
-        delete win.__typebridgeOwnsDocument;
-      }
-      if (win.__typebridgeYieldForHandoff === hooks.__typebridgeYieldForHandoff) {
-        delete win.__typebridgeYieldForHandoff;
-      }
-      if (win.__typebridgeHandoffComplete === hooks.__typebridgeHandoffComplete) {
-        delete win.__typebridgeHandoffComplete;
-      }
+      stopListening();
+      channel.close();
+      removeHooks();
     },
   };
 }
