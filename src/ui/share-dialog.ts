@@ -5,24 +5,26 @@ import { suppliesPageHeading } from '../read/view';
  * are in editor/share-link.ts; links open on the reading page (read.html).
  */
 import type { ShortLinkAccountApi } from '../view/embed-api';
-import { type ShareView, encodeSharePayload, shareLinkLength, shareUrl } from '../editor/share-link';
-import { inspectInputSnapshot, type InputSnapshot } from '../editor/input-snapshot';
-import { olderQuizValuesText, quizStartValues, storedQuizState, type StoredQuizState } from '../editor/quiz-state';
+import { shareLinkLength } from '../editor/share-link';
 import { askConfirmChoice } from './confirm-dialog';
 import { shortLinksAvailable } from '../editor/short-link';
+import { makeShareLink, shareContent, TOO_LARGE_TEXT, type ShareSurface } from './share-content';
+import { createShareParameters } from './share-parameters';
+import { createShareReaderOptions } from './share-reader-options';
 import { createShortLinkSection, SHORT_LINK_PRIVACY_TEXT } from './short-link-section';
+
+export { shareValuesSummary } from './share-parameters';
 
 // Where the document is kept, whether opening it needs the internet and who can read it (#568). Keep this
 // and SHORT_LINK_PRIVACY_TEXT short: Copy link stays on a phone screen without scrolling (#351).
 export const SHARE_PRIVACY_TEXT = 'Anyone with the link can read this document. It is stored in the link; nothing is uploaded. Opening usually needs the internet. The link stays in browser history and where you paste it.';
 const LONG_LINK_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; if it does not open for the reader, export the document as a file instead.';
 const LONG_LINK_SHORT_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; choose Short link above for a link of about 60 characters, or export the document as a file.';
-const TOO_LARGE_TEXT = 'This document is too large to share as a link. Export it as a file instead (▾ Documents → Export).';
 const PREVIEW_CHARS = 280;
 
 export type ShareDialogDeps = {
   /** Title (or the Untitled default) and text currently shown, like Export. */
-  surface: () => { title: string; text: string; format?: string; view?: ShareView; edit?: boolean; heading?: false; inputs?: InputSnapshot; quiz?: StoredQuizState; previewOpen?: boolean };
+  surface: () => ShareSurface;
   /** The site root links point to. */
   base: () => string;
   /** The signed-in account's short-link allowance (#435), in builds with accounts. */
@@ -85,49 +87,14 @@ export function sharePreview(text: string): string {
   return trimmed.length > PREVIEW_CHARS ? trimmed.slice(0, PREVIEW_CHARS).replace(/\s+\S*$/, '') + '…' : trimmed;
 }
 
-/**
- * Which values the reader sees first, for the current state of Include current parameters (#568).
- * `older` names the values a started quiz brings along that are no longer the current ones (#598).
- */
-export function shareValuesSummary(count: number, quiz: boolean, included: boolean, older: readonly string[] = []): string {
-  const yours = [
-    ...(count ? [`${count} current parameter${count === 1 ? '' : 's'}`] : []),
-    ...(quiz ? ['current quiz answers and results'] : []),
-  ].join(' and ');
-  if (!yours) return 'This document has no current parameters to include.';
-  return included ? `Readers start with your ${yours}.${olderQuizValuesText(older)}` : `Readers start with the author’s values${quiz ? ' and fresh quizzes' : ''}, not your ${yours}.`;
-}
-
 export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const surface = deps.surface();
-  const { title, text } = surface;
-  const format = surface.format ?? 'plain';
-  let view: ShareView = surface.view ?? (format === 'markdown' ? 'rendered' : 'source');
-  let showHeading = surface.heading !== false;
-  const checked = surface.inputs && inspectInputSnapshot(surface.inputs);
-  const snapshot = checked && checked.ok ? checked.snapshot : undefined;
-  const include = document.createElement('input'); include.type = 'checkbox'; include.id = 'share-inputs';
-  const inputLabel = document.createElement('label'); inputLabel.className = 'share-option';
-  inputLabel.append(include, ' Include current parameters');
-  const inputSummary = document.createElement('p');
-  inputSummary.id = 'share-inputs-summary';
-  include.setAttribute('aria-describedby', inputSummary.id);
-  // Quiz attempts (#327) travel only with the parameters, under the same checkbox.
-  const quiz = snapshot ? storedQuizState(surface.quiz) : undefined;
-  const { older } = quizStartValues(quiz, snapshot?.values ?? []);
-  inputSummary.setAttribute('aria-live', 'polite');
-  const describeValues = (): void => {
-    if (!snapshot) return;
-    inputSummary.textContent = shareValuesSummary(snapshot.values.length, !!quiz, include.checked, older)
-      + (snapshot.version === 3 ? ' Included parameters share text fields with everyone who has the link.' : '');
-  };
-  describeValues();
-  const initialEdit = surface.edit !== false;
-  const make = async (edit: boolean): Promise<string | undefined> => {
-    const encoded = await encodeSharePayload({ title, text, format, view, edit: deps.editLocked ? initialEdit : edit, ...(showHeading ? {} : { heading: false } as const), ...(include.checked && snapshot ? { inputs: snapshot, ...(quiz ? { quiz } : {}) } : {}) }, { inputSnapshots: true, compact: true });
-    return encoded.ok ? shareUrl(deps.base(), encoded.payload) : undefined;
-  };
-  const first = await make(initialEdit);
+  const shared = shareContent(surface);
+  const { title, text, format } = shared;
+  const parameters = createShareParameters(shared, { explainMissing: deps.explainMissingInputs, previewOpen: surface.previewOpen });
+  const options = createShareReaderOptions(shared, deps.editLocked === true);
+  const make = (): Promise<string | undefined> => makeShareLink(shared, { ...options.chosen(), parameters: parameters.included() }, deps.base);
+  const first = await make();
   if (deps.current && !deps.current()) return;
   const content = document.createElement('div');
   content.className = 'share-dialog';
@@ -145,7 +112,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   preview.setAttribute('aria-label', format === 'markdown' ? 'Document source preview' : 'What the reader sees');
   const previewTitle = document.createElement('strong');
   previewTitle.textContent = title;
-  previewTitle.hidden = !showHeading;
+  previewTitle.hidden = !options.chosen().heading;
   const previewText = document.createElement('div');
   previewText.className = 'share-preview-text';
   previewText.textContent = sharePreview(text) || '(empty)';
@@ -175,11 +142,11 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     renderer?.cancel();
     live?.destroy();
     live = undefined;
-    previewTitle.hidden = !showHeading;
+    previewTitle.hidden = !options.chosen().heading;
     previewText.className = 'share-preview-text';
     previewText.textContent = sharePreview(text) || '(empty)';
     preview.setAttribute('aria-label', format === 'markdown' ? 'Document source preview' : 'What the reader sees');
-    if (!previewDisclosure.open || view !== 'rendered' || format !== 'markdown') return;
+    if (!previewDisclosure.open || options.chosen().view !== 'rendered' || format !== 'markdown') return;
     try {
       const { createDocumentRenderer, mountDocument } = await import('../view/active-renderer');
       if (current !== previewGeneration) return;
@@ -187,8 +154,8 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
       const rendered = await renderer.render(text, navigator.language);
       if (current !== previewGeneration) return;
       previewText.className = 'share-preview-rendered active-reading';
-      live = mountDocument(previewText, rendered, navigator.language, include.checked && snapshot ? new Map(snapshot.values) : undefined);
-      previewTitle.hidden = !showHeading || suppliesPageHeading(previewText.querySelector(':scope > .active-doc > :first-child'));
+      live = mountDocument(previewText, rendered, navigator.language, parameters.values());
+      previewTitle.hidden = !options.chosen().heading || suppliesPageHeading(previewText.querySelector(':scope > .active-doc > :first-child'));
       preview.setAttribute('aria-label', 'Rendered document preview');
     } catch {
       if (current !== previewGeneration) return;
@@ -199,47 +166,6 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
     }
   };
   previewDisclosure.addEventListener('toggle', () => { void updatePreview(); });
-
-  const editLabel = document.createElement('label');
-  editLabel.className = 'share-option';
-  const edit = document.createElement('input');
-  edit.type = 'checkbox';
-  edit.id = 'share-edit';
-  edit.checked = initialEdit;
-  edit.disabled = deps.editLocked === true;
-  editLabel.append(edit, ' Readers can edit a copy');
-
-  const headingLabel = document.createElement('label');
-  headingLabel.className = 'share-option';
-  const heading = document.createElement('input');
-  heading.type = 'checkbox';
-  heading.id = 'share-heading';
-  heading.checked = showHeading;
-  headingLabel.append(heading, ' Show title on the page');
-
-  const viewLabel = document.createElement('label');
-  viewLabel.className = 'share-option'; viewLabel.hidden = format !== 'markdown';
-  viewLabel.textContent = 'Readers see: ';
-  const viewSelect = document.createElement('select');
-  viewSelect.id = 'share-view';
-  for (const [value, text] of [['rendered', 'Rendered page'], ['source', 'Source']]) {
-    const option = document.createElement('option'); option.value = value; option.textContent = text; viewSelect.append(option);
-  }
-  viewSelect.value = view;
-  viewLabel.append(viewSelect);
-  const readerOptions = document.createElement('details');
-  readerOptions.className = 'share-reader-options';
-  const optionsSummary = document.createElement('summary');
-  optionsSummary.id = 'share-options-toggle';
-  const optionValues = document.createElement('span');
-  optionValues.className = 'share-option-values';
-  optionsSummary.append('Reader options', optionValues);
-  readerOptions.append(optionsSummary, editLabel, headingLabel);
-  if (format === 'markdown') readerOptions.append(viewLabel);
-  const describeOptions = (): void => {
-    optionValues.textContent = `${view === 'rendered' ? 'Rendered page' : 'Source'} · ${showHeading ? 'Title shown' : 'Title hidden'} · ${edit.checked ? 'Edit a copy shown' : 'Edit a copy hidden'}`;
-  };
-  describeOptions();
 
   const linkLabel = document.createElement('label');
   linkLabel.htmlFor = 'share-url';
@@ -327,14 +253,13 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   let generation = 0;
   const regenerate = (): void => {
     short?.invalidate();
-    view = format === 'markdown' && viewSelect.value === 'rendered' ? 'rendered' : 'source';
-    describeOptions();
+    options.apply();
     const current = ++generation;
     copy.disabled = true;
     link.value = '';
     updateEmbed();
     link.placeholder = 'Updating link…';
-    void make(edit.checked).then(url => {
+    void make().then(url => {
       if (current !== generation) return;
       if (!url) {
         link.placeholder = '';
@@ -347,14 +272,15 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
       status.textContent = lengthNote();
     });
   };
-  include.addEventListener('change', () => { describeValues(); regenerate(); void updatePreview(); });
-  edit.addEventListener('change', regenerate);
-  heading.addEventListener('change', () => {
-    showHeading = heading.checked;
-    previewTitle.hidden = !showHeading || suppliesPageHeading(previewText.querySelector(':scope > .active-doc > :first-child'));
-    regenerate();
+  parameters.onChange(() => { regenerate(); void updatePreview(); });
+  options.onChange({
+    edit: regenerate,
+    heading: () => {
+      previewTitle.hidden = !options.chosen().heading || suppliesPageHeading(previewText.querySelector(':scope > .active-doc > :first-child'));
+      regenerate();
+    },
+    view: () => { regenerate(); void updatePreview(); },
   });
-  viewSelect.addEventListener('change', () => { regenerate(); void updatePreview(); });
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(link.value);
@@ -444,14 +370,7 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   }
 
   // What the link contains comes first: parameters and reader options change it (#481).
-  if (snapshot && (!deps.explainMissingInputs || snapshot.values.length || quiz)) content.append(inputLabel, inputSummary);
-  else if (format === 'markdown' && deps.explainMissingInputs && !snapshot) {
-    inputSummary.textContent = 'Readers start with the author’s values. ' + (surface.previewOpen
-      ? 'Current ones are unavailable: Preview is still loading or could not read them.'
-      : 'To include current ones, open Preview before sharing.');
-    content.append(inputSummary);
-  }
-  content.append(readerOptions);
+  content.append(...parameters.elements, options.element);
 
   // One link, two kinds (#481): the full link (default, nothing uploaded) or a short link, which
   // uploads an encrypted copy only when the person asks. The privacy text follows the choice.
