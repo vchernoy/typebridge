@@ -3,6 +3,7 @@ import {
   createShortLink, keepDiscarding, rememberCreatedShortLink, setShortLinkExpiry, uploadPreviewImage,
   type CreatedShort, type LinkPreviewText, type ShortExpiry,
 } from '../editor/short-link';
+import { SHARED_REMOVAL_KEY } from '../editor/shared-invalidation';
 import { createShortLinkCreation } from './short-link-creation';
 
 vi.mock('../editor/short-link', async (importOriginal) => ({
@@ -39,7 +40,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function setup(choices: { expires?: ShortExpiry; preview?: LinkPreviewText | 'empty'; token?: () => Promise<string | null> } = {}) {
+function setup(choices: { expires?: ShortExpiry; preview?: LinkPreviewText | 'empty'; token?: () => Promise<string | null>; card?: () => Promise<Blob | null> } = {}) {
   const panel = { hidden: false, isConnected: true };
   const page = { private: false };
   const creation = createShortLinkCreation({
@@ -49,7 +50,7 @@ function setup(choices: { expires?: ShortExpiry; preview?: LinkPreviewText | 'em
     keep: () => (page.private ? undefined : { title: 'Doc' }),
     panel,
     chosenExpiry: () => choices.expires ?? 7,
-    preview: { chosen: () => choices.preview, cardFor: async () => new Blob(), focusTitle: () => { events.push('focus title'); } },
+    preview: { chosen: () => choices.preview, cardFor: choices.card ?? (async () => new Blob()), focusTitle: () => { events.push('focus title'); } },
     result: { hold: () => { events.push('hold'); }, show: () => { events.push('show'); }, selectLink: () => { events.push('select'); } },
     setBusy: () => undefined,
     announce: (text) => { events.push(`“${text.split('.')[0]}”`); },
@@ -112,9 +113,65 @@ it.each([[true, []], [false, ['discard']]])('shows nothing for an overtaken uplo
   expect(events).toEqual(after);
 });
 
+/** Set by the test below: what happens while the request made with `during` is still running. */
+let meanwhile: () => void;
+const during = <T>(answer: T) => async (): Promise<T> => { meanwhile(); return answer; };
+
+it.each<[string, () => Parameters<typeof setup>[0], string[]]>([
+  ['the token for the upload', () => ({ expires: 90, token: during('session') }), []],
+  ['the token for the upload, and there is none', () => ({ expires: 90, token: during(null) }), []],
+  ['the token for the longer expiry', () => {
+    let asked = 0;
+    return { expires: 90, preview: PREVIEW, token: async () => { if (++asked === 2) meanwhile(); return 'session'; } };
+  }, ['keep null unconfirmed', 'extend 90', 'keep null']],
+  ['the longer expiry', () => {
+    vi.mocked(setShortLinkExpiry).mockImplementation(during({ ok: true, expiresAt: null }));
+    return { expires: 90, preview: PREVIEW };
+  }, ['keep null']],
+  ['drawing the card', () => ({ preview: PREVIEW, card: during(new Blob()) }), ['card']],
+  ['uploading the card', () => { vi.mocked(uploadPreviewImage).mockImplementation(during(true)); return { preview: PREVIEW }; }, []],
+  ['copying', () => { vi.stubGlobal('navigator', { clipboard: { writeText: during(undefined) } }); return {}; }, []],
+  ['copying, and it is refused', () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: async () => { meanwhile(); throw new Error('refused'); } } });
+    return {};
+  }, []],
+])('shows nothing more when overtaken during %s', async (_name, choose, after) => {
+  const { create, cancel } = setup(choose());
+  let overtaken = false;
+  meanwhile = () => { overtaken = true; cancel(); events.length = 0; };
+  await create();
+  expect(overtaken).toBe(true);
+  expect(events).toEqual(after);
+});
+
+it('deletes a link with a public preview that it cannot keep, and does not show it (#521)', async () => {
+  ownerKey = 'owner';
+  vi.mocked(rememberCreatedShortLink).mockReturnValue(false);
+  await setup({ expires: 'never', preview: PREVIEW }).create();
+  expect(events).toEqual([
+    '“Uploading encrypted copy…”', 'upload 1 owner',
+    '“This browser could not keep the link’s delete token, so the link with a public preview was not kept”', 'discard',
+  ]);
+});
+
+it('does not keep the link itself when local data was cleared during the upload (#568)', async () => {
+  let removal: string | null = null;
+  vi.stubGlobal('localStorage', { getItem: (key: string) => (key === SHARED_REMOVAL_KEY ? removal : null) });
+  vi.mocked(createShortLink).mockImplementation(async () => { removal = 'cleared'; return { ...made }; });
+  await setup().create();
+  expect(events).toContain(`keep ${DAY} without the link`);
+});
+
 it('leaves the clipboard and focus alone once Full link is chosen (#482 review)', async () => {
   const { create, panel } = setup();
   vi.mocked(createShortLink).mockImplementation(async () => { panel.hidden = true; return { ...made }; });
+  await create();
+  expect(events.slice(-2)).toEqual(['show', '“Short link ready”']);
+});
+
+it('leaves focus alone when the clipboard refuses after Full link was chosen (#482 review)', async () => {
+  const { create, panel } = setup();
+  vi.stubGlobal('navigator', { clipboard: { writeText: async () => { panel.hidden = true; throw new Error('refused'); } } });
   await create();
   expect(events.slice(-2)).toEqual(['show', '“Short link ready”']);
 });
