@@ -562,6 +562,7 @@ describe('a request of this read-only window', () => {
     vi.useFakeTimers();
     vi.stubGlobal('requestAnimationFrame', (run: () => void) => setTimeout(run, FRAME_MS));
     vi.stubGlobal('window', { parent: { frames: { length: 1, 0: peer ?? {} } } });
+    vi.stubGlobal('InputEvent', class extends Event {});
     const field = makeField('Shared text');
     const sent: HandoffMessage[] = [];
     let receive: (event: MessageEvent) => void = () => undefined;
