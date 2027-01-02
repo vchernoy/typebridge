@@ -364,8 +364,9 @@ describe('short-link API rules', () => {
     expect(parseConfig({}).ownerKeyHash).toBe('');
     expect(parseConfig({}).anonymousPerDay).toEqual({ links: 1000, bytes: 209_715_200 });
     expect(parseConfig({ ANONYMOUS_LINKS_PER_DAY: '0', ANONYMOUS_BYTES_PER_DAY: '5000' }).anonymousPerDay).toEqual({ links: 0, bytes: 5000 });
+    expect(parseConfig({ ANONYMOUS_LINKS_PER_DAY: '' }).anonymousPerDay.links).toBe(1000);
     expect(parseConfig({ ANONYMOUS_LINKS_PER_DAY: 0, ANONYMOUS_BYTES_PER_DAY: 5000 }).anonymousPerDay).toEqual({ links: 0, bytes: 5000 });
-    for (const value of ['-1', '1.5', '1,000', 'none', -1, 1.5]) {
+    for (const value of ['-1', '1.5', '1,000', 'none', -1, 1.5, NaN, false, null]) {
       expect(() => parseConfig({ ANONYMOUS_LINKS_PER_DAY: value })).toThrow('ANONYMOUS_LINKS_PER_DAY');
       expect(() => parseConfig({ ANONYMOUS_BYTES_PER_DAY: value })).toThrow('ANONYMOUS_BYTES_PER_DAY');
     }
