@@ -52,7 +52,7 @@ it('reports that no answer came, if the request is still in flight', () => {
 
 it.each([
   ['the request ended', (pending: ReturnType<typeof createPendingHandoff>) => { pending.end(); }],
-  ['the owner yielded', (pending: ReturnType<typeof createPendingHandoff>) => { pending.stopWaiting(); }],
+  ['the owner yielded', (pending: ReturnType<typeof createPendingHandoff>) => { pending.beginTakeover(); }],
   ['Edit here was offered', (pending: ReturnType<typeof createPendingHandoff>) => { pending.pause(); }],
   ['a newer request replaced it', (pending: ReturnType<typeof createPendingHandoff>) => { pending.begin(DOC); }],
 ])('reports nothing when %s', (_name, change) => {
@@ -75,6 +75,22 @@ it('holds input while it is paused, and resumes the same request once', () => {
   expect(pending.resume(DOC)).toBe(true);
   expect(pending.resume(DOC)).toBe(false);
   expect(pending.end()).toEqual({ requestId, documentId: DOC, held: [key('a'), key('b')], paused: false });
+});
+
+it('waits for Edit here no more once the takeover begins, until the next request (#812)', () => {
+  const pending = createPendingHandoff();
+  const requestId = pending.begin(DOC);
+  pending.pause();
+  expect(pending.takingOver()).toBe(false);
+  pending.beginTakeover();
+  expect(pending.takingOver()).toBe(true);
+  expect(pending.isCurrent(requestId)).toBe(true);
+  expect(pending.resume(DOC)).toBe(false);
+  pending.end();
+  expect(pending.takingOver()).toBe(false);
+  pending.beginTakeover();
+  pending.begin(DOC);
+  expect(pending.takingOver()).toBe(false);
 });
 
 it('says that it ended while paused, and the next request is not paused', () => {

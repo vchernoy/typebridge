@@ -97,6 +97,15 @@ export function createHandoffRequester(deps: HandoffRequesterDeps): HandoffReque
     channel.post({ type: 'handoff-complete', documentId, requestId, ok });
   };
 
+  /** Another document is shown by now: ends the request, and tells the owner at once to go on editing (#812). */
+  const endIfSwitched = (target: HandoffTarget): boolean => {
+    if (deps.getDocumentId() === target.documentId) return false;
+    endRequest();
+    // It may be in this tab or in another one, and may still be giving editing up.
+    report(target, false, true);
+    return true;
+  };
+
   const offerEditHere = (reason: HandoffRefuseReason): void => {
     // Keep pending + buffer so keys typed during the wait stay blocked and replayable.
     pending.pause();
@@ -116,18 +125,14 @@ export function createHandoffRequester(deps: HandoffRequesterDeps): HandoffReque
     { snapshot, steal = false, sameTab = false }: { snapshot?: HandoffSnapshot; steal?: boolean; sameTab?: boolean },
   ): Promise<void> => {
     const { requestId, documentId } = target;
+    pending.beginTakeover();
     await new Promise<void>(resolve => { requestAnimationFrame(() => resolve()); });
     if (!pending.isCurrent(requestId)) return;
     selection.refresh();
-    if (deps.getDocumentId() !== documentId) {
-      endRequest();
-      report(target, false, sameTab);
-      return;
-    }
+    if (endIfSwitched(target)) return;
     const { start, end, fromText } = selection.current();
-    // Stays pending so keystrokes during acquire/reread stay buffered.
-    pending.stopWaiting();
 
+    // Stays pending so keystrokes during acquire/reread stay buffered.
     const ok = await deps.takeOver({ documentId, snapshot, selectionStart: start, selectionEnd: end, fromText, steal });
     if (!pending.isCurrent(requestId)) {
       report(target, false, sameTab);
@@ -168,11 +173,7 @@ export function createHandoffRequester(deps: HandoffRequesterDeps): HandoffReque
   const ask = async (request: YieldRequest): Promise<void> => {
     const { requestId, documentId } = request;
     const answer = await askThisTab(request);
-    if (!pending.isCurrent(requestId)) return;
-    if (deps.getDocumentId() !== documentId) {
-      endRequest();
-      return;
-    }
+    if (!pending.isCurrent(requestId) || endIfSwitched(request)) return;
     if (answer?.status === 'released') {
       await finishTakeover(request, { snapshot: answer.snapshot, sameTab: true });
       return;
@@ -192,10 +193,7 @@ export function createHandoffRequester(deps: HandoffRequesterDeps): HandoffReque
       requestId,
     });
     pending.waitForAnswer(() => {
-      if (deps.getDocumentId() !== documentId) {
-        endRequest();
-        return;
-      }
+      if (endIfSwitched(request)) return;
       // Never auto-steal — ask the user; unsaved text in an old/suspended tab must not vanish silently.
       offerEditHere('unresponsive');
     });
@@ -234,6 +232,8 @@ export function createHandoffRequester(deps: HandoffRequesterDeps): HandoffReque
       const target = pending.target();
       if (!pending.isCurrent(message.requestId) || message.documentId !== target.documentId) return;
       if (message.toInstanceId !== deps.instanceId) return;
+      // Edit here didn't wait for this answer. The owner is told how that takeover ends.
+      if (pending.takingOver()) return;
       if (message.type === 'handoff-released') void finishTakeover(target, {});
       else if (message.reason === 'cross-tab-private' || message.reason === 'private' || message.reason === 'unresponsive') {
         offerEditHere(message.reason);

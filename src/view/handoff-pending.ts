@@ -19,7 +19,9 @@ export type PendingHandoff = {
   hold: (insert: BufferedInsert) => void;
   /** Runs `onTimeout` when the request is still in flight after the wait for a cooperative yield. */
   waitForAnswer: (onTimeout: () => void) => void;
-  stopWaiting: () => void;
+  /** The takeover begins: neither an answer nor Edit here counts any more, so one request takes over once (#812). */
+  beginTakeover: () => void;
+  takingOver: () => boolean;
   /** Waits for Edit here instead of an answer. The request stays in flight and input is still held. */
   pause: () => void;
   /** Edit here was chosen: goes on with the same request. False when none is paused for `documentId`. */
@@ -34,6 +36,7 @@ export function createPendingHandoff(): PendingHandoff {
   let documentId = '';
   let held: BufferedInsert[] = [];
   let paused = false;
+  let takingOver = false;
   let yieldTimer: ReturnType<typeof setTimeout> | undefined;
 
   const isCurrent = (id: string): boolean => active && requestId === id;
@@ -49,6 +52,7 @@ export function createPendingHandoff(): PendingHandoff {
     begin: (forDocument, initial) => {
       active = true;
       paused = false;
+      takingOver = false;
       documentId = forDocument;
       requestId = crypto.randomUUID();
       held = initial ? initial.slice() : [];
@@ -59,7 +63,12 @@ export function createPendingHandoff(): PendingHandoff {
       const asked = requestId;
       yieldTimer = setTimeout(() => { if (isCurrent(asked)) onTimeout(); }, HANDOFF_YIELD_TIMEOUT_MS);
     },
-    stopWaiting,
+    beginTakeover: () => {
+      stopWaiting();
+      paused = false;
+      takingOver = true;
+    },
+    takingOver: () => takingOver,
     pause: () => {
       stopWaiting();
       paused = true;
@@ -76,6 +85,7 @@ export function createPendingHandoff(): PendingHandoff {
       documentId = '';
       held = [];
       paused = false;
+      takingOver = false;
       stopWaiting();
       return ended;
     },
