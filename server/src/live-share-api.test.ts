@@ -69,7 +69,7 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     });
     resume.resolve();
     expect(rotation.status).toBe(200);
-    expect((await stalled).status).toBe(409);
+    expect(await stalled).toMatchObject({ status: 409, body: { error: 'wrong_key' } });
     expect(f.liveObjects()).toBe(0);
     expect(await f.request('/live/' + doc, 'GET', f.owner)).toMatchObject({ status: 404 });
     const original = await f.request('/account/docs/' + f.original.id, 'GET', f.owner);

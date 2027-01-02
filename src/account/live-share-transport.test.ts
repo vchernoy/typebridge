@@ -6,7 +6,7 @@ import { AccountClient, LiveSaveBackAcknowledgementError } from './client';
 import { generateKey, sealLiveDocument, wrapLiveKey, toBase64Url } from './keys';
 import { newLiveId, newLiveToken, liveTokenHash, liveShareHref, consumeLiveLink } from './live-share-link';
 import { createRecipientLiveStore, readLiveJson, trustedLiveOrigin } from './live-share-transport';
-import { setUpAccount, saveDocument, openStoredDocument } from './session';
+import { commitRotation, prepareRotation, setUpAccount, saveDocument, openStoredDocument } from './session';
 import type { LiveIdentity } from './live-share-protocol';
 import { readConfirmedOriginal, readOwnedLiveRevision, saveReviewedLiveRevisionBack } from './live-share-document';
 import { createOwnedLiveShare, createOwnerLiveStore, revokeOwnedLiveShare, reissueOwnedLiveShare } from './live-share-owner';
@@ -285,6 +285,23 @@ describe('explicit owner sharing controls and real owner transport', () => {
     expect(await store.commit(f.identity, edited, signal())).toEqual({ kind: 'denied' });
     const guest = await createRecipientLiveStore(TEST_ORIGIN, consume(f.href).capability, f.server.fetch);
     expect(await guest.read(signal())).toMatchObject({ kind: 'snapshot', snapshot: { content: initial, identity: f.identity } });
+  });
+
+  it('a key replaced while the copy is uploaded creates no link, and the owner learns why (#790)', async () => {
+    const server = accountTestServer({ now: NOW });
+    server.deps.liveShare = new LiveShareStore(server.d1, server.r2, newLiveId, TEST_LIVE_INCARNATION);
+    const client = new AccountClient(TEST_API, async () => testToken('user_a', NOW), server.fetch);
+    const unlocked = await setUpAccount(client), originalId = newLiveId();
+    await saveDocument(client, unlocked, originalId, 0, { title: initial.title, content: { text: initial.text, format: initial.format } });
+    const owner = { client, use: () => unlocked, unlocked };
+    const original = await readConfirmedOriginal(owner, originalId);
+    const put = server.r2.put.bind(server.r2);
+    server.r2.put = async (key, value) => {
+      if (key.startsWith('live/')) await commitRotation(client, unlocked, await prepareRotation(unlocked));
+      await put(key, value);
+    };
+    expect(await createOwnedLiveShare(owner, original, '/editor.html', 'edit', NOW + 60_000)).toEqual({ kind: 'key-changed' });
+    expect(server.d1.db.prepare('SELECT id FROM live_share_docs').all()).toEqual([]);
   });
 });
 

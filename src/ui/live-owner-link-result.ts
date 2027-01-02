@@ -21,6 +21,7 @@ function failureText(kind: Exclude<LiveOwnerResult['kind'], 'shared'>, continuin
       : 'Link creation or change could not be confirmed. It may have committed; check the shared state before another action.';
     case 'owner-limit': return 'The account has reached its working-copy limit (16). No new copy was created. Keep the latest local copy or explicitly Save Back; existing history is retained.';
     case 'revision-limit': return 'This copy reached its revision limit. Revoke its link then explicitly continue as a new working copy, or recover/Save Back.';
+    case 'key-changed': return 'No link was created: this account’s encryption key was replaced on another device or page. Lock the account in Settings → Account, unlock it with the new recovery code, then open these controls again.';
     case 'conflict': return continuing
       ? 'Continuation unavailable or already created. Refresh the working copies and review the selected source; nothing was overwritten.'
       : 'Saved source changed before the action. Check and review it again.';

@@ -61,6 +61,7 @@ it.each([
   ['revision-limit', undefined, /^This copy reached its revision limit/],
   ['conflict', undefined, /^Saved source changed before the action/],
   ['conflict', A.id, /^Continuation unavailable or already created/],
+  ['key-changed', undefined, /^No link was created: .*unlock it with the new recovery code/],
   ['denied', undefined, /^Owner access unavailable/],
 ] as const)('changes nothing here when the server refuses: %s', (kind, continuedFrom, text) => {
   const { said, copies, report } = setup();
