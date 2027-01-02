@@ -77,7 +77,12 @@ it('gives the focus back to the pressed button or the nearest that can be used, 
     panel.show(liveOwnerView(shown, true, false));
     Object.assign(dom.document, { activeElement: active });
     const focused: string[] = [];
-    for (const node of section.all()) node.focus = () => { focused.push(node.textContent); };
+    for (const node of section.all()) {
+      Object.assign(node, { focus: (options?: FocusOptions) => {
+        focused.push(node.textContent);
+        expect(options).toEqual({ preventScroll: true });
+      } });
+    }
     panel.restoreFocus(dom.button(pressed) as unknown as HTMLButtonElement);
     expect(focused.length).toBeLessThan(2);
     return focused[0];

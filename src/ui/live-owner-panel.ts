@@ -9,7 +9,7 @@ import { copyChoices, listingNotice, type LiveOwnerControl, type LiveOwnerView }
 const EXPLANATION = 'Share an encrypted working copy of the selected saved account document. The original changes only if you explicitly Save Back. Create makes a separate working copy; other previously created links may remain active. Revoke or reissue invalidates this working copy’s previous link for everyone. Switching copies or pages discards the copyable link in this panel, but does not revoke distributed links.';
 const FIRST_STATUS = 'Links expire in 24 hours. A View or Edit link can be copied only in this owner session.';
 
-/** In reading order. */
+/** In reading order, as in the panel: `restoreFocus` looks for the nearest button in it. */
 const LABELS: Record<LiveOwnerControl, string> = {
   create: 'Create link',
   copy: 'Copy link',
@@ -136,7 +136,7 @@ export function createLiveOwnerPanel(deps: LiveOwnerPanelDeps): LiveOwnerPanel {
       buttons.ownerEdit.className = view.recommendEdit ? 'live-owner-primary' : '';
     },
     restoreFocus: pressed => {
-      // A disabled button loses the focus to the page; some browsers leave it there, where no key works (#806).
+      // A disabled button loses the focus to the page; some browsers leave it on the button, where no key works (#806).
       const focused = doc.activeElement;
       if (focused && focused !== doc.body && focused !== pressed) return;
       const inOrder = CONTROLS.map(name => buttons[name]), at = inOrder.indexOf(pressed);
