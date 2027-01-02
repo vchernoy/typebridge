@@ -21,7 +21,7 @@ const RECOVERY_TEXT =
   'This recovery code unlocks your account’s encrypted documents. Save it somewhere safe, such as a password manager. It is shown only now, and nobody, including TypeBridge, can recover your documents without it or another unlock method you add.';
 /** A new recovery code replaces the master key (#447). */
 const RECOVERY_REPLACEMENT_TEXT =
-  'The new code comes with a new encryption key for your account. The old code stops working, even with a copy of your encrypted keys, and so do your passkey and passphrase: add the passkey again afterwards. Your other devices must unlock again with the new code. Someone who had the old code and copied your encrypted documents before now can still read the versions they copied, but nothing you save from now on.';
+  'The new code comes with a new encryption key for your account. The old code stops working, even with a copy of your encrypted keys, and so do your passkey and passphrase: add the passkey again afterwards. Your other devices must unlock again with the new code. Someone with the old code, passkey or passphrase who copied your encrypted data before now may still read your documents as they were then, but nothing you save from now on.';
 /** What replacing or removing a passkey or passphrase does not do (#447): the master key stays the same. */
 const NOT_REVOKED_TEXT =
   'Someone who kept the old one and a copy of your encrypted keys can still read your documents, including future saves. To revoke that access, choose New recovery code… afterwards.';
