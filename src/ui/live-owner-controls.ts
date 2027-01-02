@@ -95,7 +95,7 @@ export function mountLiveOwnerControls(deps: LiveOwnerControlsDeps): { detach: (
     const blocked = gate.busy() || !lifetime.active();
     panel.show(liveOwnerView(copies.selected(), canOpenOwner, blocked));
   };
-  const gate = createLiveOwnerActionGate({ lifetime, confirm: deps.confirm ?? askConfirmChoice, tell, refresh });
+  const gate = createLiveOwnerActionGate({ lifetime, confirm: deps.confirm ?? askConfirmChoice, tell, refresh, restoreFocus: panel.restoreFocus });
   const { ask } = gate;
 
   const inspection = createLiveOwnerInspection({ account, originalId, keyId, lifetime, copies });

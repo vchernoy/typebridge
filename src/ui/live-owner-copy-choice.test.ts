@@ -30,10 +30,10 @@ function setup({ found = {}, listed = page }: { found?: { revision?: number; rol
 }
 
 it.each([
-  [{}, 'Shared revision 2. Current link: Edit Reissue to get a new copyable link.'],
-  [{ role: 'view' }, 'Shared revision 2. Current link: View Reissue to get a new copyable link.'],
+  [{}, 'Shared revision 2. Current link: Edit. Reissue to get a new copyable link.'],
+  [{ role: 'view' }, 'Shared revision 2. Current link: View. Reissue to get a new copyable link.'],
   [{ role: null }, 'Shared revision 2. No active link.'],
-  [{ revision: LIVE_REVISION_MAX }, `Shared revision ${LIVE_REVISION_MAX}. Revision limit reached. Revoke the old link before explicitly continuing; local recovery, history and Save Back remain available. Current link: Edit`],
+  [{ revision: LIVE_REVISION_MAX }, `Shared revision ${LIVE_REVISION_MAX}. Revision limit reached. Revoke the old link before explicitly continuing; local recovery, history and Save Back remain available. Current link: Edit.`],
   [{ role: null, originalDeleted: true }, 'Shared revision 2. Original deleted: links permanently revoked. Recover this revision or a retained history version as a separate local document.'],
 ] as const)('tells the current state of %o', async (found, text) => {
   const { check, events } = setup({ found });
@@ -46,7 +46,7 @@ it('does not ask for a reissue while the link can be copied here', async () => {
   copies.share({ identity: A, href: '#secret', role: 'edit' }, listedCopy('a'));
   events.length = 0;
   await check(opener);
-  expect(events).toEqual(['Shared revision 2. Current link: Edit']);
+  expect(events).toEqual(['Shared revision 2. Current link: Edit.']);
 });
 
 it('pages through the listing', async () => {

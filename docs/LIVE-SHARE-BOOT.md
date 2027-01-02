@@ -173,6 +173,11 @@ already accepted by the Worker is never represented as rolled back. Real
 deferred-token tests cover Create, Revoke, Reissue and Save Back while
 the account remains unlocked.
 
+The buttons are disabled while an action runs, so the pressed one loses the
+keyboard focus. When the action ends, done, failed or cancelled, the focus
+returns to that button, or to the nearest one that can be used, unless the
+person has moved it elsewhere meanwhile.
+
 Owner history uses the same ordinary History dialog, bounded text-only diff
 and Open-as-new recovery content as local documents. Encrypted metadata is
 not misrepresented as plaintext size; no in-place restore or shared history

@@ -69,6 +69,29 @@ it('shows the selected copy and what can be done with it, and blocks everything 
   expect(section.all().filter(node => (node.tagName === 'button' || node.tagName === 'select') && !node.disabled).map(node => node.textContent)).toEqual(['Close owner controls']);
 });
 
+it('gives the focus back to the pressed button or the nearest that can be used, unless the person moved it (#806)', () => {
+  const { panel, section } = setup();
+  const body = dom.body as unknown as Element;
+  /** The label of the button that gets the focus after `pressed` was used, with the focus on `active` by then. */
+  const restored = (shown: SelectedLiveCopy, pressed: string, active: unknown = body): string | undefined => {
+    panel.show(liveOwnerView(shown, true, false));
+    Object.assign(dom.document, { activeElement: active });
+    const focused: string[] = [];
+    for (const node of section.all()) node.focus = () => { focused.push(node.textContent); };
+    panel.restoreFocus(dom.button(pressed) as unknown as HTMLButtonElement);
+    expect(focused.length).toBeLessThan(2);
+    return focused[0];
+  };
+  expect(restored(copy, 'Revoke access for everyone')).toBe('Revoke access for everyone');
+  expect(restored(copy, 'Create link')).toBe('Copy Edit link');
+  expect(restored({ ...copy, linkRole: undefined }, 'Create link')).toBe('Open owner Edit window');
+  expect(restored(copy, 'Next page')).toBe('Refresh / first page');
+  // No focus at all, and a browser that leaves it on the disabled button for now.
+  expect(restored(copy, 'Next page', null)).toBe('Refresh / first page');
+  expect(restored(copy, 'Next page', dom.button('Next page'))).toBe('Refresh / first page');
+  expect(restored(copy, 'Next page', dom.button('Close owner controls'))).toBeUndefined();
+});
+
 it('has no list without a listing, and no owner windows where none can be opened', () => {
   const { panel, section } = setup(false);
   const alone = { ...copy, page: undefined };
