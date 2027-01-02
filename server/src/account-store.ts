@@ -157,7 +157,7 @@ export class AccountStore {
    * Replaces the master key (#447) in one transaction: every live document's key wrapped again,
    * the recovery code's wrapper switched to the new key, and every other unlock method, which
    * wraps the old key, removed. Only if `fromKeyId` is the account's key and `docs` names every
-   * live document at its current revision; otherwise nothing changes. Asked again after it
+   * live document once, at its current revision; otherwise nothing changes. Asked again after it
    * succeeded (a lost answer), it succeeds again. Refused while the account has Live Share copies,
    * whose keys the old master key wraps.
    */
@@ -171,6 +171,7 @@ export class AccountStore {
       AND NOT EXISTS (SELECT 1 FROM live_share_docs WHERE owner_id = ?1)
       AND NOT EXISTS (SELECT 1 FROM live_share_versions WHERE owner_id = ?1)
       AND (SELECT COUNT(*) FROM account_docs WHERE owner_id = ?1) = json_array_length(?4)
+      AND (SELECT COUNT(DISTINCT json_extract(value, '$.id')) FROM json_each(?4)) = json_array_length(?4)
       AND NOT EXISTS (SELECT 1 FROM json_each(?4) AS j WHERE NOT EXISTS (
         SELECT 1 FROM account_docs AS d WHERE d.owner_id = ?1 AND d.id = json_extract(j.value, '$.id') AND d.revision = json_extract(j.value, '$.revision')))`;
     const [, switched] = await this.db.batch<{ version: number }>([

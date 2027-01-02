@@ -264,6 +264,15 @@ describe('account API (#435)', () => {
       expect({ keys: await store.keys('user_a'), docs: await store.list('user_a') }).toEqual(before);
     });
 
+    it('the store itself refuses a document listed twice, which could stand in for a missing one (#790)', async () => {
+      const { store } = await account();
+      const before = { keys: await store.keys('user_a'), docs: await store.list('user_a') };
+      const one = { id: 'one', revision: 1, wrappedKey: JSON.stringify(rewrapped(1)) };
+      const rotation = { fromKeyId: OLD, toKeyId: NEW, recovery: JSON.stringify(recovery), docs: [one, { ...one, wrappedKey: JSON.stringify(rewrapped(2)) }] };
+      expect(await store.rotate('user_a', rotation, 0)).toEqual({ ok: false, reason: 'conflict', keyId: OLD });
+      expect({ keys: await store.keys('user_a'), docs: await store.list('user_a') }).toEqual(before);
+    });
+
     it('rolls back everything when a step fails midway', async () => {
       const { call, store, d1 } = await account();
       const before = { keys: await store.keys('user_a'), docs: await store.list('user_a') };
