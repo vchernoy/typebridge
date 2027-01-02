@@ -117,7 +117,8 @@ export function parseConfig(env: Record<string, unknown>): Config {
   const maxBlobBytes = Number(text('MAX_BLOB_BYTES', '36029'));
   if (!Number.isInteger(maxBlobBytes) || maxBlobBytes < MIN_BLOB_BYTES) throw new Error('MAX_BLOB_BYTES is invalid');
   const wholeNumber = (name: string, fallback: string) => {
-    const value = text(name, fallback);
+    // Without quotes in wrangler.toml it is a number, which `text` would take for a missing setting.
+    const value = typeof env[name] === 'number' ? String(env[name]) : text(name, fallback);
     if (!/^\d+$/.test(value)) throw new Error(`${name} must be a whole number`);
     return Number(value);
   };
