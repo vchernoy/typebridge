@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, createHash, generateKeyPairSync, sign, createCipheriv, createDecipheriv } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { readFile, readdir, mkdtemp, rm } from 'node:fs/promises';
+import { setTimeout } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { URL, URLSearchParams } from 'node:url';
@@ -417,7 +418,7 @@ try {
   const rateGuest='Live '+rateKey.token;
   // Miniflare counts by the minute of the clock: with little of it left, the counts would start again halfway.
   const leftOfMinute=60_000-Date.now()%60_000;
-  if(leftOfMinute<30_000)await new Promise(resolve=>setTimeout(resolve,leftOfMinute));
+  if(leftOfMinute<30_000)await setTimeout(leftOfMinute);
   for(let tick=0;tick<30;tick++){
     await Promise.all(Array.from({length:6},()=>dispatch(ratePath,'GET',rateGuest)));
   }
