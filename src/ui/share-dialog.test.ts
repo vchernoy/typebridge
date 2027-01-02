@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SHARE_DECOMPRESSED_MAX_BYTES } from '../editor/share-link';
+import { decodeSharePayload, SHARE_DECOMPRESSED_MAX_BYTES, sharePayloadFromHash } from '../editor/share-link';
 import { shortLinksAvailable } from '../editor/short-link';
 import { createDocumentRenderer, mountDocument } from '../view/active-renderer';
 import { askConfirmChoice } from './confirm-dialog';
@@ -86,6 +86,35 @@ describe('openShareDialog', () => {
     await done;
     await settle();
     expect(link()).toBe('');
+  });
+
+  it('opens also when the link could not be made, and makes it on Try again (#808)', async () => {
+    let broken = true;
+    const done = open({ base: () => { if (broken) throw new Error('no link'); return 'https://site.test/'; } });
+    await vi.waitFor(() => expect(askConfirmChoice).toHaveBeenCalled());
+    const retry = shown().find('share-retry')!;
+    expect(shown().textContent).toContain('The link could not be made right now.');
+    expect(shown().find('share-copy-embed')!.disabled).toBe(true);
+    broken = false;
+    retry.dispatchEvent(new Event('click'));
+    await vi.waitFor(() => expect(shown().find('share-url')!.value).not.toBe(''));
+    expect(retry.hidden).toBe(true);
+    close();
+    await done;
+  });
+
+  it('keeps the view of a format this version does not know when another option changes (#808)', async () => {
+    const done = open({ surface: () => ({ title: 'Title', text: 'Text', format: 'future-markdown', view: 'rendered' }) });
+    await vi.waitFor(() => expect(askConfirmChoice).toHaveBeenCalled());
+    const heading = shown().find('share-heading')!;
+    heading.checked = false;
+    heading.dispatchEvent(new Event('change'));
+    const link = () => shown().find('share-url')!.value;
+    await vi.waitFor(() => expect(link()).not.toBe(''));
+    const decoded = await decodeSharePayload(sharePayloadFromHash(new URL(link()).hash));
+    expect(decoded).toMatchObject({ ok: true, document: { format: 'future-markdown', view: 'rendered', heading: false } });
+    close();
+    await done;
   });
 
   it('stops the preview when it is closed', async () => {

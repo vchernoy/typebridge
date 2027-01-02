@@ -7,11 +7,12 @@ import { copyOnClick, createSystemShareButton, LINK_COPY_TEXT } from './share-li
 
 const LONG_LINK_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; if it does not open for the reader, export the document as a file instead.';
 const LONG_LINK_SHORT_TEXT = 'This link is long. Some messengers, mail apps and social sites cut or refuse long links; choose Short link above for a link of about 60 characters, or export the document as a file.';
+const FAILED_TEXT = 'The link could not be made right now. Try again, or export the document as a file.';
 
 export type ShareFullLinkDeps = {
-  /** The link for the choices the dialog opened with. */
+  /** The link for the choices the dialog opened with; empty when making it failed. */
   first: string;
-  /** Makes the link for the choices as they are now; undefined when the document is too large. */
+  /** Makes the link for the choices as they are now; undefined when the document is too large. Rejects when it fails. */
   make: () => Promise<string | undefined>;
   title: string;
   /** The link changed; empty while there is none. */
@@ -40,6 +41,10 @@ export function createShareFullLink(deps: ShareFullLinkDeps): ShareFullLink {
   copy.type = 'button';
   copy.id = 'share-copy';
   copy.textContent = 'Copy link';
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.id = 'share-retry';
+  retry.textContent = 'Try again';
   const status = document.createElement('p');
   status.className = 'share-status';
   status.setAttribute('aria-live', 'polite');
@@ -50,16 +55,24 @@ export function createShareFullLink(deps: ShareFullLinkDeps): ShareFullLink {
     field.value = url;
     copy.disabled = !url;
     deps.onChange(url);
-    if (state.kind === 'updating') { field.placeholder = 'Updating link…'; return; }
-    if (state.kind === 'too-large') field.placeholder = '';
-    status.textContent = state.kind === 'too-large' ? TOO_LARGE_TEXT : lengthNote(url);
+    retry.hidden = state.kind !== 'failed';
+    field.placeholder = state.kind === 'updating' ? 'Updating link…' : '';
+    if (state.kind === 'updating') return;
+    status.textContent = state.kind === 'failed' ? FAILED_TEXT : state.kind === 'too-large' ? TOO_LARGE_TEXT : lengthNote(url);
   };
   const link = createCurrentShareLink(deps.first, deps.make, show);
 
+  retry.addEventListener('click', () => {
+    // The button goes away while the link is made, so the focus moves to where the link will be.
+    field.focus();
+    // Emptied, so that another failure is announced again.
+    status.textContent = '';
+    link.remake();
+  });
   copyOnClick(copy, field, status, LINK_COPY_TEXT);
   const row = document.createElement('div');
   row.className = 'share-link-row';
-  row.append(field, copy);
+  row.append(field, copy, retry);
   const system = createSystemShareButton('share-system', link.url, deps.title, status);
   if (system) row.append(system);
   const panel = document.createElement('div');

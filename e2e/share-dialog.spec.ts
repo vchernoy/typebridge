@@ -187,6 +187,41 @@ test('a too-large regeneration cannot copy the previous link and a later toggle 
   await expect(dialog(page).locator('.share-status')).not.toContainText('too large');
 });
 
+test('a link that could not be made says so and is made on Try again (#808)', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await setText(page, 'Сбой', 'Текст');
+  const encoder = (broken: boolean) => page.evaluate((fails) => {
+    const w = window as unknown as { realEncode?: TextEncoder['encode'] };
+    w.realEncode ??= TextEncoder.prototype.encode;
+    TextEncoder.prototype.encode = fails ? () => { throw new Error('fixture'); } : w.realEncode;
+  }, broken);
+  await encoder(true);
+  await page.locator('#share-open').click();
+  const sheet = dialog(page);
+  const copy = sheet.getByRole('button', { name: 'Copy link' });
+  const retry = sheet.getByRole('button', { name: 'Try again' });
+  await expect(sheet).toContainText('The link could not be made right now.');
+  await expect(copy).toBeDisabled();
+  expect(await sheet.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+  await encoder(false);
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  const { decoded } = await decodeShown(page);
+  expect(decoded).toMatchObject({ ok: true, document: { text: 'Текст' } });
+  await expect(retry).toBeHidden();
+  await expect(linkField(page)).toBeFocused();
+  // The same for a link made again after a change.
+  await encoder(true);
+  await sheet.locator('#share-options-toggle').click();
+  await sheet.getByLabel('Readers can edit a copy').uncheck();
+  await expect(linkField(page)).toHaveValue('');
+  await expect(linkField(page)).toHaveAttribute('placeholder', '');
+  await expect(copy).toBeDisabled();
+  await encoder(false);
+  await retry.click();
+  expect((await decodeShown(page)).decoded).toMatchObject({ ok: true, document: { edit: false } });
+});
+
 test('Copy link copies or explains, and every control is reachable with Tab', async ({ page }) => {
   await setText(page, 'Копия', 'Текст');
   await page.locator('#share-open').click();
