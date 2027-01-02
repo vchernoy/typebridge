@@ -415,6 +415,9 @@ try {
     ...grant(rateDoc,rateHead.generation,1,originalId,rateKey,'edit'),
     ...payload(rateDoc,rateHead,rateKey,JSON.stringify(clientInitial))},201);
   const rateGuest='Live '+rateKey.token;
+  // Miniflare counts by the minute of the clock: with little of it left, the counts would start again halfway.
+  const leftOfMinute=60_000-Date.now()%60_000;
+  if(leftOfMinute<30_000)await new Promise(resolve=>setTimeout(resolve,leftOfMinute));
   for(let tick=0;tick<30;tick++){
     await Promise.all(Array.from({length:6},()=>dispatch(ratePath,'GET',rateGuest)));
   }
