@@ -57,12 +57,13 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   const options = createShareReaderOptions(shared, deps.editLocked === true);
   const make = (): Promise<string | undefined> => makeShareLink(shared, { ...options.chosen(), parameters: parameters.included() }, deps.base);
 
-  const first = await make();
+  // A link that can't be made now can be tried again in the dialog (#808).
+  const first = await make().catch(() => '');
   if (deps.current && !deps.current()) return;
   const content = document.createElement('div');
   content.className = 'share-dialog';
   const sheet = createShareSheet({ content, returnFocus: deps.returnFocus, current: deps.current });
-  if (!first) {
+  if (first === undefined) {
     content.textContent = TOO_LARGE_TEXT;
     await sheet.open();
     return;
@@ -91,7 +92,6 @@ export async function openShareDialog(deps: ShareDialogDeps): Promise<void> {
   // Any change makes another full link and voids a short link made with the choices before it.
   const remake = (): void => {
     short?.invalidate();
-    options.apply();
     full.remake();
   };
   parameters.onChange(() => { remake(); void preview.update(); });

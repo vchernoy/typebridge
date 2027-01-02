@@ -75,7 +75,7 @@ Every link is untrusted input. Decoding never throws; it returns a reason (`miss
 
 **Share document** in the common title area (the only Share entry; ▾ Documents no longer repeats it as Share link…, #459) shares the title and text shown in that window, including unsaved changes, like Export. The dialog, top to bottom ([#481](https://github.com/vchernoy/typebridge/issues/481)): what the link contains (Include current parameters, Reader options), which link (Full link or Short link), the link and Copy, then Embed and Document preview. It:
 
-- groups presentation hints under collapsed **Reader options**, with selected settings summarized while closed; for Markdown, has **Readers see: Rendered page / Source**, defaulting to Rendered; plain documents keep source presentation;
+- groups presentation hints under collapsed **Reader options**, with selected settings summarized while closed; for Markdown, has **Readers see: Rendered page / Source**, defaulting to Rendered; plain documents keep source presentation, and a received document in a format this version does not know keeps the view it came with (#808);
 - has **Show title on the page** (on by default); turning it off hides the title in both the preview and reading page, while retaining the tab title and the Edit copy’s name. A leading document H1 supplies the reader heading when present. Later headings keep their authored levels;
 - has **Readers can edit a copy** (on by default; off hides Edit a copy on the reading page, which is presentation only);
 - when short links are available (see below), offers one choice in one row: **Full link** (the default) or **Short link**. The privacy text under it follows the choice. Without the short-link API there is no choice, only the full link;
@@ -83,7 +83,8 @@ Every link is untrusted input. Decoding never throws; it returns a reason (`miss
 - shows the full link in a read-only field and **Copy link** (if the browser refuses clipboard access, the link is selected for the device's copy command);
 - offers a collapsed **Document preview** disclosure for the title and start of the text; rendered dependencies load only when opened, and collapsing destroys the preview runtime;
 - offers a collapsed **Embed on another website** disclosure after the link status, with read-only iframe HTML and **Copy embed code** (see [Embedding](#embedding));
-- warns when the link is longer than 2,000 characters (suggesting Short link first when it is available, then Export), and refuses a document too large for a link, suggesting Export instead.
+- warns when the link is longer than 2,000 characters (suggesting Short link first when it is available, then Export), and refuses a document too large for a link, suggesting Export instead;
+- says when the link could not be made, and offers **Try again** beside Copy link; changing an option tries again too (#808).
 
 Every control in the dialog is reachable with Tab; Escape or Close returns to the actual Share opener (Share document or ▾). The direct path is Share document → Copy link: two activations, including in source, Rendered, comparison and Focus windows. Sharing does not acquire source editing ownership.
 
