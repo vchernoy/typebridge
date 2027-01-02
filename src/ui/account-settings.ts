@@ -8,7 +8,7 @@
  */
 import { AccountLockedError, pageAccountOrNull, type Account, type AccountState } from '../account/account';
 import { WrongKeyError, type UnlockMethod } from '../account/keys';
-import { AlreadySetUpError, LiveSharePresentError, type UnlockProof } from '../account/session';
+import { AlreadySetUpError, LiveSharePresentError, UnreadableDocumentError, type UnlockProof } from '../account/session';
 import { PasskeyCancelledError, PasskeyUnsupportedError } from '../account/passkey';
 import { askConfirmChoice } from './confirm-dialog';
 import { button, el, errorLine, field } from './account-fields';
@@ -250,6 +250,8 @@ export function setupAccountSettings(account: Account | null, panel: HTMLElement
         await account.finishRecoveryReplacement(replacement);
       } catch (error) {
         if (error instanceof LiveSharePresentError) return 'The recovery code was not changed: this account has Live Share copies, which its current key opens.';
+        if (error instanceof UnreadableDocumentError)
+          return `The recovery code was not changed: the document saved to your account on ${new Date(error.savedAt).toLocaleString()} could not be decrypted, so its title is not known. Your old code still works.`;
         throw error;
       }
       return 'New recovery code saved. The old code, passkey and passphrase no longer unlock this account.';
