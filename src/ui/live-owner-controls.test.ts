@@ -13,6 +13,7 @@ import { readConfirmedOriginal } from '../account/live-share-document';
 import { saveDocument, openStoredDocument } from '../account/session';
 import type { ConfirmChoiceOptions } from './confirm-dialog';
 import { createLiveOwnerPickerAction, mountLiveOwnerControls } from './live-owner-controls';
+import { ElementNode, fakeDocument } from './live-owner-test-fixtures';
 import { setupAccountDocuments } from './account-documents';
 import { accountDocuments } from '../account/documents';
 
@@ -24,42 +25,6 @@ function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(yes => { resolve = yes; });
   return { promise, resolve };
-}
-
-class ElementNode extends EventTarget {
-  children: ElementNode[] = [];
-  parent?: ElementNode;
-  attributes = new Map<string, string>();
-  disabled = false; hidden = false; checked = false;
-  id = ''; className = ''; type = ''; value = ''; scrollTop = 0;
-  private text = '';
-  constructor(readonly tagName: string) { super(); }
-  get textContent(): string { return this.text + this.children.map(child => child.textContent).join(''); }
-  set textContent(text: string) { this.text = text; this.replaceChildren(); }
-  get isConnected(): boolean { return this.tagName === 'body' || this.parent?.isConnected === true; }
-  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
-  append(...nodes: ElementNode[]) { for (const node of nodes) { node.remove(); this.children.push(node); node.parent = this; } }
-  replaceChildren(...nodes: ElementNode[]) { for (const child of this.children) child.parent = undefined; this.children = []; this.append(...nodes); }
-  after(node: ElementNode) { const parent = this.parent; if (!parent) return; node.remove(); parent.children.splice(parent.children.indexOf(this) + 1, 0, node); node.parent = parent; }
-  remove() { if (this.parent) { const p = this.parent; this.parent = undefined; p.children = p.children.filter(child => child !== this); } }
-  all(): ElementNode[] { return [this, ...this.children.flatMap(child => child.all())]; }
-  querySelector(selector: string): ElementNode | undefined { return this.all().find(node => selector.startsWith('#') ? node.id === selector.slice(1) : node.tagName === selector); }
-  focus() {}
-  showModal() {}
-  close() { this.dispatchEvent(new Event('close')); }
-  click() { if (!this.disabled && this.isConnected) this.dispatchEvent(new Event('click')); }
-}
-
-function fakeDocument() {
-  const body = new ElementNode('body');
-  const document = { body, querySelector: (selector: string) => body.querySelector(selector), createElement: (tag: string) => new ElementNode(tag), createTextNode: (text: string) => { const node = new ElementNode('#text'); node.textContent = text; return node; } };
-  vi.stubGlobal('document', document);
-  const container = new ElementNode('div'); body.append(container);
-  return { document: document as unknown as Document, body, container, button: (label: string) => {
-    const button = container.all().find(node => node.tagName === 'button' && node.textContent === label);
-    if (!button) throw new Error('Missing control: ' + label);
-    return button;
-  }, status: () => container.all().find(node => node.attributes.get('role') === 'status')?.textContent ?? '' };
 }
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] }); vi.setSystemTime(NOW); });
@@ -609,6 +574,28 @@ describe('disabled owner UI controls with actual Account and Worker/D1/R2', () =
     f.life.abort();
   });
 
+  it('Close removes the controls and returns the focus, unless that element has left the page', async () => {
+    const f = await fixture(), opener = new ElementNode('button'), focus = vi.spyOn(opener, 'focus');
+    const close = () => { f.mount({ returnFocus: opener as unknown as HTMLElement }); f.dom.button('Close owner controls').click(); };
+    f.dom.body.append(opener); close();
+    expect(f.dom.container.children).toHaveLength(0);
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+    opener.remove(); close();
+    expect(focus).toHaveBeenCalledOnce();
+  });
+
+  it('writes no status after the feature was disabled during an action', async () => {
+    const f = await fixture(); let enabled = true;
+    const clipboard = vi.fn(async () => { enabled = false; });
+    f.mount({ enabled: () => enabled, clipboard });
+    await f.click('Create link', 'View link created');
+    const shown = f.dom.status();
+    f.dom.button('Copy View link').click(); await vi.waitFor(() => expect(clipboard).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.dom.status()).toBe(shown);
+    f.life.abort();
+  });
+
   it('wrong same-owner original binding cannot manage another share; disabled panel does not install', async () => {
     const f = await fixture();
     expect(f.mount({ enabled: () => false })).toBeUndefined();
@@ -665,6 +652,17 @@ describe('owner discovery on exact original, authenticated pagination and accoun
     await f.click('Revoke access for everyone', 'Link revoked for everyone');
     expect(await second.read(signal())).toEqual({ kind: 'denied' });
     expect(await (await f.guest(f.clipboard[2]!)).read(signal())).toMatchObject({ kind: 'snapshot' });
+    f.life.abort();
+  });
+
+  it('the working-copy list ignores a choice while an action runs', async () => {
+    const f = await fixture(); f.mount({ initialCopies: { copies: [], next: null } });
+    const shown = f.dom.status(), creating = f.click('Create link', 'View link created');
+    choose(f, '');
+    expect(f.dom.status()).toBe(shown);
+    await creating;
+    choose(f, '');
+    expect(f.dom.status()).toContain('New separate working copy selected');
     f.life.abort();
   });
 

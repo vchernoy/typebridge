@@ -490,3 +490,159 @@ describe('a request that reaches the owner while it is saving (#501)', () => {
     controller.dispose();
   });
 });
+
+describe('a yield that is still parked when this window goes on', () => {
+  const DOC = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
+
+  async function parkedOwner() {
+    vi.useFakeTimers();
+    const discardParkedText = vi.fn(async () => undefined);
+    const recoverParkedOwnership = vi.fn(async () => undefined);
+    const closed = vi.fn();
+    const controller = installFocusHandoff({
+      field: makeField(),
+      windowId: 'alpha',
+      instanceId: 'owner-1',
+      channel: { postMessage: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined, close: closed } as unknown as BroadcastChannel,
+      getDocumentId: () => DOC,
+      isViewMode: () => false,
+      isOwner: () => true,
+      editBlock: () => '',
+      isComposing: () => false,
+      isTransitioning: () => false,
+      isSaving: () => false,
+      saveSettled: async () => undefined,
+      saveFailed: () => false,
+      isDirty: () => true,
+      autosaveOn: () => false,
+      confirmDiscardDirtyForHandoff: async () => true,
+      flushSave: async () => undefined,
+      captureSnapshot: () => ({ text: 'x', title: 'y', dirty: true, private: false, revision: 1 }),
+      beginParkFreeze: () => undefined,
+      finishParkRelease: async () => undefined,
+      discardParkedText,
+      recoverParkedOwnership,
+      takeOver: async () => false,
+      announce: () => undefined,
+      showEditHere: () => undefined,
+    });
+    await controller.hooks.__typebridgeYieldForHandoff!({ documentId: DOC, fromInstanceId: 'reader-1', requestId: 'req-1' });
+    return { controller, discardParkedText, recoverParkedOwnership, closed };
+  }
+
+  it('is left to the document switch that cancels it', async () => {
+    const { controller, discardParkedText, recoverParkedOwnership } = await parkedOwner();
+    controller.cancel();
+    controller.hooks.__typebridgeHandoffComplete!('req-1', true);
+    await vi.runAllTimersAsync();
+    expect(discardParkedText).not.toHaveBeenCalled();
+    expect(recoverParkedOwnership).not.toHaveBeenCalled();
+  });
+
+  it('is taken back on dispose, which also leaves nothing behind on the page', async () => {
+    const { controller, recoverParkedOwnership, closed } = await parkedOwner();
+    expect(Object.keys(window)).toContain('__typebridgeYieldForHandoff');
+    controller.dispose();
+    expect(recoverParkedOwnership).toHaveBeenCalledExactlyOnceWith(DOC);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(Object.keys(window).filter(name => name.startsWith('__typebridge'))).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('a request of this read-only window', () => {
+  const DOC = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
+  const FRAME_MS = 16;
+  const owner = (answer: () => Promise<{ status: 'released' }>) => ({
+    __typebridgeOwnsDocument: () => true, __typebridgeYieldForHandoff: answer, __typebridgeHandoffComplete: vi.fn(),
+  });
+
+  /** `peer` is the editing window of this tab; without one, another tab has the document. */
+  function reader(peer?: ReturnType<typeof owner>) {
+    vi.useFakeTimers();
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => setTimeout(run, FRAME_MS));
+    vi.stubGlobal('window', { parent: { frames: { length: 1, 0: peer ?? {} } } });
+    vi.stubGlobal('InputEvent', class extends Event {});
+    const field = makeField('Shared text');
+    const sent: HandoffMessage[] = [];
+    let receive: (event: MessageEvent) => void = () => undefined;
+    const takeOver = vi.fn<(input: object) => Promise<boolean>>(async () => true);
+    const announced: string[] = [];
+    const controller = installFocusHandoff({
+      field,
+      windowId: 'beta',
+      instanceId: 'reader-1',
+      channel: {
+        postMessage: (message: HandoffMessage) => { sent.push(message); },
+        addEventListener: (_type: string, added: typeof receive) => { receive = added; },
+        removeEventListener: () => undefined,
+        close: () => undefined,
+      } as unknown as BroadcastChannel,
+      getDocumentId: () => DOC,
+      isViewMode: () => false,
+      isOwner: () => false,
+      editBlock: () => 'busy',
+      isComposing: () => false,
+      isTransitioning: () => false,
+      isSaving: () => false,
+      saveSettled: async () => undefined,
+      saveFailed: () => false,
+      isDirty: () => false,
+      autosaveOn: () => true,
+      confirmDiscardDirtyForHandoff: async () => true,
+      flushSave: async () => undefined,
+      captureSnapshot: () => ({ text: 'x', title: 'y', dirty: false, private: false, revision: 1 }),
+      beginParkFreeze: () => undefined,
+      finishParkRelease: async () => undefined,
+      discardParkedText: async () => undefined,
+      recoverParkedOwnership: async () => undefined,
+      takeOver,
+      announce: text => { announced.push(text); },
+      showEditHere: () => undefined,
+    });
+    return {
+      controller, field, sent, takeOver, announced,
+      type: (key: string) => { field.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key })); },
+      /** The other tab yields. */
+      released: () => {
+        const { requestId } = sent.find(message => message.type === 'handoff-request')!;
+        receive({ data: { v: 1, type: 'handoff-released', at: 1, documentId: DOC, toInstanceId: 'reader-1', requestId } } as MessageEvent);
+      },
+    };
+  }
+
+  it('takes nothing over if it is cancelled between the release and the next frame', async () => {
+    const { controller, sent, takeOver, announced, type, released } = reader();
+    type('a');
+    await vi.advanceTimersByTimeAsync(0);
+    released();
+    controller.cancel(); // as when the document is deleted in another window
+    expect(controller.pending()).toBe(false);
+    await vi.advanceTimersByTimeAsync(FRAME_MS);
+    expect(takeOver).not.toHaveBeenCalled();
+    expect(sent.map(message => message.type)).toEqual(['handoff-request', 'handoff-complete']);
+    expect(sent[1]).toMatchObject({ documentId: DOC, requestId: sent[0]!.requestId, ok: false });
+    expect(announced).toEqual(['Your typing was not applied.']);
+  });
+
+  it('asks no other tab if it is cancelled while this tab is asked', async () => {
+    const { controller, sent, takeOver, type } = reader(owner(() => new Promise(() => undefined)));
+    type('a');
+    controller.cancel();
+    await vi.advanceTimersByTimeAsync(HANDOFF_YIELD_TIMEOUT_MS);
+    expect(sent.map(message => message.type)).toEqual(['handoff-complete']);
+    expect(takeOver).not.toHaveBeenCalled();
+  });
+
+  it('goes where the last click was, also if the browser then resets the selection', async () => {
+    const { field, takeOver, type, released } = reader();
+    type('a');
+    await vi.advanceTimersByTimeAsync(0);
+    field.setSelectionRange(3, 3);
+    field.dispatchEvent(new Event('click'));
+    field.setSelectionRange(0, 0);
+    released();
+    await vi.advanceTimersByTimeAsync(FRAME_MS);
+    expect(takeOver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selectionStart: 3, selectionEnd: 3, fromText: 'Shared text' }));
+  });
+});
