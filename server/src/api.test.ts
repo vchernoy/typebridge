@@ -162,6 +162,53 @@ for (const [name, makeStore] of [
       wrongVersion[0] = 2;
       expect((await call('POST', '/api/v1/s', { body: wrongVersion })).status).toBe(400);
     });
+
+    it('makes links without an account up to the number for one UTC day', async () => {
+      const { deps, create, advance } = await setup(store);
+      deps.config.anonymousPerDay = { links: 2, bytes: 1000 };
+      expect((await create()).response.status).toBe(201);
+      expect((await create()).response.status).toBe(201);
+      advance(DAY - 1);
+      const over = await create();
+      expect(over.response.status).toBe(503);
+      expect(over.body).toEqual({ error: 'daily_limit' });
+      expect((await create('?expires=never', owner)).response.status).toBe(201);
+      advance(1);
+      expect((await create()).response.status).toBe(201);
+    });
+
+    it('makes links without an account up to the bytes for one UTC day', async () => {
+      const { deps, call } = await setup(store);
+      const upload = async (size: number) => (await call('POST', '/api/v1/s', { body: blob(size) })).status;
+      deps.config.anonymousPerDay = { links: 10, bytes: 160 };
+      expect(await upload(161)).toBe(503);
+      expect(await upload(100)).toBe(201);
+      expect(await upload(61)).toBe(503);
+      expect(await upload(60)).toBe(201);
+      deps.config.anonymousPerDay = { links: 0, bytes: 1000 };
+      expect(await upload(60)).toBe(503);
+    });
+
+    it('does not pass the number for a day when uploads arrive together', async () => {
+      const { deps, create } = await setup(store);
+      deps.config.anonymousPerDay = { links: 3, bytes: 1000 };
+      const made = await Promise.all(Array.from({ length: 8 }, () => create()));
+      expect(made.filter(({ response }) => response.status === 201)).toHaveLength(3);
+    });
+
+    it('counts neither refused uploads nor links of the owner for the day', async () => {
+      let allowed = false;
+      const { deps, call, create } = await setup(store, { limiter: { allow: async () => allowed } });
+      deps.config.anonymousPerDay = { links: 1, bytes: 1000 };
+      expect((await create()).response.status).toBe(429);
+      allowed = true;
+      expect((await call('POST', '/api/v1/s', { body: blob(deps.config.maxBlobBytes + 1) })).status).toBe(413);
+      expect((await call('POST', '/api/v1/s', { body: blob(29) })).status).toBe(400);
+      expect((await create('?expires=never')).response.status).toBe(400);
+      expect((await create('?previewTitle=Title')).response.status).toBe(403);
+      expect((await create('', owner)).response.status).toBe(201);
+      expect((await create()).response.status).toBe(201);
+    });
   });
 }
 
@@ -259,6 +306,15 @@ describe('short-link API rules', () => {
     expect([...r2.objects.keys()]).toEqual(['s/KEEP000000']);
   });
 
+  it('keeps an upload that fails in storage counted for the day', async () => {
+    const r2 = new MemoryR2();
+    const { deps, create } = await setup(new CloudflareStore(new SqliteD1(), r2));
+    deps.config.anonymousPerDay = { links: 1, bytes: 1000 };
+    r2.put = async () => { throw new Error('R2 unavailable'); };
+    await expect(create()).rejects.toThrow('R2 unavailable');
+    expect((await create()).response.status).toBe(503);
+  });
+
   it('retries the R2 delete of an expired blob until it succeeds, and hides it meanwhile', async () => {
     const r2 = new MemoryR2();
     const store = new CloudflareStore(new SqliteD1(), r2);
@@ -306,5 +362,13 @@ describe('short-link API rules', () => {
     expect(() => parseConfig({ DEFAULT_EXPIRY_DAYS: '5' })).toThrow();
     expect(() => parseConfig({ OWNER_KEY_SHA256: 'not-hex' })).toThrow();
     expect(parseConfig({}).ownerKeyHash).toBe('');
+    expect(parseConfig({}).anonymousPerDay).toEqual({ links: 1000, bytes: 209_715_200 });
+    expect(parseConfig({ ANONYMOUS_LINKS_PER_DAY: '0', ANONYMOUS_BYTES_PER_DAY: '5000' }).anonymousPerDay).toEqual({ links: 0, bytes: 5000 });
+    expect(parseConfig({ ANONYMOUS_LINKS_PER_DAY: '' }).anonymousPerDay.links).toBe(1000);
+    expect(parseConfig({ ANONYMOUS_LINKS_PER_DAY: 0, ANONYMOUS_BYTES_PER_DAY: 5000 }).anonymousPerDay).toEqual({ links: 0, bytes: 5000 });
+    for (const value of ['-1', '1.5', '1,000', 'none', -1, 1.5, NaN, false, null]) {
+      expect(() => parseConfig({ ANONYMOUS_LINKS_PER_DAY: value })).toThrow('ANONYMOUS_LINKS_PER_DAY');
+      expect(() => parseConfig({ ANONYMOUS_BYTES_PER_DAY: value })).toThrow('ANONYMOUS_BYTES_PER_DAY');
+    }
   });
 });

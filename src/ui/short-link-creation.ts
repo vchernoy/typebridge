@@ -20,6 +20,7 @@ const FAILURES: Record<CreateFailure, string> = {
   'not-compact': 'A short link is unavailable for this document right now. Use the long link above.',
   'too-large': 'This document is too large for a short link. Use the long link above.',
   'rate-limited': 'Too many short links were made from this network just now. Try again in a minute.',
+  'daily-limit': 'Short links are busy today. Use a full link instead.',
   'owner-key': 'The owner key was not accepted. Check it in Settings → Short links, or clear it.',
   'signed-out': 'Your sign-in has ended. Sign in again in Settings → Account, or choose a shorter expiry.',
   expiry: 'This expiry is not available. Choose another.',

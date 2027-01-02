@@ -46,7 +46,7 @@ async function serveApi(context: BrowserContext) {
     }
     await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   });
-  return { store, seen, advance: (ms: number) => (now += ms) };
+  return { store, config: deps.config, seen, advance: (ms: number) => (now += ms) };
 }
 
 async function openShare(page: Page, text: string): Promise<void> {
@@ -344,6 +344,19 @@ test('a wrong owner key is reported, not silently ignored', async ({ page, conte
   await page.locator('#share-short-toggle').click();
   await page.locator('#share-short-create').click();
   await expect(page.locator('#share-short-status')).toContainText('owner key was not accepted');
+});
+
+test('a used-up daily total is reported, and the full link still works', async ({ page, context }) => {
+  const api = await serveApi(context);
+  api.config.anonymousPerDay.links = 0;
+  await openShare(page, 'text');
+  await page.locator('#share-short-toggle').click();
+  await page.locator('#share-short-create').click();
+  await expect(page.locator('#share-short-status')).toHaveText('Short links are busy today. Use a full link instead.');
+  expect(api.store.rows.size).toBe(0);
+  await dialog(page).getByLabel('Full link', { exact: true }).check();
+  await expect(dialog(page).getByRole('button', { name: 'Copy link' })).toBeEnabled();
+  await expect(page.locator('#share-url')).toHaveValue(/#doc=3\./);
 });
 
 test('another editor window lists a short link made in this one (#481, #568)', async ({ page, context }) => {
