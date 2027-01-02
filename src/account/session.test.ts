@@ -252,6 +252,34 @@ describe('account client and session (#435)', () => {
     expect(await openStoredDocument(device, created, 'doc-1')).toEqual({ revision: 1, title: 'One', content: 'first' });
   });
 
+  it.each(['wrapped_key', 'sealed_title'])('names the document that does not open, by when it was saved, and sends no rotation (damaged: %s)', async (column) => {
+    const { server, client } = await devices();
+    const device = await client('user_a');
+    const created = await setUpAccount(device);
+    await saveDocument(device, created, 'doc-1', 0, { title: 'One', content: 'first' });
+    await saveDocument(device, created, 'doc-2', 0, { title: 'Two', content: 'second' });
+    const savedAt = NOW - 5000;
+    server.d1.db.prepare(`UPDATE account_docs SET updated_at = ?, ${column} = (SELECT ${column} FROM account_docs WHERE id = 'doc-1') WHERE id = 'doc-2'`).run(savedAt);
+    const rotate = vi.spyOn(device, 'rotate');
+    await expect(commitRotation(device, created, await prepareRotation(created))).rejects.toMatchObject({ name: 'UnreadableDocumentError', savedAt });
+    expect(rotate).not.toHaveBeenCalled();
+    expect((await unlock(device, 'recovery-code', created.recoveryCode)).keyId).toBe(created.keyId);
+  });
+
+  it('names no document when another device replaced the key just before the documents were listed', async () => {
+    const { client } = await devices();
+    const device = await client('user_a');
+    const created = await setUpAccount(device);
+    await saveDocument(device, created, 'doc-1', 0, { title: 'One', content: 'first' });
+    const winner = await prepareRotation(created);
+    const list = device.list.bind(device);
+    vi.spyOn(device, 'list').mockImplementationOnce(async () => {
+      await commitRotation(device, created, winner);
+      return list();
+    });
+    await expect(commitRotation(device, created, await prepareRotation(created))).rejects.toMatchObject({ code: 'conflict', keyId: winner.keyId });
+  });
+
   it('keeps the master key non-extractable after set-up, unlock and rotation (#448)', async () => {
     const { client } = await devices();
     const device = await client('user_a');

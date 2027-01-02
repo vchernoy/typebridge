@@ -17,7 +17,8 @@ import type { Unlocked } from './session';
 export type LiveOwnerResult =
   | { kind: 'shared'; identity: LiveIdentity; href: string }
   | { kind: 'revoked'; identity: LiveIdentity }
-  | { kind: 'conflict' | 'denied' | 'revision-limit' | 'owner-limit' }
+  /** `key-changed`: the account's master key is no longer this page's. */
+  | { kind: 'conflict' | 'denied' | 'revision-limit' | 'owner-limit' | 'key-changed' }
   | { kind: 'unavailable'; attemptedIdentity?: LiveIdentity };
 
 const contentEquals = (a: AccountDocumentContent, b: AccountDocumentContent) => a.title === b.title && a.text === b.text && a.format === b.format;
@@ -28,7 +29,7 @@ const active = (account: OwnerAccount, unlocked: Unlocked, signal?: AbortSignal,
 const deniedError = (e: unknown) => e instanceof AccountError && [401, 403, 404, 410].includes(e.status);
 const conflictError = (e: unknown) => e instanceof AccountError && e.status === 409;
 function failure(e: unknown): LiveOwnerResult {
-  return { kind: deniedError(e) ? 'denied' : e instanceof AccountError && e.code === 'revision_limit' ? 'revision-limit' : e instanceof AccountError && e.code === 'owner_limit' ? 'owner-limit' : conflictError(e) ? 'conflict' : 'unavailable' };
+  return { kind: deniedError(e) ? 'denied' : e instanceof AccountError && e.code === 'revision_limit' ? 'revision-limit' : e instanceof AccountError && e.code === 'owner_limit' ? 'owner-limit' : e instanceof AccountError && e.code === 'wrong_key' ? 'key-changed' : conflictError(e) ? 'conflict' : 'unavailable' };
 }
 function sameOriginal(a: ConfirmedOriginal, b: ConfirmedOriginal) {
   return a.id === b.id && a.keyId === b.keyId && a.revision === b.revision && a.fingerprint === b.fingerprint && contentEquals(a.content, b.content);

@@ -3,7 +3,7 @@
  * unlock it, manage unlock methods, and save, open and list encrypted documents. The master key
  * exists only in memory here; the server sees wrapped keys and ciphertext only.
  */
-import { AccountClient, AccountError, ConflictError, type LiveAccountGuard, type StoredDoc, type AccountDispatchGuard } from './client';
+import { AccountClient, AccountError, ConflictError, type LiveAccountGuard, type DocSummary, type StoredDoc, type AccountDispatchGuard } from './client';
 import {
   createMasterKey,
   generateKey,
@@ -206,9 +206,31 @@ export class LiveSharePresentError extends Error {
   }
 }
 
+/**
+ * A stored document whose key or title does not open, so the key cannot be wrapped again. The title
+ * cannot be read then; `savedAt` is the time that the document list shows beside a title.
+ */
+export class UnreadableDocumentError extends WrongKeyError {
+  constructor(readonly savedAt: number) {
+    super();
+    this.name = 'UnreadableDocumentError';
+  }
+}
+
 /** Makes a new master key to replace `unlocked`'s, with `recoveryCode` (or a new one); stores nothing. */
 export async function prepareRotation(unlocked: Unlocked, recoveryCode = generateRecoveryCode()): Promise<PendingRotation> {
   return { ...(await prepared(recoveryCode)), keyId: rotatedKeyId(unlocked.keyId), fromKeyId: unlocked.keyId };
+}
+
+async function rewrapForRotation(from: Unlocked, to: Unlocked, { id, revision, updatedAt, wrappedKey: stored, sealedTitle }: DocSummary) {
+  try {
+    const wrappedKey = await rewrapDocumentKey(from.masterKey, to.masterKey, stored, id);
+    // Opening the existing title checks both the new wrapper and its document-key identity.
+    await openDocument(await unwrapDocumentKey(to.masterKey, wrappedKey, id), id, revision, 'title', sealedTitle);
+    return { id, revision, wrappedKey };
+  } catch (error) {
+    throw error instanceof WrongKeyError ? new UnreadableDocumentError(updatedAt) : error;
+  }
 }
 
 /**
@@ -216,11 +238,12 @@ export async function prepareRotation(unlocked: Unlocked, recoveryCode = generat
  * recovery code changes, every document's key is wrapped again by the new master key, and the
  * passkey and passphrase, which wrap the old key, are removed. Afterwards the old code, or a kept
  * copy of an old wrapper, opens no current document key. Copies of document rows taken before
- * still open those revisions until they are saved again.
+ * still open with an old unlock method, but only the revisions copied: each save has a new document key.
  *
  * Safe to retry with the same `pending`: a rotation whose answer was lost counts as done. Lists
  * again when a save or delete changed the documents meanwhile. Throws ConflictError when the
- * account's key is not `unlocked`'s any more, LiveSharePresentError while it has Live Share copies.
+ * account's key is not `unlocked`'s any more, LiveSharePresentError while it has Live Share copies,
+ * UnreadableDocumentError when a document does not open; then nothing is sent.
  */
 export async function commitRotation(client: AccountClient, unlocked: Unlocked, pending: PendingRotation): Promise<Unlocked> {
   const result = { masterKey: pending.masterKey, keyId: pending.keyId };
@@ -235,17 +258,13 @@ export async function commitRotation(client: AccountClient, unlocked: Unlocked, 
     if (keys.length > 0 && keys.every((key) => key.keyId === pending.keyId)) return result;
     if (keys.some((key) => key.keyId !== unlocked.keyId)) throw new ConflictError({ error: 'conflict', keyId: keys.find((key) => key.keyId !== unlocked.keyId)!.keyId });
     const { docs } = await client.list();
-    const rewrapped = await Promise.all(docs.map(async (doc) => {
-      const wrappedKey = await rewrapDocumentKey(unlocked.masterKey, pending.masterKey, doc.wrappedKey, doc.id);
-      // Opening the existing title checks both the new wrapper and its document-key identity.
-      const key = await unwrapDocumentKey(pending.masterKey, wrappedKey, doc.id);
-      await openDocument(key, doc.id, doc.revision, 'title', doc.sealedTitle);
-      return { id: doc.id, revision: doc.revision, wrappedKey };
-    }));
     try {
+      const rewrapped = await Promise.all(docs.map((doc) => rewrapForRotation(unlocked, pending, doc)));
       await client.rotate({ fromKeyId: unlocked.keyId, toKeyId: pending.keyId, recovery, docs: rewrapped });
       return result;
     } catch (error) {
+      // Another device may have replaced the key after it was read above; the next round says so.
+      if (error instanceof UnreadableDocumentError && (await client.keys()).some((key) => key.keyId !== unlocked.keyId)) continue;
       if (error instanceof AccountError && error.code === 'live_share_present') throw new LiveSharePresentError();
       if (!(error instanceof ConflictError)) throw error;
       if (error.keyId === pending.keyId) return result; // An earlier attempt landed.

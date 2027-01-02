@@ -222,7 +222,9 @@ export async function handleLive(ctx: LiveContext, method: string, path: string[
       const objectKey = await ctx.originalFence(original.id, original.revision, original.fingerprint);
       if (!objectKey) return fail(409, 'cannot_create');
       const row = await ctx.store.create(doc, owner, keyId, body.generation, { id: original.id, revision: original.revision, objectKey }, next, newGrant, ctx.now);
-      return row ? replyHead(201, row) : fail(409, 'cannot_create');
+      if (row) return replyHead(201, row);
+      // The insert checks the key too: a rotation (#447) can replace it during the upload.
+      return fail(409, await ctx.ownerKeyId() === keyId ? 'cannot_create' : 'wrong_key');
     }
     if (reissuing && owner !== null && expected) {
       const row = await ctx.store.reissue(doc, owner, keyId, expected, next, newGrant, ctx.now);

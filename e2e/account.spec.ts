@@ -127,6 +127,7 @@ test('offers no new passphrase, still unlocks with an older one and removes it, 
   await group(page).getByRole('button', { name: 'New recovery code…' }).click();
   const fresh = dialog(page, 'New recovery code');
   await expect(fresh).toContainText('The old code stops working, even with a copy of your encrypted keys, and so do your passkey and passphrase');
+  await expect(fresh).toContainText('may still read your documents as they were then, but nothing you save from now on.');
   const newCode = await fresh.getByRole('textbox', { name: 'Recovery code' }).inputValue();
   expect(newCode).not.toBe(oldCode);
   await fresh.getByRole('button', { name: 'I saved this code' }).click();
@@ -145,6 +146,26 @@ test('offers no new passphrase, still unlocks with an older one and removes it, 
 
   await group(page).getByRole('button', { name: 'Sign out' }).click();
   await expect(group(page).locator('#account-summary')).toHaveText('Not signed in.');
+});
+
+test('keeps the recovery code and says which document does not open when one blocks a new code (#790)', async ({ page, context }) => {
+  const { server } = await serveAccount(context);
+  await signIn(page);
+  const code = await setUp(page);
+  const [{ key_id: keyId }] = await server.store.keys('user_a');
+  const savedAt = Date.UTC(2026, 0, 2, 3, 4, 5);
+  const damaged = JSON.stringify({ v: 1, iv: 'A'.repeat(16), ct: 'A'.repeat(64) });
+  await server.store.put('user_a', 'damaged', 0, { wrappedKey: damaged, sealedTitle: damaged }, new TextEncoder().encode(damaged), savedAt, { quotaBytes: null, maxDocuments: null });
+
+  await group(page).getByRole('button', { name: 'New recovery code…' }).click();
+  await dialog(page, 'New recovery code').getByRole('button', { name: 'I saved this code' }).click();
+  const shown = await page.evaluate((time) => new Date(time).toLocaleString(), savedAt);
+  await expect(group(page).locator('#account-status')).toHaveText(
+    `The recovery code was not changed: the document saved to your account on ${shown} could not be decrypted, so its title is not known. Your old code still works.`,
+  );
+  expect((await server.store.keys('user_a')).map((key) => key.key_id)).toEqual([keyId]);
+  await group(page).getByRole('button', { name: 'Lock' }).click();
+  await unlockWithCode(page, code);
 });
 
 test('a person who is not invited is told so', async ({ page, context }) => {
