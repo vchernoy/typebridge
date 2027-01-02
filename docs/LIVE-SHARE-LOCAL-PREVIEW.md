@@ -27,6 +27,9 @@ node scripts/serve-live-share-local.mjs "$TOOLS" --check
 node scripts/serve-live-share-local.mjs "$TOOLS"
 ```
 
+The first check can stand still for up to 30 seconds: it counts requests against
+limits per minute, and waits for the next minute if this one is nearly over.
+
 The last command binds **127.0.0.1:4179 and 127.0.0.1:4180 only**
 (strict ports, exact Hosts; optionally `--port=4190 --api-port=4191`). Do not expose a localhost tunnel or reuse
 an ordinary browser profile. Open the printed `/editor.html` address in
