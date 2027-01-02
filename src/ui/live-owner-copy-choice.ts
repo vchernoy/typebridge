@@ -44,7 +44,7 @@ export function createLiveOwnerCopyChoice(deps: {
     const capped = revision >= LIVE_REVISION_MAX;
     tell(`Shared revision ${revision}. ` +
       (capped ? 'Revision limit reached. Revoke the old link before explicitly continuing; local recovery, history and Save Back remain available. ' : '') +
-      (role ? `Current link: ${role === 'edit' ? 'Edit' : 'View'}` : 'No active link.') +
+      (role ? `Current link: ${role === 'edit' ? 'Edit' : 'View'}.` : 'No active link.') +
       (role && !copies.selected().linkRole && !capped ? ' Reissue to get a new copyable link.' : ''));
   };
 

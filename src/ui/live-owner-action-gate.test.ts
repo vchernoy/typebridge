@@ -4,14 +4,15 @@ import { createLiveOwnerActionGate } from './live-owner-action-gate';
 import { testLifetime } from './live-owner-test-fixtures';
 
 function setup(answer: () => Promise<boolean> = async () => true) {
-  const events: string[] = [], asked: ConfirmChoiceOptions[] = [], life = testLifetime(), state = { sameUnlock: true };
+  const events: string[] = [], asked: ConfirmChoiceOptions[] = [], restored: unknown[] = [], life = testLifetime(), state = { sameUnlock: true };
   const gate = createLiveOwnerActionGate({
     lifetime: { ...life, use: () => { events.push('use'); return state.sameUnlock; } },
     confirm: options => { asked.push(options); return answer(); },
     tell: text => { events.push(`tell ${text}`); },
     refresh: () => { events.push(gate.busy() ? 'busy' : 'ready'); },
+    restoreFocus: pressed => { restored.push([pressed, events.at(-1)]); },
   });
-  return { events, asked, life, state, opener: { disabled: false } as HTMLButtonElement, ...gate };
+  return { events, asked, restored, life, state, opener: { disabled: false } as HTMLButtonElement, ...gate };
 }
 const turn = () => new Promise(resolve => setTimeout(resolve));
 
@@ -46,6 +47,19 @@ it('never shows the text of an error, and can be used again after it', async () 
   run(opener, async () => { throw new Error('https://site.test/editor.html#live=1.key'); });
   await turn();
   expect(events).toEqual(['use', 'busy', 'tell Could not confirm this owner action. Review the current saved state before trying again.', 'ready']);
+});
+
+it('restores the focus once the controls can be used again, however the action ended, but not after their end (#806)', async () => {
+  const { run, opener, restored, life } = setup();
+  for (const action of [async () => undefined, async () => { throw new Error('failed'); }]) {
+    run(opener, action);
+    expect(restored).toEqual([]);
+    await turn();
+    expect(restored.splice(0)).toEqual([[opener, 'ready']]);
+  }
+  run(opener, async () => { life.end(); });
+  await turn();
+  expect(restored).toEqual([]);
 });
 
 it('asks with the pressed button as the place to return to, and ends the question with the controls', async () => {

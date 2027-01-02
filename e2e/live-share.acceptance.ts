@@ -315,6 +315,8 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await controls(owner).getByRole('button', { name: 'Create link', exact: true }).click();
     await dialog(owner, 'Create Live Share link?').getByRole('button', { name: 'Create link', exact: true }).click();
     await expect(controls(owner).getByRole('status')).toContainText('Edit link created.');
+    // Every action gives the focus back to the panel (#806): here to the button after Create, which can't be used again.
+    await expect(controls(owner).getByRole('button', { name: 'Copy Edit link', exact: true })).toBeFocused();
     const handoff = controls(owner).getByRole('group', { name: 'Open the shared working copy' });
     await expect(handoff.getByRole('heading', { name: 'Next: edit the shared working copy' })).toBeVisible();
     await expect(handoff).toContainText('not the private original editor');
@@ -458,6 +460,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await manage(owner);
     await controls(owner).getByRole('button', { name: 'Check shared state', exact: true }).click();
     await expect(controls(owner).getByRole('status')).toContainText('Shared revision 5.');
+    await expect(controls(owner).getByRole('button', { name: 'Check shared state', exact: true })).toBeFocused();
     await controls(owner).getByRole('button', { name: 'Shared history…', exact: true }).click();
     const history = dialog(owner, 'History');
     await history.locator('input[name="history-version"][value="1"]').check();
@@ -465,6 +468,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await expect(history.getByRole('button', { name: 'Delete history…' })).toHaveCount(0);
     await history.getByRole('button', { name: 'Open as new document', exact: true }).click();
     await expect(controls(owner).getByRole('status')).toContainText('Version saved as a separate recovery document.');
+    await expect(controls(owner).getByRole('button', { name: 'Shared history…', exact: true })).toBeFocused();
 
     // Original still requires explicit Save Back, even after history recovery.
     await controls(owner).getByRole('button', { name: 'Save Back to original…', exact: true }).click();
@@ -472,11 +476,13 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await expect(saveBack).toContainText('published shared revision 5');
     await saveBack.getByRole('button', { name: 'Save Back', exact: true }).click();
     await expect(controls(owner).getByRole('status')).toContainText('Original saved as revision 2.');
+    await expect(controls(owner).getByRole('button', { name: 'Save Back to original…', exact: true })).toBeFocused();
 
     // Revoke affects all current guest windows; downloaded content remains.
     await controls(owner).getByRole('button', { name: 'Revoke access for everyone', exact: true }).click();
     await dialog(owner, 'Revoke all access?').getByRole('button', { name: 'Revoke access', exact: true }).click();
     await expect(controls(owner).getByRole('status')).toContainText('Link revoked for everyone.');
+    await expect(controls(owner).getByRole('button', { name: 'Revoke access for everyone', exact: true })).toBeFocused();
     await expect(status(edit)).toContainText('Shared access ended.', { timeout: 15_000 });
     await expect(status(view)).toContainText('Shared access ended.', { timeout: 15_000 });
     await expect(editor(edit)).toHaveValue(REMOTE);
@@ -488,6 +494,7 @@ test('owner, anonymous edit/view, conflict recovery, history, revocation and Sav
     await controls(owner).getByRole('button', { name: 'Reissue / change permission', exact: true }).click();
     await dialog(owner, 'Replace Live Share link?').getByRole('button', { name: 'Reissue link', exact: true }).click();
     await expect(controls(owner).getByRole('status')).toContainText('View link created.');
+    await expect(controls(owner).getByRole('button', { name: 'Reissue / change permission', exact: true })).toBeFocused();
     await expect(primaryEdit).not.toHaveClass('live-owner-primary');
     const freshGrant = await copyLink(owner, 'View');
     expect(freshGrant.id === grant.id && Number(freshGrant.epoch) > Number(grant.epoch) && freshGrant.key !== grant.key && freshGrant.token !== grant.token).toBe(true);

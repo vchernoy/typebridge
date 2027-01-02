@@ -8,7 +8,7 @@ import type { LiveOwnerLifetime } from './live-owner-lifetime';
 
 /** True when the person agreed and the controls are still usable. */
 export type AskOwner = (opener: HTMLElement, title: string, message: string | Node, confirmLabel: string) => Promise<boolean>;
-/** `opener` is the pressed button; dialogs return the focus to it. */
+/** `opener` is the pressed button, which gets the focus back. */
 export type LiveOwnerAction = (opener: HTMLButtonElement) => Promise<void>;
 
 export type LiveOwnerActionGate = {
@@ -23,6 +23,8 @@ export function createLiveOwnerActionGate(deps: {
   tell: (text: string) => void;
   /** Shows the controls again: an action starts or has ended. */
   refresh: () => void;
+  /** An action has ended; its button was disabled meanwhile and may have lost the focus. */
+  restoreFocus: (pressed: HTMLButtonElement) => void;
 }): LiveOwnerActionGate {
   const { lifetime } = deps;
   let busy = false;
@@ -39,6 +41,7 @@ export function createLiveOwnerActionGate(deps: {
         .finally(() => {
           busy = false;
           deps.refresh();
+          if (lifetime.active()) deps.restoreFocus(opener);
         });
     },
     ask: async (opener, title, message, confirmLabel) => {

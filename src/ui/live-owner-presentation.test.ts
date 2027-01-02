@@ -33,6 +33,17 @@ it('hides recovery until it is needed, the listing without one, and owner window
   expect(offered(selected(), false)).not.toContain('owner');
 });
 
+it('hides nothing that it offers, so the focus can go to whatever is enabled (#806)', () => {
+  const pages = [undefined, { copies: [listedCopy('a', { continuedTo: 'b'.repeat(32) })], next: 'a'.repeat(32) }];
+  for (const page of pages) for (const identity of [undefined, A, capped]) for (const archived of [false, true]) for (const canOpenOwner of [false, true]) {
+    const view = liveOwnerView(selected({ page, identity, archived }), canOpenOwner, false), { offered: on } = view;
+    expect(view.keepLatestHidden && on.keepLatest).toBe(false);
+    expect(view.continueCopyHidden && on.continueCopy).toBe(false);
+    expect(view.listingHidden && (on.firstPage || on.nextPage)).toBe(false);
+    expect(view.windowsHidden && (on.ownerEdit || on.ownerView)).toBe(false);
+  }
+});
+
 it('names the permission of the copyable link, not of the listed one', () => {
   const label = (linkRole: 'view' | 'edit' | undefined) => liveOwnerView(selected({ linkRole }), true, false).copyLinkLabel;
   expect([label('view'), label('edit'), label(undefined)]).toEqual(['Copy View link', 'Copy Edit link', 'Copy link']);
