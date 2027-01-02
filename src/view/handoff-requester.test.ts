@@ -276,6 +276,157 @@ describe('when things change during the takeover', () => {
   });
 });
 
+describe('when another document is shown before the owner has answered (#812)', () => {
+  it.each([
+    ['yields', { status: 'released' }],
+    ['refuses', { status: 'refused', reason: 'private' }],
+  ] as const)('the owner in this tab is told at once, whether it %s', async (_name, result) => {
+    let answer: (result: SameOriginYieldResult) => void = () => undefined;
+    const { requester, page, pending, peer, completed, posted, takeOver, showEditHere } = setup(() => new Promise(resolve => { answer = resolve; }));
+    void requester.start();
+    const { requestId } = pending.target();
+    page.documentId = OTHER;
+    answer(result);
+    await turns();
+    expect(peer.told).toHaveBeenCalledExactlyOnceWith(requestId, false);
+    expect(completed()).toEqual([{ type: 'handoff-complete', documentId: DOC, requestId, ok: false }]);
+    expect(pending.active()).toBe(false);
+    await vi.runAllTimersAsync();
+    expect(posted).toHaveLength(1);
+    expect(takeOver).not.toHaveBeenCalled();
+    expect(showEditHere).not.toHaveBeenCalled();
+  });
+
+  it('an owner that may still be giving editing up is told when the wait for it ends', async () => {
+    const { requester, page, pending, peer, completed, takeOver, showEditHere, released } = setup();
+    await requester.start();
+    const { requestId } = pending.target();
+    page.documentId = OTHER;
+    await vi.advanceTimersByTimeAsync(HANDOFF_YIELD_TIMEOUT_MS);
+    expect(peer.told).toHaveBeenCalledExactlyOnceWith(requestId, false);
+    expect(completed()).toEqual([{ type: 'handoff-complete', documentId: DOC, requestId, ok: false }]);
+    expect(pending.active()).toBe(false);
+    released({ requestId, documentId: DOC });
+    await nextFrame();
+    expect(takeOver).not.toHaveBeenCalled();
+    expect(showEditHere).not.toHaveBeenCalled();
+  });
+});
+
+describe('one request takes over once (#812)', () => {
+  /** Paused on Edit here, because no answer came. */
+  async function offered() {
+    const s = setup();
+    await s.requester.start(typed('!'));
+    await vi.advanceTimersByTimeAsync(HANDOFF_YIELD_TIMEOUT_MS);
+    expect(s.showEditHere).toHaveBeenCalledExactlyOnceWith('unresponsive');
+    return { ...s, finish: hold(s.takeOver), requestId: s.pending.target().requestId };
+  }
+  type Offered = Awaited<ReturnType<typeof offered>>;
+
+  const editHere = (s: Offered): void => { void s.requester.start({ steal: true }); };
+  const yields = (s: Offered): void => { s.released(); };
+  it.each([
+    ['the owner yields while Edit here takes over', true, editHere, yields],
+    ['Edit here is chosen while the takeover after a late yield runs', false, yields, editHere],
+    ['the owner yields twice', false, yields, yields],
+  ])('when %s', async (_name, steal, first, second) => {
+    // The second one comes before the takeover has started, or while it runs.
+    for (const wait of [turns, nextFrame]) {
+      const s = await offered();
+      first(s);
+      await wait();
+      second(s);
+      await nextFrame();
+      await nextFrame();
+      expect(s.takeOver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ steal }));
+      await s.finish(true);
+      // The owner that yielded late learns how it ended, and the typing is applied once.
+      expect(s.completed()).toEqual([{ type: 'handoff-complete', documentId: DOC, requestId: s.requestId, ok: true }]);
+      expect(s.field.value).toBe('Shared text!');
+      expect(s.pending.active()).toBe(false);
+    }
+  });
+
+  it('but when the owner has gone back to editing, Edit here chosen meanwhile steals, and the typing is kept', async () => {
+    // Edit here is chosen before the takeover has started, or while it waits for the owner's lock.
+    for (const wait of [turns, nextFrame]) {
+      const s = await offered();
+      yields(s);
+      await wait();
+      editHere(s);
+      await nextFrame();
+      expect(s.takeOver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ steal: false }));
+      await s.finish(false);
+      s.pending.hold({ kind: 'paste', text: '?' });
+      await nextFrame();
+      expect(s.takeOver).toHaveBeenCalledTimes(2);
+      expect(s.takeOver).toHaveBeenLastCalledWith(expect.objectContaining({ documentId: DOC, steal: true }));
+      expect(s.completed()).toEqual([]);
+      await s.finish(true);
+      expect(s.completed()).toEqual([{ type: 'handoff-complete', documentId: DOC, requestId: s.requestId, ok: true }]);
+      expect(s.field.value).toBe('Shared text!?');
+      expect(s.pending.active()).toBe(false);
+    }
+  });
+
+  it('a takeover that fails says that the typing was lost, and the choice of Edit here ends with its request', async () => {
+    const s = await offered();
+    yields(s);
+    await nextFrame();
+    editHere(s);
+    await s.finish(false);
+    await nextFrame();
+    await s.finish(false);
+    expect(s.takeOver).toHaveBeenCalledTimes(2);
+    expect(s.announced).toEqual(['Your typing was not applied.']);
+    expect(s.completed()).toEqual([{ type: 'handoff-complete', documentId: DOC, requestId: s.requestId, ok: false }]);
+    // The next request asks first again.
+    await s.requester.start();
+    yields(s);
+    await nextFrame();
+    await s.finish(false);
+    await nextFrame();
+    expect(s.takeOver).toHaveBeenCalledTimes(3);
+    expect(s.pending.active()).toBe(false);
+    expect(s.announced).toHaveLength(1);
+  });
+
+  it('and nothing is stolen for a document that is no longer shown', async () => {
+    const s = await offered();
+    yields(s);
+    await nextFrame();
+    editHere(s);
+    s.page.documentId = OTHER;
+    await s.finish(false);
+    await nextFrame();
+    expect(s.takeOver).toHaveBeenCalledOnce();
+    expect(s.pending.active()).toBe(false);
+  });
+
+  it.each(['saving', 'private'] as const)('and a late refusal ("%s") does not end or pause it', async reason => {
+    const s = await offered();
+    editHere(s);
+    await nextFrame();
+    s.refused(reason);
+    expect(s.announced).toEqual([]);
+    expect(s.showEditHere).toHaveBeenCalledOnce();
+    await s.finish(true);
+    expect(s.takeOver).toHaveBeenCalledOnce();
+    expect(s.field.value).toBe('Shared text!');
+  });
+
+  it('also if the wait for an answer would end before the next frame', async () => {
+    const { requester, takeOver, showEditHere, released } = setup();
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => setTimeout(run, HANDOFF_YIELD_TIMEOUT_MS + 1));
+    await requester.start();
+    released();
+    await vi.advanceTimersByTimeAsync(HANDOFF_YIELD_TIMEOUT_MS + 1);
+    expect(showEditHere).not.toHaveBeenCalled();
+    expect(takeOver).toHaveBeenCalledOnce();
+  });
+});
+
 describe('unsaved text in this window', () => {
   it('is never replaced without consent', async () => {
     const { requester, page, pending, confirmDiscard, posted } = setup();
