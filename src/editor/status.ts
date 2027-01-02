@@ -61,7 +61,7 @@ export const STORAGE_UNAVAILABLE = 'Storage unavailable. Copy or export unsaved 
 export const STORAGE_SLOW = 'Storage is taking long to open. If this stays, close other TypeBridge tabs.';
 export const NOT_OWNER_UNSAVED = 'Changes here are not saved — another window is editing this document. Copy or export them.';
 export const READ_ONLY_HERE = 'Read-only here — another window is editing this document.';
-/** Handoff success text from focus-handoff.ts; shown quietly as the normal save state. */
+/** Handoff success text from handoff-requester.ts; shown quietly as the normal save state. */
 export const EDITABLE_HERE = 'You can edit this document in this window now.';
 export const READ_ONLY_UNSUPPORTED = 'Read-only — this browser cannot coordinate editing between windows.';
 export const READ_ONLY_ERROR = 'Read-only — this window could not confirm it may edit this document.';

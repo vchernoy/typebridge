@@ -512,13 +512,16 @@ export type SameOriginYieldResult =
   | { status: 'released'; snapshot?: HandoffSnapshot }
   | { status: 'refused'; reason: HandoffRefuseReason };
 
+/** Which document a window asks for, and for whom. */
+export type YieldRequest = {
+  documentId: string;
+  fromInstanceId: string;
+  requestId: string;
+};
+
 export type FocusHandoffHooks = {
   __typebridgeOwnsDocument?: (documentId: string) => boolean;
-  __typebridgeYieldForHandoff?: (request: {
-    documentId: string;
-    fromInstanceId: string;
-    requestId: string;
-  }) => Promise<SameOriginYieldResult>;
+  __typebridgeYieldForHandoff?: (request: YieldRequest) => Promise<SameOriginYieldResult>;
   /** Requester confirms takeover so the parked owner can discard or recover its text. */
   __typebridgeHandoffComplete?: (requestId: string, ok: boolean) => void;
 };
