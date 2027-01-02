@@ -79,6 +79,20 @@ describe('Live Share Worker handler with the real D1 schema/SQL (#692)', () => {
     expect(f.liveObjects()).toBe(1);
   });
 
+  test('a create whose original is saved during the upload is refused for the original, not for the key', async () => {
+    const f = await fixture(), doc = ID(), g = await f.grant();
+    const entered = deferred(), resume = deferred(), put = f.r2.put.bind(f.r2);
+    f.r2.put = async (key, value) => { if (key.startsWith('live/')) { entered.resolve(); await resume.promise; } await put(key, value); };
+    const stalled = f.request('/live/' + doc, 'POST', f.owner, { generation: ID(), original: f.original, ...g.value, ...next() });
+    await entered.promise;
+    const saved = await f.request('/account/docs/' + f.original.id + '?base=1&key=' + KEY_ID, 'PUT', f.owner,
+      { wrappedKey: wrap(), sealedTitle: wrap(), content: cipher() });
+    resume.resolve();
+    expect(saved.status).toBe(200);
+    expect(await stalled).toMatchObject({ status: 409, body: { error: 'cannot_create' } });
+    expect(f.liveObjects()).toBe(0);
+  });
+
   test('rotation fails if the live copy commits first', async () => {
     const f = await fixture(), a = await f.create();
     const rotated = await f.request('/account/rotate', 'POST', f.owner, {
