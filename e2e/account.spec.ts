@@ -127,6 +127,7 @@ test('offers no new passphrase, still unlocks with an older one and removes it, 
   await group(page).getByRole('button', { name: 'New recovery code…' }).click();
   const fresh = dialog(page, 'New recovery code');
   await expect(fresh).toContainText('The old code stops working, even with a copy of your encrypted keys, and so do your passkey and passphrase');
+  await expect(fresh).toContainText('can still read those copies, and the current version of each document until it is saved again.');
   const newCode = await fresh.getByRole('textbox', { name: 'Recovery code' }).inputValue();
   expect(newCode).not.toBe(oldCode);
   await fresh.getByRole('button', { name: 'I saved this code' }).click();

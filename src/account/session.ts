@@ -238,7 +238,7 @@ async function rewrapForRotation(from: Unlocked, to: Unlocked, { id, revision, u
  * recovery code changes, every document's key is wrapped again by the new master key, and the
  * passkey and passphrase, which wrap the old key, are removed. Afterwards the old code, or a kept
  * copy of an old wrapper, opens no current document key. Copies of document rows taken before
- * still open those revisions until they are saved again.
+ * still open those revisions, and the current revision of each document until it is saved again.
  *
  * Safe to retry with the same `pending`: a rotation whose answer was lost counts as done. Lists
  * again when a save or delete changed the documents meanwhile. Throws ConflictError when the
