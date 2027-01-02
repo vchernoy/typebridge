@@ -28,7 +28,7 @@ async function server() {
     requests.push(request.clone());
     return handle(new Request(request, { headers: { ...Object.fromEntries(request.headers), Origin: 'https://typebridge.net' } }), deps);
   }) as typeof fetch;
-  return { store, fetchImpl, requests, advance: (ms: number) => (now += ms) };
+  return { store, config: deps.config, fetchImpl, requests, advance: (ms: number) => (now += ms) };
 }
 
 async function compactPayload(text: string): Promise<string> {
@@ -104,6 +104,17 @@ describe('short links', () => {
     expect(await createShortLink({ payload: '1.abc', base: BASE, expires: 3, api: API }, fetchImpl)).toEqual({ ok: false, reason: 'not-compact' });
     const huge = `3.${'A'.repeat(48_100)}`;
     expect(await createShortLink({ payload: huge, base: BASE, expires: 3, api: API }, fetchImpl)).toEqual({ ok: false, reason: 'too-large' });
+  });
+
+  it('tells a used-up daily total from another failure of the service', async () => {
+    const { fetchImpl, config } = await server();
+    const link = { payload: await compactPayload('text'), base: BASE, expires: 1, api: API } as const;
+    config.anonymousPerDay.links = 1;
+    expect((await createShortLink(link, fetchImpl)).ok).toBe(true);
+    expect(await createShortLink(link, fetchImpl)).toEqual({ ok: false, reason: 'daily-limit' });
+    for (const body of ['{"error":"id_collision"}', 'Service unavailable']) {
+      expect(await createShortLink(link, async () => new Response(body, { status: 503 }))).toEqual({ ok: false, reason: 'failed' });
+    }
   });
 
   it('detects a tampered blob', async () => {

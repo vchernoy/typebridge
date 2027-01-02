@@ -31,6 +31,9 @@ export interface Env {
   FREE_EXPIRY_DAYS?: string;
   DEFAULT_EXPIRY_DAYS?: string;
   MAX_BLOB_BYTES?: string;
+  /** Links, and bytes in them, that may be made without an account in one UTC day. */
+  ANONYMOUS_LINKS_PER_DAY?: string;
+  ANONYMOUS_BYTES_PER_DAY?: string;
   /** Secret: lowercase hex SHA-256 of the owner key. */
   OWNER_KEY_SHA256?: string;
   /** Optional sign-in (#435): the session-token issuer, e.g. the Clerk frontend API URL. */

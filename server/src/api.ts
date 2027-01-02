@@ -20,7 +20,7 @@
  * Nothing here logs request bodies, tokens or keys.
  */
 
-import type { LinkPreview, Store } from './store';
+import type { DailyLimits, LinkPreview, Store } from './store';
 import { previewPage } from './preview-page';
 import { bearerToken, verifySessionToken, type AuthConfig, type AuthResult, type KeySource } from './auth';
 import { handleAccount, type AccountConfig } from './account-api';
@@ -47,6 +47,8 @@ export interface Config {
   /** Used when a request names no expiry; must be one of freeExpiryDays. */
   defaultExpiryDays: number;
   maxBlobBytes: number;
+  /** What may be made without an account in one UTC day, all addresses together. */
+  anonymousPerDay: DailyLimits;
   /** Lowercase hex SHA-256 of the owner key, or empty when no owner key is configured. */
   ownerKeyHash: string;
 }
@@ -114,6 +116,11 @@ export function parseConfig(env: Record<string, unknown>): Config {
   }
   const maxBlobBytes = Number(text('MAX_BLOB_BYTES', '36029'));
   if (!Number.isInteger(maxBlobBytes) || maxBlobBytes < MIN_BLOB_BYTES) throw new Error('MAX_BLOB_BYTES is invalid');
+  const wholeNumber = (name: string, fallback: string) => {
+    const value = text(name, fallback);
+    if (!/^\d+$/.test(value)) throw new Error(`${name} must be a whole number`);
+    return Number(value);
+  };
   const ownerKeyHash = text('OWNER_KEY_SHA256', '').trim().toLowerCase();
   if (ownerKeyHash !== '' && !/^[0-9a-f]{64}$/.test(ownerKeyHash)) throw new Error('OWNER_KEY_SHA256 must be 64 hex characters');
   return {
@@ -121,6 +128,7 @@ export function parseConfig(env: Record<string, unknown>): Config {
     freeExpiryDays,
     defaultExpiryDays,
     maxBlobBytes,
+    anonymousPerDay: { links: wholeNumber('ANONYMOUS_LINKS_PER_DAY', '1000'), bytes: wholeNumber('ANONYMOUS_BYTES_PER_DAY', '209715200') },
     ownerKeyHash,
   };
 }
@@ -264,6 +272,10 @@ async function create(deps: Deps, request: Request, url: URL): Promise<Response>
   const bytes = await readLimited(request, config.maxBlobBytes);
   if (bytes === 'too-large') return fail(config, request, 413, 'too_large');
   if (bytes.length < MIN_BLOB_BYTES || bytes[0] !== BLOB_VERSION) return fail(config, request, 400, 'bad_blob');
+  // Last, so that a refused upload never counts. One that fails in storage after this stays counted.
+  if (authority === 'anyone' && !(await deps.store.countAnonymousLink(bytes.length, deps.now(), config.anonymousPerDay))) {
+    return fail(config, request, 503, 'daily_limit');
+  }
 
   const deleteToken = base64url(deps.randomBytes(24));
   const deleteTokenHash = await sha256Hex(deleteToken);

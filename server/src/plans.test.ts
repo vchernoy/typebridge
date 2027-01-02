@@ -42,6 +42,14 @@ describe('plans (#435)', () => {
     expect(free.body.expiresAt).toBe(NOW + 7 * DAY);
   });
 
+  it('leaves links of signed-in people out of the daily total for links without an account', async () => {
+    const { server, create } = await setup();
+    server.deps.config.anonymousPerDay = { links: 1, bytes: 1000 };
+    for (const who of ['a', 'owner', undefined] as const) expect((await create('1', who)).status).toBe(201);
+    expect(await create('1')).toEqual({ status: 503, body: { error: 'daily_limit' } });
+    expect((await create('1', 'a')).status).toBe(201);
+  });
+
   it('refuses a session that does not check out instead of treating it as anonymous', async () => {
     const { create } = await setup();
     expect(await create('never', 'expired')).toEqual({ status: 401, body: { error: 'token_expired' } });

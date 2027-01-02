@@ -119,7 +119,7 @@ export function shortUrl(base: string, id: string, key: string): string {
   return url.toString();
 }
 
-export type CreateFailure = 'not-compact' | 'too-large' | 'rate-limited' | 'owner-key' | 'signed-out' | 'expiry' | 'preview' | 'offline' | 'failed';
+export type CreateFailure = 'not-compact' | 'too-large' | 'rate-limited' | 'daily-limit' | 'owner-key' | 'signed-out' | 'expiry' | 'preview' | 'offline' | 'failed';
 export type CreatedShort = { ok: true; url: string; id: string; deleteToken: string; expiresAt: number | null };
 
 type Fetch = typeof fetch;
@@ -169,6 +169,10 @@ export async function createShortLink(
   if (response.status === 400) {
     const error = await response.json().then((body: { error?: string }) => body.error, () => undefined);
     return { ok: false, reason: error === 'expiry_not_allowed' || error === 'bad_expiry' ? 'expiry' : error === 'bad_preview' ? 'preview' : 'failed' };
+  }
+  if (response.status === 503) {
+    const error = await response.json().then((body: { error?: string }) => body.error, () => undefined);
+    return { ok: false, reason: error === 'daily_limit' ? 'daily-limit' : 'failed' };
   }
   if (response.status !== 201) return { ok: false, reason: 'failed' };
   const body = (await response.json().catch(() => undefined)) as { id?: unknown; deleteToken?: unknown; expiresAt?: unknown } | undefined;

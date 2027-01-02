@@ -23,9 +23,23 @@ export interface LinkPreview {
   description: string;
 }
 
+/** The most links, and bytes in them, that may be made without an account in one UTC day. */
+export interface DailyLimits {
+  links: number;
+  bytes: number;
+}
+
+/** The UTC day as YYYY-MM-DD. */
+const utcDay = (now: number): string => new Date(now).toISOString().slice(0, 10);
+
 export interface Store {
   /** Returns false when the id is already taken. */
   insert(meta: BlobMeta, bytes: Uint8Array): Promise<boolean>;
+  /**
+   * Adds one link of `size` bytes, made without an account, to the day's total. Returns false, and
+   * adds nothing, when that would pass one of the limits.
+   */
+  countAnonymousLink(size: number, now: number, limits: DailyLimits): Promise<boolean>;
   get(id: string): Promise<{ meta: BlobMeta; bytes: Uint8Array } | null>;
   getMeta(id: string): Promise<BlobMeta | null>;
   delete(id: string): Promise<void>;
@@ -54,6 +68,7 @@ export interface Store {
 export class MemoryStore implements Store {
   readonly rows = new Map<string, { meta: BlobMeta; bytes: Uint8Array }>();
   readonly images = new Map<string, Uint8Array>();
+  readonly anonymousTotals = new Map<string, { links: number; bytes: number }>();
 
   async putPreviewImage(id: string, png: Uint8Array): Promise<boolean> {
     if (!this.rows.get(id)?.meta.preview) return false;
@@ -75,6 +90,14 @@ export class MemoryStore implements Store {
   async insert(meta: BlobMeta, bytes: Uint8Array): Promise<boolean> {
     if (this.rows.has(meta.id)) return false;
     this.rows.set(meta.id, { meta: { ...meta }, bytes: bytes.slice() });
+    return true;
+  }
+
+  async countAnonymousLink(size: number, now: number, limits: DailyLimits): Promise<boolean> {
+    const day = utcDay(now);
+    const total = this.anonymousTotals.get(day) ?? { links: 0, bytes: 0 };
+    if (total.links + 1 > limits.links || total.bytes + size > limits.bytes) return false;
+    this.anonymousTotals.set(day, { links: total.links + 1, bytes: total.bytes + size });
     return true;
   }
 
@@ -268,6 +291,19 @@ export class CloudflareStore implements Store {
       throw error;
     }
     return true;
+  }
+
+  /** One statement checks the limits and adds, so uploads at the same moment cannot pass them together. */
+  async countAnonymousLink(size: number, now: number, limits: DailyLimits): Promise<boolean> {
+    const row = await this.db
+      .prepare(
+        `INSERT INTO anonymous_link_totals (day, links, bytes) SELECT ?1, 1, ?2 WHERE 1 <= ?3 AND ?2 <= ?4
+         ON CONFLICT (day) DO UPDATE SET links = links + 1, bytes = bytes + ?2 WHERE links + 1 <= ?3 AND bytes + ?2 <= ?4
+         RETURNING day`,
+      )
+      .bind(utcDay(now), size, limits.links, limits.bytes)
+      .first();
+    return row !== null;
   }
 
   async getMeta(id: string): Promise<BlobMeta | null> {

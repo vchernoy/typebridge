@@ -22,6 +22,12 @@ The Cloudflare free plan is enough: Workers, D1 (the metadata table), R2 (the en
 - **Owner plan ([#435](https://github.com/vchernoy/typebridge/issues/435)).** With sign-in on, a session token of a user listed in `ACCOUNT_UNLIMITED_USERS` may also create links with `never` or any number of days and change an existing link's expiry, so the owner needs no owner key while signed in. A free-plan user's token gets only the free choices. The link records only that the owner made it, never the user id. The app sends the token only for an expiry beyond the free ones, so free links stay anonymous even when signed in. `GET /api/v1/me` returns `{userId, plan, shortLinkExpiries}`; `plan` is `owner` or `free` for now. Paid plans later change only where the plan comes from (`server/src/plans.ts`).
 - **Size.** At most `MAX_BLOB_BYTES` (default 36,029): 36,000 compressed bytes, the long-link budget, plus the version byte, IV and authentication tag.
 - **Rate limits.** 10 uploads and 120 reads per minute per IPv4 address or IPv6 /64 network; see `[[ratelimits]]` in `wrangler.toml`.
+- **Daily total.** At most `ANONYMOUS_LINKS_PER_DAY` links (default 1,000) and `ANONYMOUS_BYTES_PER_DAY` bytes (default 209,715,200, which is 200 MB) may be made without an account in one UTC day, all addresses together. After that the API answers `503 {error: "daily_limit"}` until the next UTC day, and the Share dialog says "Short links are busy today. Use a full link instead."
+  - Only requests without `Authorization` count. The app sends free links without it, also for signed-in people, so those count too.
+  - An upload counts after all other checks, so one that is refused for its rate limit, size, format or expiry does not count. An upload that then fails in storage stays counted, and so does a link that is deleted later.
+  - The check and the count are one D1 statement, so uploads that arrive together cannot pass the total.
+  - With the default `MAX_BLOB_BYTES`, 1,000 links are at most 36 MB, so the limit in bytes matters only after one of the other two settings is raised. `0` in either setting turns off links without an account.
+  - Totals are in the table `anonymous_link_totals`, one row per day. Old rows are kept: they are small, and they help to choose the settings. To see them: `npx wrangler@4 d1 execute typebridge-short-links --remote --command "SELECT * FROM anonymous_link_totals ORDER BY day DESC LIMIT 30"`.
 - **Browsers.** Only `https://typebridge.net` (`ALLOWED_ORIGIN`) may call the API from a page; other sites get `403`.
 
 ## One-time setup
@@ -71,12 +77,14 @@ You need a Cloudflare account and the ability to change `typebridge.net`'s names
    ```sh
    curl -i https://api.typebridge.net/api/v1/s/AAAAAAAAAA      # 404 {"error":"not_found"}
    ```
+7. **Turn on Cloudflare's usage notifications.** In the Cloudflare dashboard, open **Notifications** and add a **Usage Based Billing** notification, with your email address, for each product the API uses: Workers, D1 and R2. The daily total above covers only links made without an account; these notifications cover everything the account uses. Cloudflare has them [for pay-as-you-go accounts only](https://developers.cloudflare.com/notifications/notification-available/); without them, look at the usage of each product in the dashboard from time to time.
 
 Once the API answers, the app's Short link action is enabled by building with `VITE_SHORT_LINK_API=https://api.typebridge.net/api/v1`; the Pages build in `.github/workflows/ci.yml` (the `quality` job) sets it. Without it, the Share dialog has no Short link section and the app never calls the API.
 
 ## Later changes
 
 - **New settings.** Edit `[vars]` in `wrangler.toml`, then run `npx wrangler@4 deploy`.
+- **Daily total for links without an account.** Apply `server/migrations/0006_anonymous_link_totals.sql` with the `d1 migrations apply` command from step 3, **before** `npx wrangler@4 deploy`. The older Worker does not use the new table, so applying it early changes nothing. If the Worker is deployed first, links without an account cannot be made until the table exists; opening and deleting links, and links of the owner, work meanwhile. The site and the Worker can be updated in either order: an older site says "The short link could not be made right now" when the total is used up. Turn on usage notifications too (step 7), if they are off.
 - **New owner key** (for example, if the old one leaked). Repeat step 4 and deploy. The old key stops working at once; existing links keep their expiry.
 - **Link previews (#514).** Apply `server/migrations/0003_link_previews.sql` with the `d1 migrations apply` command from step 3, then `npx wrangler@4 deploy`, **before** the site build that offers *Show title in link previews* goes live. Links without a preview work either way; one with a preview fails to upload until the columns exist. The Worker then also answers `GET https://api.typebridge.net/p/<id>` with the preview page.
 - **Link preview cards (#514 step 2).** No migration: the card image goes to R2 as `p/<id>.png`. Deploy the Worker (`npx wrangler@4 deploy`) before the site build that uploads cards. Until then the upload fails quietly and sites show the generic image.
@@ -148,5 +156,6 @@ The tables come from `server/migrations/0002_accounts.sql`; run the `d1 migratio
 ## Privacy
 
 - Short-link payloads are stored encrypted, alongside their id, size, creation and expiry times, delete-token hash, and whether the owner created the link (with the owner key or signed in on the owner plan; not which user). Enabling **Show title in link previews** additionally stores the preview title, description and card image unencrypted and makes them public ([sharing](SHARING.md#link-previews)). Account documents also store wrapped document keys and authenticated ownership metadata, as described in the account sections above.
+- For links made without an account, the server also keeps one total per UTC day: how many links, and how many bytes. It names no link, address or person.
 - The decryption key is in the link's fragment, which browsers never send to any server. The Worker never logs request bodies, tokens or keys.
 - Cloudflare's own request logs may record IP addresses and paths such as `/api/v1/s/<id>`. They never contain the key.
