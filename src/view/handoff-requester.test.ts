@@ -348,6 +348,62 @@ describe('one request takes over once (#812)', () => {
     }
   });
 
+  it('but when the owner has gone back to editing, Edit here chosen meanwhile steals, and the typing is kept', async () => {
+    // Edit here is chosen before the takeover has started, or while it waits for the owner's lock.
+    for (const wait of [turns, nextFrame]) {
+      const s = await offered();
+      yields(s);
+      await wait();
+      editHere(s);
+      await nextFrame();
+      expect(s.takeOver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ steal: false }));
+      await s.finish(false);
+      s.pending.hold({ kind: 'paste', text: '?' });
+      await nextFrame();
+      expect(s.takeOver).toHaveBeenCalledTimes(2);
+      expect(s.takeOver).toHaveBeenLastCalledWith(expect.objectContaining({ documentId: DOC, steal: true }));
+      expect(s.completed()).toEqual([]);
+      await s.finish(true);
+      expect(s.completed()).toEqual([{ type: 'handoff-complete', documentId: DOC, requestId: s.requestId, ok: true }]);
+      expect(s.field.value).toBe('Shared text!?');
+      expect(s.pending.active()).toBe(false);
+    }
+  });
+
+  it('a takeover that fails says that the typing was lost, and the choice of Edit here ends with its request', async () => {
+    const s = await offered();
+    yields(s);
+    await nextFrame();
+    editHere(s);
+    await s.finish(false);
+    await nextFrame();
+    await s.finish(false);
+    expect(s.takeOver).toHaveBeenCalledTimes(2);
+    expect(s.announced).toEqual(['Your typing was not applied.']);
+    expect(s.completed()).toEqual([{ type: 'handoff-complete', documentId: DOC, requestId: s.requestId, ok: false }]);
+    // The next request asks first again.
+    await s.requester.start();
+    yields(s);
+    await nextFrame();
+    await s.finish(false);
+    await nextFrame();
+    expect(s.takeOver).toHaveBeenCalledTimes(3);
+    expect(s.pending.active()).toBe(false);
+    expect(s.announced).toHaveLength(1);
+  });
+
+  it('and nothing is stolen for a document that is no longer shown', async () => {
+    const s = await offered();
+    yields(s);
+    await nextFrame();
+    editHere(s);
+    s.page.documentId = OTHER;
+    await s.finish(false);
+    await nextFrame();
+    expect(s.takeOver).toHaveBeenCalledOnce();
+    expect(s.pending.active()).toBe(false);
+  });
+
   it.each(['saving', 'private'] as const)('and a late refusal ("%s") does not end or pause it', async reason => {
     const s = await offered();
     editHere(s);

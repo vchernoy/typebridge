@@ -97,7 +97,7 @@ export function createHandoffRequester(deps: HandoffRequesterDeps): HandoffReque
     channel.post({ type: 'handoff-complete', documentId, requestId, ok });
   };
 
-  /** Another document is shown by now: ends the request, and tells the owner at once to go on editing (#812). */
+  /** Another document is shown by now: ends the request, and tells the owner to go on editing (#812). */
   const endIfSwitched = (target: HandoffTarget): boolean => {
     if (deps.getDocumentId() === target.documentId) return false;
     endRequest();
@@ -119,7 +119,10 @@ export function createHandoffRequester(deps: HandoffRequesterDeps): HandoffReque
     if (held.length > 0) deps.announce(TYPING_NOT_APPLIED);
   };
 
-  /** The owner yielded, or the person chose to steal. `sameTab`: the owner is a window of this tab. */
+  /**
+   * The owner yielded, or the person chose to steal. `sameTab`: the owner is a window of this tab.
+   * Without `steal` it fails when the owner has gone back to editing by then.
+   */
   const finishTakeover = async (
     target: HandoffTarget,
     { snapshot, steal = false, sameTab = false }: { snapshot?: HandoffSnapshot; steal?: boolean; sameTab?: boolean },
@@ -138,14 +141,19 @@ export function createHandoffRequester(deps: HandoffRequesterDeps): HandoffReque
       report(target, false, sameTab);
       return;
     }
-    const succeeded = ok && deps.getDocumentId() === documentId;
+    const stillHere = deps.getDocumentId() === documentId;
+    if (!ok && stillHere && !steal && pending.stealChosen()) {
+      await finishTakeover(target, { snapshot, steal: true, sameTab });
+      return;
+    }
+    const succeeded = ok && stillHere;
     const { held } = endRequest();
     report(target, succeeded, sameTab);
     if (succeeded) {
       for (const insert of held) replayBufferedInsert(field, insert);
       deps.hideEditHere?.();
       deps.announce('You can edit this document in this window now.');
-    }
+    } else if (held.length > 0) deps.announce(TYPING_NOT_APPLIED);
   };
 
   /**
@@ -205,10 +213,11 @@ export function createHandoffRequester(deps: HandoffRequesterDeps): HandoffReque
       if (disposed || deps.isViewMode()) return;
       // Edit here continues the same pending request (buffer + selection intact).
       if (pending.active()) {
-        if (options.steal && pending.resume(deps.getDocumentId())) {
+        if (!options.steal) return;
+        if (pending.resume(deps.getDocumentId())) {
           deps.hideEditHere?.();
           await finishTakeover(pending.target(), { steal: true });
-        }
+        } else if (pending.takingOver()) pending.stealIfItFails();
         return;
       }
       if (!mayStart()) return;
