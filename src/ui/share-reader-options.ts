@@ -4,8 +4,6 @@ import type { ReaderChoices, ShareContent } from './share-content';
 export type ShareReaderOptions = {
   element: HTMLElement;
   chosen: () => ReaderChoices;
-  /** Takes the view from its control, and says all choices beside Reader options. */
-  apply: () => void;
   /** Calls the handler of a control whenever the person changes it. */
   onChange: (handlers: { edit: () => void; heading: () => void; view: () => void }) => void;
 };
@@ -55,18 +53,17 @@ export function createShareReaderOptions({ format, initial }: Pick<ShareContent,
   element.append(summary, editLabel, headingLabel);
   if (format === 'markdown') element.append(viewLabel);
 
-  // The view the document came with stays until something changes, also for a format with no such choice.
-  let view = initial.view;
-  const describe = (): void => { values.textContent = readerOptionsSummary({ view, heading: heading.checked, edit: edit.checked }); };
+  // Where the view isn't offered, its control keeps the one the document came with (#808).
+  const chosen = (): ReaderChoices => ({
+    view: viewSelect.value === 'rendered' ? 'rendered' : 'source', heading: heading.checked, edit: editLocked ? initial.edit : edit.checked,
+  });
+  const describe = (): void => { values.textContent = readerOptionsSummary(chosen()); };
   describe();
+  for (const control of [edit, heading, viewSelect]) control.addEventListener('change', describe);
 
   return {
     element,
-    chosen: () => ({ view, heading: heading.checked, edit: editLocked ? initial.edit : edit.checked }),
-    apply: () => {
-      view = format === 'markdown' && viewSelect.value === 'rendered' ? 'rendered' : 'source';
-      describe();
-    },
+    chosen,
     onChange: (handlers) => {
       edit.addEventListener('change', handlers.edit);
       heading.addEventListener('change', handlers.heading);

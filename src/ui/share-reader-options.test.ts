@@ -9,18 +9,37 @@ afterEach(() => { vi.unstubAllGlobals(); });
 function setup(surface: Partial<ShareSurface> = {}, editLocked = false) {
   const options = createShareReaderOptions(shareContent({ title: '', text: '', format: 'markdown', ...surface }), editLocked);
   const element = asTest(options.element);
-  return { options, control: (id: string) => element.find(id)!, offers: (id: string) => !!element.find(id), text: () => element.find('share-options-toggle')!.textContent };
+  const control = (id: string) => element.find(id)!;
+  /** The person sets a control. */
+  const choose = (id: string, state: { value: string } | { checked: boolean }): void => {
+    Object.assign(control(id), state).dispatchEvent(new Event('change'));
+  };
+  return { options, control, choose, offers: (id: string) => !!element.find(id), text: () => element.find('share-options-toggle')!.textContent };
 }
 
-it('says the choices beside Reader options once they are applied', () => {
-  const { options, control, text } = setup();
+it('says the choices beside Reader options after each change', () => {
+  const { options, choose, text } = setup();
   expect(text()).toBe('Reader optionsRendered page · Title shown · Edit a copy shown');
-  control('share-view').value = 'source';
-  control('share-heading').checked = false;
-  control('share-edit').checked = false;
-  options.apply();
+  choose('share-view', { value: 'source' });
+  expect(text()).toBe('Reader optionsSource · Title shown · Edit a copy shown');
+  choose('share-heading', { checked: false });
+  expect(text()).toBe('Reader optionsSource · Title hidden · Edit a copy shown');
+  choose('share-edit', { checked: false });
   expect(text()).toBe('Reader optionsSource · Title hidden · Edit a copy hidden');
   expect(options.chosen()).toEqual({ view: 'source', heading: false, edit: false });
+});
+
+it('has the new choice already when the handler of a change runs (#808)', () => {
+  const { options, choose } = setup();
+  const seen: unknown[] = [];
+  const see = (): void => { seen.push(options.chosen()); };
+  options.onChange({ edit: see, heading: see, view: see });
+  choose('share-view', { value: 'source' });
+  choose('share-heading', { checked: false });
+  choose('share-edit', { checked: false });
+  expect(seen).toEqual([
+    { view: 'source', heading: true, edit: true }, { view: 'source', heading: false, edit: true }, { view: 'source', heading: false, edit: false },
+  ]);
 });
 
 it('calls the handler of the changed control', () => {
@@ -32,18 +51,20 @@ it('calls the handler of the changed control', () => {
 });
 
 it('never lets a recipient offer Edit that the sender turned off', () => {
-  const { options, control } = setup({ edit: false }, true);
+  const { options, control, choose } = setup({ edit: false }, true);
   expect(control('share-edit').disabled).toBe(true);
-  control('share-edit').checked = true;
-  options.apply();
+  choose('share-edit', { checked: true });
   expect(options.chosen().edit).toBe(false);
 });
 
-it('offers the view for Markdown only, and keeps the one a document came with until something changes', () => {
+it('offers the view for Markdown only, and otherwise keeps the one the document came with (#808)', () => {
   expect(setup().offers('share-view')).toBe(true);
-  const { options, offers } = setup({ format: 'plain', view: 'rendered' });
-  expect(offers('share-view')).toBe(false);
-  expect(options.chosen().view).toBe('rendered');
-  options.apply();
-  expect(options.chosen().view).toBe('source');
+  for (const view of ['rendered', 'source'] as const) {
+    const { options, choose, offers, text } = setup({ format: 'future-markdown', view });
+    expect(offers('share-view')).toBe(false);
+    expect(options.chosen().view).toBe(view);
+    choose('share-heading', { checked: false });
+    expect(options.chosen()).toEqual({ view, heading: false, edit: true });
+    expect(text()).toContain(view === 'rendered' ? 'Rendered page' : 'Source');
+  }
 });
